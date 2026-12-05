@@ -46,8 +46,12 @@ Deno.test("numeric literals", () => {
   ]);
 });
 
+Deno.test("separators are allowed after zero in fractions and exponents", () => {
+  assertEquals(lex("0.0_1 0e1_0 1_0.0_1").toks, ["num:0.01", "num:0", "num:10.01", "eof:"]);
+});
+
 Deno.test("invalid numeric literals produce a diagnostic", () => {
-  for (const src of ["017", "1n", "1_", "1__0", "3in", "0x", "1e"]) {
+  for (const src of ["017", "1n", "1_", "1__0", "3in", "0x", "1e", "0_1", "0_0", "0_.5"]) {
     assertEquals(lex(src).diags.length, 1, src);
   }
 });

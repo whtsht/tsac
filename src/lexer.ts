@@ -220,6 +220,11 @@ function readNumber(st: LexState): number {
       fail(st, start, "numeric literals with a leading zero (legacy octal) are not allowed in strict mode");
       return 0;
     }
+    // ECMAScript DecimalIntegerLiteral: `0` is not followed by a NumericLiteralSeparator (tsc TS6188)
+    if (c0 === 48 && c1 === 95) {
+      fail(st, start + 1, "numeric separators are not allowed after a leading zero");
+      return 0;
+    }
     text = readDigits(st, isDigit);
     if (peek(st, 0) === 46) {
       st.pos += 1;

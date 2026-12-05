@@ -6,11 +6,16 @@
   "imports": {
     "@std/assert": "jsr:@std/assert@1"
   },
+  "lint": {
+    "exclude": ["tests/run/", "tests/throw/", "tests/reject/"]
+  },
   "fmt": {
     "lineWidth": 110
   },
   "tasks": {
-    "test": "deno test -A tests/unit"
+    "test": "deno test -A tests/unit && deno run -A tests/runner.ts",
+    "test:unit": "deno test -A tests/unit",
+    "test:e2e": "deno run -A tests/runner.ts"
   },
   "exclude": ["out/"]
 }

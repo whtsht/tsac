@@ -1,0 +1,131 @@
+// Typed intermediate representation produced by the checker and consumed by the C emitter.
+// Every implicit conversion is explicit in this tree, so the emitter does not consult types.
+
+import { Type } from "./types.ts";
+
+// C representation of a value.
+export type Rep = "f64" | "bool" | "void";
+
+export interface VarSym {
+  id: number;
+  name: string;
+  // Declared type (annotation, or the widened type of the initializer for `let`)
+  declared: Type;
+  isConst: boolean;
+  // Top-level variables cannot be referenced from functions yet
+  isTopLevel: boolean;
+  // False until the declaration has been checked (detects use before declaration)
+  ready: boolean;
+  cname: string;
+}
+
+export interface FuncSym {
+  name: string;
+  params: VarSym[];
+  // undefined means `void`
+  ret: Type | undefined;
+  cname: string;
+}
+
+export type ArithOp = "+" | "-" | "*" | "/" | "%";
+export type CmpOp = "<" | "<=" | ">" | ">=" | "===" | "!==";
+
+export type TExpr =
+  | { k: "num"; v: number }
+  | { k: "bool"; v: boolean }
+  | { k: "var"; sym: VarSym }
+  | { k: "assign"; sym: VarSym; value: TExpr }
+  // Compound assignment `x op= value`: x is read before value is evaluated
+  | { k: "compound"; sym: VarSym; op: ArithOp; value: TExpr }
+  | { k: "update"; sym: VarSym; op: "++" | "--"; prefix: boolean }
+  | { k: "neg"; e: TExpr }
+  | { k: "not"; e: TExpr }
+  | { k: "arith"; op: ArithOp; l: TExpr; r: TExpr }
+  // Operands have the same representation (f64 or bool)
+  | { k: "cmp"; op: CmpOp; l: TExpr; r: TExpr; rep: Rep }
+  | { k: "and"; l: TExpr; r: TExpr }
+  | { k: "or"; l: TExpr; r: TExpr }
+  | { k: "call"; fn: FuncSym; args: TExpr[] }
+  | { k: "log"; args: TExpr[] }
+  | { k: "math"; fn: "floor" | "sqrt"; arg: TExpr };
+
+export type TStmt =
+  | { k: "decl"; sym: VarSym; init: TExpr }
+  | { k: "expr"; e: TExpr }
+  | { k: "if"; cond: TExpr; then: TStmt[]; els: TStmt[] }
+  | { k: "while"; cond: TExpr; body: TStmt[] }
+  | { k: "for"; init: TStmt[]; cond: TExpr | undefined; update: TExpr | undefined; body: TStmt[] }
+  | { k: "return"; e: TExpr | undefined }
+  | { k: "break" }
+  | { k: "continue" }
+  | { k: "block"; body: TStmt[] };
+
+export interface TFunc {
+  sym: FuncSym;
+  body: TStmt[];
+}
+
+export interface TProgram {
+  funcs: TFunc[];
+  main: TStmt[];
+}
+
+export function repOfType(t: Type | undefined): Rep {
+  if (t === undefined) return "void";
+  for (const m of t) {
+    if (m.k === "bool") return "bool";
+  }
+  return "f64";
+}
+
+export function repOf(e: TExpr): Rep {
+  switch (e.k) {
+    case "num":
+    case "neg":
+    case "arith":
+    case "update":
+    case "math":
+    case "compound":
+      return "f64";
+    case "bool":
+    case "not":
+    case "cmp":
+    case "and":
+    case "or":
+      return "bool";
+    case "var":
+    case "assign":
+      return repOfType(e.sym.declared);
+    case "call":
+      return repOfType(e.fn.ret);
+    case "log":
+      return "void";
+  }
+}
+
+// Whether evaluating the expression can have an observable effect (output or assignment).
+// The emitter uses this to keep JavaScript's left-to-right evaluation order in C.
+export function hasSideEffect(e: TExpr): boolean {
+  switch (e.k) {
+    case "num":
+    case "bool":
+    case "var":
+      return false;
+    case "assign":
+    case "compound":
+    case "update":
+    case "call":
+    case "log":
+      return true;
+    case "neg":
+    case "not":
+      return hasSideEffect(e.e);
+    case "arith":
+    case "cmp":
+    case "and":
+    case "or":
+      return hasSideEffect(e.l) || hasSideEffect(e.r);
+    case "math":
+      return hasSideEffect(e.arg);
+  }
+}

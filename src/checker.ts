@@ -21,10 +21,13 @@ import {
   falsyPart,
   isBooleanType,
   isNumberType,
+  isStringType,
   narrowByEquality,
   narrowByTruthiness,
   NUMBER,
   numLit,
+  STRING,
+  strLit,
   truthyPart,
   Type,
   typeEquals,
@@ -178,6 +181,7 @@ function resolveType(cx: Cx, t: TypeNode): Type {
   if (t.kind === "TPrim") {
     if (t.name === "number") return NUMBER;
     if (t.name === "boolean") return BOOLEAN;
+    if (t.name === "string") return STRING;
     if (t.name === "void") {
       report(cx, t.pos, "'void' is only allowed as a return type");
       return NUMBER;
@@ -338,16 +342,26 @@ function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
   const callee = e.callee;
   if (callee.kind === "Member" && isBuiltinObject(cx, callee.object, "console") && callee.name === "log") {
     const args: TExpr[] = [];
+    let i = 0;
     for (const a of e.args) {
       const r = checkExpr(cx, a, env, false);
-      if (!isNumberType(r.ty) && !isBooleanType(r.ty)) {
+      if (!isNumberType(r.ty) && !isBooleanType(r.ty) && !isStringType(r.ty)) {
         report(
           cx,
           a.pos,
           "console.log arguments must be of a primitive type (got '" + typeToString(r.ty) + "')",
         );
       }
+      if (i === 0 && e.args.length > 1 && r.rep === "str" && !isFormatFree(r.ty)) {
+        report(
+          cx,
+          a.pos,
+          "when console.log has several arguments, a string first argument must be a literal without '%' " +
+            "(console.log would interpret '%' as a format specifier)",
+        );
+      }
       args.push(r.e);
+      i += 1;
     }
     return { e: { k: "log", args: args }, ty: NEVER, rep: "void" };
   }
@@ -365,11 +379,12 @@ function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
     requireNumber(cx, r, a.pos);
     return { e: { k: "math", fn: callee.name, arg: r.e }, ty: NUMBER, rep: "f64" };
   }
+  if (callee.kind === "Member") return checkMethodCall(cx, e, callee, env);
   if (callee.kind !== "Ident") {
     report(
       cx,
       callee.pos,
-      "only calls to top-level functions, console.log, Math.floor and Math.sqrt are supported",
+      "only calls to top-level functions, supported methods, console.log, Math.floor and Math.sqrt are supported",
     );
     return errorResult();
   }
@@ -410,6 +425,61 @@ function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
   };
 }
 
+// Whether console.log leaves a first argument of this type unchanged when other arguments follow:
+// every value is a string literal without '%'.
+function isFormatFree(t: Type): boolean {
+  for (const m of t) {
+    if (m.k !== "str" || m.lit === undefined || m.lit.includes("%")) return false;
+  }
+  return true;
+}
+
+function checkMethodCall(
+  cx: Cx,
+  e: Expr & { kind: "Call" },
+  callee: Expr & { kind: "Member" },
+  env: Env,
+): Checked {
+  const obj = checkExpr(cx, callee.object, env, false);
+  if (obj.rep === "str" && callee.name === "charCodeAt") {
+    if (e.args.length !== 1) {
+      report(cx, e.pos, "Expected 1 arguments, but got " + e.args.length + ".");
+      return errorResult();
+    }
+    const a = e.args[0];
+    if (a === undefined) return errorResult();
+    const r = checkExpr(cx, a, env, false);
+    if (!isNumberType(r.ty)) {
+      report(
+        cx,
+        a.pos,
+        "Argument of type '" + typeToString(r.ty) + "' is not assignable to parameter of type 'number'.",
+      );
+    }
+    return { e: { k: "charcode", s: obj.e, index: r.e }, ty: NUMBER, rep: "f64" };
+  }
+  report(
+    cx,
+    callee.pos,
+    "method '" + callee.name + "' is not supported on type '" + typeToString(widen(obj.ty)) + "'",
+  );
+  return errorResult();
+}
+
+function toStr(r: Checked): TExpr {
+  if (r.rep === "str") return r.e;
+  return { k: "tostr", e: r.e };
+}
+
+function operatorError(cx: Cx, pos: number, op: string, l: Type, r: Type): void {
+  report(
+    cx,
+    pos,
+    "Operator '" + op + "' cannot be applied to types '" + typeToString(widen(l)) + "' and '" +
+      typeToString(widen(r)) + "'.",
+  );
+}
+
 function checkExpr(cx: Cx, e: Expr, env: Env, allowVoid: boolean): Checked {
   const r = checkExprInner(cx, e, env);
   if (r.rep === "void" && !allowVoid) {
@@ -426,8 +496,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
     case "Bool":
       return { e: { k: "bool", v: e.value }, ty: boolLit(e.value), rep: "bool" };
     case "Str":
-      report(cx, e.pos, "strings are not supported yet");
-      return errorResult();
+      return { e: { k: "str", v: e.value }, ty: strLit(e.value), rep: "str" };
     case "Ident":
       return checkIdent(cx, e.name, e.pos, env);
     case "Paren":
@@ -470,24 +539,19 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       const l = checkExpr(cx, e.left, env, false);
       const r = checkExpr(cx, e.right, env, false);
       if (op === "<" || op === "<=" || op === ">" || op === ">=") {
-        if (!isNumberType(l.ty) || !isNumberType(r.ty)) {
-          report(
-            cx,
-            e.pos,
-            "Operator '" + op + "' cannot be applied to types '" + typeToString(l.ty) + "' and '" +
-              typeToString(r.ty) + "'.",
-          );
+        // Both operands are numbers, or both are strings (compared by UTF-16 code units)
+        const bothStr = l.rep === "str" && r.rep === "str";
+        if (!bothStr && (!isNumberType(l.ty) || !isNumberType(r.ty))) {
+          operatorError(cx, e.pos, op, l.ty, r.ty);
         }
-        return { e: { k: "cmp", op: op, l: l.e, r: r.e, rep: "f64" }, ty: BOOLEAN, rep: "bool" };
+        const rep = bothStr ? "str" : "f64";
+        return { e: { k: "cmp", op: op, l: l.e, r: r.e, rep: rep }, ty: BOOLEAN, rep: "bool" };
       }
-      if (!isNumberType(l.ty) || !isNumberType(r.ty)) {
-        report(
-          cx,
-          e.pos,
-          "Operator '" + op + "' cannot be applied to types '" + typeToString(l.ty) + "' and '" +
-            typeToString(r.ty) + "'.",
-        );
+      if (op === "+" && (l.rep === "str" || r.rep === "str")) {
+        // A string on either side makes `+` a concatenation; the other operand is converted with ToString
+        return { e: { k: "concat", l: toStr(l), r: toStr(r) }, ty: STRING, rep: "str" };
       }
+      if (!isNumberType(l.ty) || !isNumberType(r.ty)) operatorError(cx, e.pos, op, l.ty, r.ty);
       return { e: { k: "arith", op: op, l: l.e, r: r.e }, ty: NUMBER, rep: "f64" };
     }
     case "Assign": {
@@ -509,6 +573,11 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
         if (!env.dead) env.vars.set(sym.id, assignmentReduced(sym.declared, v.ty));
         return { e: { k: "assign", sym: sym, value: v.e }, ty: v.ty, rep: repOfType(sym.declared) };
       }
+      if (e.op === "+=" && repOfType(sym.declared) === "str") {
+        const v = checkExpr(cx, e.value, env, false);
+        if (!env.dead) env.vars.set(sym.id, assignmentReduced(sym.declared, STRING));
+        return { e: { k: "append", sym: sym, value: toStr(v) }, ty: STRING, rep: "str" };
+      }
       if (!isNumberType(typeOfVar(env, sym))) {
         report(
           cx,
@@ -524,9 +593,18 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
     }
     case "Call":
       return checkCall(cx, e, env);
-    case "Member":
-      report(cx, e.pos, "property access is not supported yet");
+    case "Member": {
+      const obj = checkExpr(cx, e.object, env, false);
+      if (obj.rep === "str" && e.name === "length") {
+        return { e: { k: "strlen", e: obj.e }, ty: NUMBER, rep: "f64" };
+      }
+      report(
+        cx,
+        e.pos,
+        "property '" + e.name + "' is not supported on type '" + typeToString(widen(obj.ty)) + "'",
+      );
       return errorResult();
+    }
     case "Index":
       report(cx, e.pos, "element access is not supported yet");
       return errorResult();
@@ -556,7 +634,7 @@ function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResu
         typeToString(r.ty) + "' have no overlap.",
     );
   } else if (l.rep !== r.rep) {
-    report(cx, e.pos, "comparing a number with a boolean is not supported");
+    report(cx, e.pos, "comparing values of different types is not supported");
   }
   const isEq = e.op === "===";
   const t = cloneEnv(env);

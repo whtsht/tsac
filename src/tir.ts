@@ -3,8 +3,8 @@
 
 import { Type } from "./types.ts";
 
-// C representation of a value.
-export type Rep = "f64" | "bool" | "void";
+// C representation of a value. "str" is a pointer to an immutable UTF-16 string (TsString *).
+export type Rep = "f64" | "bool" | "str" | "void";
 
 export interface VarSym {
   id: number;
@@ -33,16 +33,25 @@ export type CmpOp = "<" | "<=" | ">" | ">=" | "===" | "!==";
 export type TExpr =
   | { k: "num"; v: number }
   | { k: "bool"; v: boolean }
+  | { k: "str"; v: string }
   | { k: "var"; sym: VarSym }
   | { k: "assign"; sym: VarSym; value: TExpr }
   // Compound assignment `x op= value`: x is read before value is evaluated
   | { k: "compound"; sym: VarSym; op: ArithOp; value: TExpr }
+  // String compound assignment `x += value`: value is already converted to a string
+  | { k: "append"; sym: VarSym; value: TExpr }
   | { k: "update"; sym: VarSym; op: "++" | "--"; prefix: boolean }
   | { k: "neg"; e: TExpr }
   | { k: "not"; e: TExpr }
   | { k: "arith"; op: ArithOp; l: TExpr; r: TExpr }
-  // Operands have the same representation (f64 or bool)
+  // Operands have the same representation (f64, bool or str)
   | { k: "cmp"; op: CmpOp; l: TExpr; r: TExpr; rep: Rep }
+  // Conversion of a number or boolean to a string (ToString)
+  | { k: "tostr"; e: TExpr }
+  // String concatenation; both operands are strings
+  | { k: "concat"; l: TExpr; r: TExpr }
+  | { k: "strlen"; e: TExpr }
+  | { k: "charcode"; s: TExpr; index: TExpr }
   | { k: "and"; l: TExpr; r: TExpr }
   | { k: "or"; l: TExpr; r: TExpr }
   | { k: "call"; fn: FuncSym; args: TExpr[] }
@@ -74,6 +83,7 @@ export function repOfType(t: Type | undefined): Rep {
   if (t === undefined) return "void";
   for (const m of t) {
     if (m.k === "bool") return "bool";
+    if (m.k === "str") return "str";
   }
   return "f64";
 }
@@ -86,7 +96,14 @@ export function repOf(e: TExpr): Rep {
     case "update":
     case "math":
     case "compound":
+    case "strlen":
+    case "charcode":
       return "f64";
+    case "str":
+    case "tostr":
+    case "concat":
+    case "append":
+      return "str";
     case "bool":
     case "not":
     case "cmp":
@@ -103,23 +120,31 @@ export function repOf(e: TExpr): Rep {
   }
 }
 
-// Whether evaluating the expression can have an observable effect (output or assignment).
+// Whether evaluating the expression can have an observable effect (output, assignment, or an
+// exception: a concatenation throws a RangeError when the result exceeds the maximum string length).
 // The emitter uses this to keep JavaScript's left-to-right evaluation order in C.
 export function hasSideEffect(e: TExpr): boolean {
   switch (e.k) {
     case "num":
     case "bool":
+    case "str":
     case "var":
       return false;
     case "assign":
     case "compound":
+    case "append":
+    case "concat":
     case "update":
     case "call":
     case "log":
       return true;
     case "neg":
     case "not":
+    case "tostr":
+    case "strlen":
       return hasSideEffect(e.e);
+    case "charcode":
+      return hasSideEffect(e.s) || hasSideEffect(e.index);
     case "arith":
     case "cmp":
     case "and":

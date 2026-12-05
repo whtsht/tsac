@@ -62,7 +62,7 @@ function main(): void {
   }
   if (emitOnly) return;
   const runtime = dirOfModule() + "../runtime";
-  const ccArgs = CFLAGS.concat(["-I", runtime, cPath, runtime + "/tsac.c", "-lm", "-o", output]);
+  const ccArgs = CFLAGS.concat(["-I", runtime, cPath, runtime + "/tsac.c", "-lgc", "-lm", "-o", output]);
   const cc = runCommand("cc", ccArgs);
   if (cc.code !== 0) {
     printErr(cc.stderr);

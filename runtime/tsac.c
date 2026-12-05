@@ -1,6 +1,7 @@
 // tsac runtime.
 #include "tsac.h"
 
+#include <gc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -105,6 +106,73 @@ int tsac_format_number(double v, char *buf) {
   return format_positive(v, buf);
 }
 
+// ---- Strings ----
+
+static TsString *str_alloc(uint64_t len) {
+  if (len > TSAC_STR_MAX_LEN) tsac_throw("RangeError", "Invalid string length");
+  // The data contains no pointers, so the collector does not scan it
+  TsString *s = GC_MALLOC_ATOMIC(sizeof(TsString) + (size_t)len * sizeof(uint16_t));
+  if (s == NULL) {
+    fputs("tsac: out of memory\n", stderr);
+    abort();
+  }
+  s->len = (uint32_t)len;
+  return s;
+}
+
+TsString *tsac_str_concat(TsString *a, TsString *b) {
+  // Strings are immutable and have no identity, so an operand can be returned as is
+  if (a->len == 0) return b;
+  if (b->len == 0) return a;
+  TsString *s = str_alloc((uint64_t)a->len + b->len);
+  memcpy(s->data, a->data, a->len * sizeof(uint16_t));
+  memcpy(s->data + a->len, b->data, b->len * sizeof(uint16_t));
+  return s;
+}
+
+TsString *tsac_str_from_num(double v) {
+  char buf[32];
+  int n = tsac_format_number(v, buf);
+  TsString *s = str_alloc((uint64_t)n);
+  for (int i = 0; i < n; i++) s->data[i] = (uint16_t)(unsigned char)buf[i];
+  return s;
+}
+
+static TsString str_true = {4, {'t', 'r', 'u', 'e'}};
+static TsString str_false = {5, {'f', 'a', 'l', 's', 'e'}};
+
+TsString *tsac_str_from_bool(bool v) { return v ? &str_true : &str_false; }
+
+bool tsac_str_eq(TsString *a, TsString *b) {
+  if (a == b) return true;
+  if (a->len != b->len) return false;
+  return memcmp(a->data, b->data, a->len * sizeof(uint16_t)) == 0;
+}
+
+int tsac_str_compare(TsString *a, TsString *b) {
+  uint32_t n = a->len < b->len ? a->len : b->len;
+  for (uint32_t i = 0; i < n; i++) {
+    if (a->data[i] != b->data[i]) return a->data[i] < b->data[i] ? -1 : 1;
+  }
+  if (a->len == b->len) return 0;
+  return a->len < b->len ? -1 : 1;
+}
+
+double tsac_str_char_code_at(TsString *s, double pos) {
+  // ToIntegerOrInfinity: NaN becomes 0, other values are truncated toward zero
+  double p = isnan(pos) ? 0 : trunc(pos);
+  if (p < 0 || p >= (double)s->len) return NAN;
+  return (double)s->data[(size_t)p];
+}
+
+// ---- Uncaught exceptions ----
+
+_Noreturn void tsac_throw(const char *kind, const char *message) {
+  out_flush();
+  fprintf(stderr, "error: Uncaught %s: %s\n", kind, message);
+  exit(1);
+}
+
 // ---- console.log ----
 
 void tsac_log_begin(void) {}
@@ -127,11 +195,49 @@ void tsac_log_bool(bool v) {
   else out_bytes("false", 5);
 }
 
+// Writes the string as UTF-8. A lone surrogate is written as U+FFFD, as Deno does.
+void tsac_log_str(TsString *s) {
+  char buf[256];
+  size_t n = 0;
+  for (uint32_t i = 0; i < s->len; i++) {
+    uint32_t c = s->data[i];
+    if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s->len && s->data[i + 1] >= 0xDC00 && s->data[i + 1] <= 0xDFFF) {
+      c = 0x10000 + ((c - 0xD800) << 10) + (s->data[i + 1] - 0xDC00);
+      i++;
+    } else if (c >= 0xD800 && c <= 0xDFFF) {
+      c = 0xFFFD;
+    }
+    if (n + 4 > sizeof buf) {
+      out_bytes(buf, n);
+      n = 0;
+    }
+    if (c < 0x80) {
+      buf[n++] = (char)c;
+    } else if (c < 0x800) {
+      buf[n++] = (char)(0xC0 | (c >> 6));
+      buf[n++] = (char)(0x80 | (c & 0x3F));
+    } else if (c < 0x10000) {
+      buf[n++] = (char)(0xE0 | (c >> 12));
+      buf[n++] = (char)(0x80 | ((c >> 6) & 0x3F));
+      buf[n++] = (char)(0x80 | (c & 0x3F));
+    } else {
+      buf[n++] = (char)(0xF0 | (c >> 18));
+      buf[n++] = (char)(0x80 | ((c >> 12) & 0x3F));
+      buf[n++] = (char)(0x80 | ((c >> 6) & 0x3F));
+      buf[n++] = (char)(0x80 | (c & 0x3F));
+    }
+  }
+  out_bytes(buf, n);
+}
+
 void tsac_log_end(void) { out_bytes("\n", 1); }
 
 // ---- Entry point ----
 
 int main(void) {
+  GC_INIT();
+  // Collector warnings (e.g. about large allocations) would add output a JavaScript program does not produce
+  GC_set_warn_proc(GC_ignore_warn_proc);
   tsac_main();
   out_flush();
   return 0;

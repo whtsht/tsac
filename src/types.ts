@@ -3,19 +3,22 @@
 // A type is a normalized union of members. Literal members (e.g. the number 1 or `true`) are kept
 // because tsc narrows variables to literal types and reports comparisons between non-overlapping
 // types (TS2367). tsac must reject every program tsc rejects, so it tracks the same information.
-// `boolean` is represented as the union `false | true`, as in tsc.
+// `boolean` is represented as the union `false | true`, as in tsc. String literal types hold the
+// literal's value as a host string (UTF-16 code units).
 // The empty union is `never`.
 
 import { numberToString } from "./sys.ts";
 
 export type Member =
   | { k: "num"; lit: number | undefined } // lit === undefined means all numbers
-  | { k: "bool"; lit: boolean };
+  | { k: "bool"; lit: boolean }
+  | { k: "str"; lit: string | undefined }; // lit === undefined means all strings
 
 export type Type = Member[];
 
 export const NUMBER: Type = [{ k: "num", lit: undefined }];
 export const BOOLEAN: Type = [{ k: "bool", lit: false }, { k: "bool", lit: true }];
+export const STRING: Type = [{ k: "str", lit: undefined }];
 
 export function numLit(v: number): Type {
   return [{ k: "num", lit: v === 0 ? 0 : v }];
@@ -25,25 +28,39 @@ export function boolLit(v: boolean): Type {
   return [{ k: "bool", lit: v }];
 }
 
+export function strLit(v: string): Type {
+  return [{ k: "str", lit: v }];
+}
+
 function memberOrder(m: Member): number {
   if (m.k === "bool") return m.lit ? 1 : 0;
-  return m.lit === undefined ? 2 : 3;
+  if (m.k === "num") return m.lit === undefined ? 2 : 3;
+  return m.lit === undefined ? 4 : 5;
 }
 
 function memberEquals(a: Member, b: Member): boolean {
   if (a.k === "num" && b.k === "num") return a.lit === b.lit;
   if (a.k === "bool" && b.k === "bool") return a.lit === b.lit;
+  if (a.k === "str" && b.k === "str") return a.lit === b.lit;
   return false;
+}
+
+// Whether the member denotes all values of its kind (`number` or `string`).
+function isBaseMember(m: Member): boolean {
+  return m.k !== "bool" && m.lit === undefined;
 }
 
 export function normalize(ms: Member[]): Type {
   const out: Member[] = [];
   let hasAllNum = false;
+  let hasAllStr = false;
   for (const m of ms) {
     if (m.k === "num" && m.lit === undefined) hasAllNum = true;
+    if (m.k === "str" && m.lit === undefined) hasAllStr = true;
   }
   for (const m of ms) {
     if (m.k === "num" && m.lit !== undefined && hasAllNum) continue;
+    if (m.k === "str" && m.lit !== undefined && hasAllStr) continue;
     let dup = false;
     for (const o of out) {
       if (memberEquals(o, m)) dup = true;
@@ -54,6 +71,9 @@ export function normalize(ms: Member[]): Type {
     const d = memberOrder(a) - memberOrder(b);
     if (d !== 0) return d;
     if (a.k === "num" && b.k === "num" && a.lit !== undefined && b.lit !== undefined) return a.lit - b.lit;
+    if (a.k === "str" && b.k === "str" && a.lit !== undefined && b.lit !== undefined) {
+      return a.lit < b.lit ? -1 : a.lit > b.lit ? 1 : 0;
+    }
     return 0;
   });
   return out;
@@ -89,10 +109,18 @@ export function isBooleanType(t: Type): boolean {
   return true;
 }
 
+export function isStringType(t: Type): boolean {
+  for (const m of t) {
+    if (m.k !== "str") return false;
+  }
+  return true;
+}
+
 function memberAssignable(m: Member, t: Type): boolean {
   for (const x of t) {
     if (m.k === "num" && x.k === "num" && (x.lit === undefined || x.lit === m.lit)) return true;
     if (m.k === "bool" && x.k === "bool" && x.lit === m.lit) return true;
+    if (m.k === "str" && x.k === "str" && (x.lit === undefined || x.lit === m.lit)) return true;
   }
   return false;
 }
@@ -109,6 +137,7 @@ export function widen(t: Type): Type {
   const out: Member[] = [];
   for (const m of t) {
     if (m.k === "num") out.push({ k: "num", lit: undefined });
+    else if (m.k === "str") out.push({ k: "str", lit: undefined });
     else {
       out.push({ k: "bool", lit: false });
       out.push({ k: "bool", lit: true });
@@ -120,6 +149,7 @@ export function widen(t: Type): Type {
 function membersComparable(a: Member, b: Member): boolean {
   if (a.k === "num" && b.k === "num") return a.lit === undefined || b.lit === undefined || a.lit === b.lit;
   if (a.k === "bool" && b.k === "bool") return a.lit === b.lit;
+  if (a.k === "str" && b.k === "str") return a.lit === undefined || b.lit === undefined || a.lit === b.lit;
   return false;
 }
 
@@ -137,7 +167,7 @@ export function equalityComparable(a: Type, b: Type): boolean {
 function isUnit(t: Type): boolean {
   const only = t[0];
   if (t.length !== 1 || only === undefined) return false;
-  return only.k === "bool" || only.lit !== undefined;
+  return !isBaseMember(only);
 }
 
 // Narrowing of a reference of type `t` by `ref === value` (assumeTrue) or its negation.
@@ -152,18 +182,19 @@ export function narrowByEquality(t: Type, value: Type, assumeTrue: boolean): Typ
       }
       if (keep) filtered.push(m);
     }
-    // Replace `number` with the literal members of the value (x: number, x === 1 gives x: 1)
-    let valueHasAllNum = false;
-    const valueNumLits: Member[] = [];
+    // tsc's replacePrimitivesWithLiterals: when the value has a literal member, `number` and `string`
+    // are replaced by the value's members of the same kind (x: number, x === 1 gives x: 1)
+    let valueHasLiteral = false;
     for (const v of value) {
-      if (v.k === "num" && v.lit === undefined) valueHasAllNum = true;
-      if (v.k === "num" && v.lit !== undefined) valueNumLits.push(v);
+      if (v.k !== "bool" && v.lit !== undefined) valueHasLiteral = true;
     }
-    if (valueHasAllNum || valueNumLits.length === 0) return normalize(filtered);
+    if (!valueHasLiteral) return normalize(filtered);
     const out: Member[] = [];
     for (const m of filtered) {
-      if (m.k === "num" && m.lit === undefined) {
-        for (const v of valueNumLits) out.push(v);
+      if (isBaseMember(m)) {
+        for (const v of value) {
+          if (v.k === m.k) out.push(v);
+        }
       } else {
         out.push(m);
       }
@@ -182,8 +213,9 @@ export function narrowByEquality(t: Type, value: Type, assumeTrue: boolean): Typ
 
 function isTruthyMember(m: Member): boolean | undefined {
   if (m.k === "bool") return m.lit;
+  if (m.k === "str") return m.lit === undefined ? undefined : m.lit.length > 0;
   if (m.lit === undefined) return undefined;
-  return m.lit !== 0;
+  return m.lit !== 0 && m.lit === m.lit;
 }
 
 // Narrowing of a reference used as a condition.
@@ -248,5 +280,25 @@ export function typeToString(t: Type): string {
   for (const m of t) {
     if (m.k === "num") parts.push(m.lit === undefined ? "number" : numberToString(m.lit));
   }
+  for (const m of t) {
+    if (m.k === "str") parts.push(m.lit === undefined ? "string" : quoteString(m.lit));
+  }
   return parts.join(" | ");
+}
+
+// Formats a string literal type as tsc prints it in diagnostics.
+function quoteString(v: string): string {
+  let out = '"';
+  let i = 0;
+  while (i < v.length) {
+    const c = v.charCodeAt(i);
+    if (c === 34) out += '\\"';
+    else if (c === 92) out += "\\\\";
+    else if (c === 10) out += "\\n";
+    else if (c === 9) out += "\\t";
+    else if (c === 13) out += "\\r";
+    else out += v.slice(i, i + 1);
+    i += 1;
+  }
+  return out + '"';
 }

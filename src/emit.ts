@@ -3,6 +3,8 @@
 // JavaScript evaluates operands left to right, while C leaves the order unspecified. When an operand
 // other than the first has a side effect, all operands are first evaluated into temporaries in
 // source order.
+//
+// String literals become static TsString objects; equal literals share one object.
 
 import { numberToString } from "./sys.ts";
 import { FuncSym, hasSideEffect, Rep, repOf, repOfType, TExpr, TProgram, TStmt } from "./tir.ts";
@@ -11,12 +13,61 @@ interface EmitState {
   out: string[];
   indent: number;
   nextTemp: number;
+  // String literal value -> C name of its static object
+  strings: Map<string, string>;
+  stringDecls: string[];
 }
 
 function cType(rep: Rep): string {
   if (rep === "f64") return "double";
   if (rep === "bool") return "bool";
+  if (rep === "str") return "TsString*";
   return "void";
+}
+
+// Comment text showing a string literal; characters other than printable ASCII are escaped.
+function literalComment(v: string): string {
+  let out = '"';
+  let i = 0;
+  while (i < v.length) {
+    const c = v.charCodeAt(i);
+    if (c === 92) out += "\\\\";
+    else if (c >= 32 && c < 127) out += v.slice(i, i + 1);
+    else out += "\\u" + hex4(c);
+    i += 1;
+  }
+  return out + '"';
+}
+
+function hex4(c: number): string {
+  const digits = "0123456789abcdef";
+  let out = "";
+  let v = c;
+  let n = 0;
+  while (n < 4) {
+    const d = v % 16;
+    out = digits.slice(d, d + 1) + out;
+    v = Math.floor(v / 16);
+    n += 1;
+  }
+  return out;
+}
+
+function stringLiteral(st: EmitState, v: string): string {
+  const known = st.strings.get(v);
+  if (known !== undefined) return "(&" + known + ")";
+  const name = "str_" + st.strings.size;
+  st.strings.set(v, name);
+  const units: string[] = [];
+  let i = 0;
+  while (i < v.length) {
+    units.push("" + v.charCodeAt(i));
+    i += 1;
+  }
+  st.stringDecls.push(
+    "static TsString " + name + " = {" + v.length + ", {" + units.join(", ") + "}}; // " + literalComment(v),
+  );
+  return "(&" + name + ")";
 }
 
 function numLiteral(v: number): string {
@@ -73,6 +124,8 @@ function expr(st: EmitState, e: TExpr): string {
       return numLiteral(e.v);
     case "bool":
       return e.v ? "true" : "false";
+    case "str":
+      return stringLiteral(st, e.v);
     case "var":
       return e.sym.cname;
     case "assign":
@@ -86,6 +139,15 @@ function expr(st: EmitState, e: TExpr): string {
       return "({ double " + t + " = " + e.sym.cname + "; " + e.sym.cname + " = " +
         arith(e.op, t, expr(st, e.value)) + "; })";
     }
+    case "append": {
+      // x += v reads x before evaluating v
+      if (!hasSideEffect(e.value)) {
+        return "(" + e.sym.cname + " = tsac_str_concat(" + e.sym.cname + ", " + expr(st, e.value) + "))";
+      }
+      const t = temp(st);
+      return "({ TsString* " + t + " = " + e.sym.cname + "; " + e.sym.cname + " = tsac_str_concat(" + t +
+        ", " + expr(st, e.value) + "); })";
+    }
     case "update":
       return e.prefix ? "(" + e.op + e.sym.cname + ")" : "(" + e.sym.cname + e.op + ")";
     case "neg":
@@ -98,8 +160,32 @@ function expr(st: EmitState, e: TExpr): string {
     }
     case "cmp": {
       const s = sequence(st, [e.l, e.r]);
+      const l = s.vals[0] ?? "";
+      const r = s.vals[1] ?? "";
+      if (e.rep === "str") {
+        if (e.op === "===") return withDecls(s.decls, "tsac_str_eq(" + l + ", " + r + ")");
+        if (e.op === "!==") return withDecls(s.decls, "(!tsac_str_eq(" + l + ", " + r + "))");
+        return withDecls(s.decls, "(tsac_str_compare(" + l + ", " + r + ") " + e.op + " 0)");
+      }
       const op = e.op === "===" ? "==" : e.op === "!==" ? "!=" : e.op;
-      return withDecls(s.decls, "(" + (s.vals[0] ?? "") + " " + op + " " + (s.vals[1] ?? "") + ")");
+      return withDecls(s.decls, "(" + l + " " + op + " " + r + ")");
+    }
+    case "tostr": {
+      const fn = repOf(e.e) === "bool" ? "tsac_str_from_bool" : "tsac_str_from_num";
+      return fn + "(" + expr(st, e.e) + ")";
+    }
+    case "concat": {
+      const s = sequence(st, [e.l, e.r]);
+      return withDecls(s.decls, "tsac_str_concat(" + (s.vals[0] ?? "") + ", " + (s.vals[1] ?? "") + ")");
+    }
+    case "strlen":
+      return "((double)" + expr(st, e.e) + "->len)";
+    case "charcode": {
+      const s = sequence(st, [e.s, e.index]);
+      return withDecls(
+        s.decls,
+        "tsac_str_char_code_at(" + (s.vals[0] ?? "") + ", " + (s.vals[1] ?? "") + ")",
+      );
     }
     case "and":
       return "(" + expr(st, e.l) + " && " + expr(st, e.r) + ")";
@@ -124,7 +210,8 @@ function expr(st: EmitState, e: TExpr): string {
       let i = 0;
       for (const a of e.args) {
         if (i > 0) code += "tsac_log_sep(); ";
-        const fn = repOf(a) === "bool" ? "tsac_log_bool" : "tsac_log_num";
+        const rep = repOf(a);
+        const fn = rep === "bool" ? "tsac_log_bool" : rep === "str" ? "tsac_log_str" : "tsac_log_num";
         code += fn + "(" + (vals[i] ?? "") + "); ";
         i += 1;
       }
@@ -203,10 +290,7 @@ function signature(fn: FuncSym): string {
 }
 
 export function emitC(prog: TProgram): string {
-  const st: EmitState = { out: [], indent: 0, nextTemp: 0 };
-  line(st, "// Generated by tsac");
-  line(st, '#include "tsac.h"');
-  line(st, "");
+  const st: EmitState = { out: [], indent: 0, nextTemp: 0, strings: new Map(), stringDecls: [] };
   for (const f of prog.funcs) line(st, signature(f.sym) + ";");
   for (const f of prog.funcs) {
     line(st, "");
@@ -218,5 +302,9 @@ export function emitC(prog: TProgram): string {
   line(st, "void tsac_main(void) {");
   block(st, prog.main);
   line(st, "}");
-  return st.out.join("\n") + "\n";
+  // String literals are collected while the code is emitted, so the header is assembled last
+  let header = '// Generated by tsac\n#include "tsac.h"\n\n';
+  for (const d of st.stringDecls) header += d + "\n";
+  if (st.stringDecls.length > 0) header += "\n";
+  return header + st.out.join("\n") + "\n";
 }

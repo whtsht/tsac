@@ -5,6 +5,7 @@
 // temporaries in source order.
 //
 // String literals become static TsString objects; equal literals share one object.
+// Array elements are stored unboxed: a number[] holds doubles, a string[] holds TsString pointers.
 
 import { numberToString } from "./sys.ts";
 import { FuncSym, hasSideEffect, Rep, repOf, repOfType, TExpr, TProgram, TStmt } from "./tir.ts";
@@ -22,6 +23,7 @@ function cType(rep: Rep): string {
   if (rep === "f64") return "double";
   if (rep === "bool") return "bool";
   if (rep === "str") return "TsString*";
+  if (rep === "arr") return "TsArray*";
   return "void";
 }
 
@@ -119,6 +121,17 @@ function withDecls(decls: string, e: string): string {
   return "({ " + decls + e + "; })";
 }
 
+// Element access in C for an array of the given element representation
+function elemRef(arr: string, elem: Rep, index: string): string {
+  return "TSAC_ARR_DATA(" + arr + ", " + cType(elem) + ")[" + index + "]";
+}
+
+function pushFn(elem: Rep): string {
+  if (elem === "f64") return "tsac_arr_push_f64";
+  if (elem === "bool") return "tsac_arr_push_bool";
+  return "tsac_arr_push_ptr";
+}
+
 function arith(op: string, l: string, r: string): string {
   if (op === "%") return "fmod(" + l + ", " + r + ")";
   return "(" + l + " " + op + " " + r + ")";
@@ -203,6 +216,26 @@ function expr(st: EmitState, e: TExpr): string {
         "tsac_str_char_code_at(" + (s.vals[0] ?? "") + ", " + (s.vals[1] ?? "") + ")",
       );
     }
+    case "arrlit": {
+      // Elements are stored by separate statements, so they are evaluated in order
+      const t = temp(st);
+      const hasPointers = e.elem === "str" || e.elem === "arr";
+      let code = "({ TsArray* " + t + " = tsac_arr_new(" + e.elems.length + ", sizeof(" + cType(e.elem) +
+        "), " +
+        (hasPointers ? "true" : "false") + "); ";
+      let i = 0;
+      for (const x of e.elems) {
+        code += elemRef(t, e.elem, "" + i) + " = " + expr(st, x) + "; ";
+        i += 1;
+      }
+      return code + t + "; })";
+    }
+    case "arrlen":
+      return "((double)" + expr(st, e.e) + "->len)";
+    case "push": {
+      const s = sequence(st, [e.arr, e.value]);
+      return withDecls(s.decls, pushFn(e.elem) + "(" + (s.vals[0] ?? "") + ", " + (s.vals[1] ?? "") + ")");
+    }
     case "and":
       return "(" + expr(st, e.l) + " && " + expr(st, e.r) + ")";
     case "or":
@@ -276,6 +309,24 @@ function stmt(st: EmitState, s: TStmt): void {
       const update = s.update === undefined ? "" : "(void)" + expr(st, s.update);
       line(st, "for (; " + cond + "; " + update + ") {");
       block(st, s.body);
+      line(st, "}");
+      st.indent -= 1;
+      line(st, "}");
+      return;
+    }
+    case "forof": {
+      // The array is evaluated once; its length is read before every iteration
+      const arr = temp(st);
+      const index = temp(st);
+      const elem = repOfType(s.sym.declared);
+      line(st, "{");
+      st.indent += 1;
+      line(st, "TsArray* " + arr + " = " + expr(st, s.iter) + ";");
+      line(st, "for (uint32_t " + index + " = 0; " + index + " < " + arr + "->len; " + index + "++) {");
+      st.indent += 1;
+      line(st, cType(elem) + " " + s.sym.cname + " = " + elemRef(arr, elem, index) + ";");
+      for (const b of s.body) stmt(st, b);
+      st.indent -= 1;
       line(st, "}");
       st.indent -= 1;
       line(st, "}");

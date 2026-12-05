@@ -6,11 +6,19 @@
 // stops changing. tsac tracks literal types so that it rejects comparisons tsc rejects (TS2367).
 // Iterations used to compute a loop fixed point run in "dry" mode: their diagnostics are discarded
 // and only the final pass reports errors and produces IR.
+//
+// Besides variables, tsc narrows property references such as `a.length`. An assignment to `a`
+// discards that narrowing, but a call such as `a.push(1)` does not, although it changes the length.
+// tsac reproduces this so that it rejects the comparisons tsc rejects. A narrowed `length` type can
+// therefore be wrong about the run-time value; such types only affect which programs are rejected,
+// never the generated code.
 
 import { Expr, FuncDecl, Stmt, TypeNode, VarDecl } from "./ast.ts";
 import { Diag } from "./diag.ts";
 import { FuncSym, Rep, repOfType, TExpr, TFunc, TProgram, TStmt, VarSym } from "./tir.ts";
 import {
+  arrayElem,
+  arrayOf,
   assignable,
   assignmentReduced,
   BOOLEAN,
@@ -46,8 +54,8 @@ interface Scope {
 interface Env {
   // True when the program point is unreachable
   dead: boolean;
-  // Narrowed types; a missing entry means the declared type
-  vars: Map<number, Type>;
+  // Narrowed types of references, keyed by varKey or lengthKey; a missing entry means the declared type
+  vars: Map<string, Type>;
 }
 
 interface LoopCtx {
@@ -130,11 +138,32 @@ function envEquals(a: Env, b: Env): boolean {
   return true;
 }
 
-function typeOfVar(env: Env, sym: VarSym): Type {
-  if (env.dead) return sym.declared;
-  const t = env.vars.get(sym.id);
+function varKey(sym: VarSym): string {
+  return "" + sym.id;
+}
+
+// Key of the reference `x.length` for a string or array variable x
+function lengthKey(sym: VarSym): string {
+  return sym.id + ".length";
+}
+
+function typeOfKey(env: Env, key: string, declared: Type): Type {
+  if (env.dead) return declared;
+  const t = env.vars.get(key);
   if (t !== undefined) return t;
-  return sym.declared;
+  return declared;
+}
+
+function typeOfVar(env: Env, sym: VarSym): Type {
+  return typeOfKey(env, varKey(sym), sym.declared);
+}
+
+// Records the type of a variable after an assignment or declaration. A new value also discards the
+// narrowing of `x.length`.
+function setVar(env: Env, sym: VarSym, t: Type): void {
+  if (env.dead) return;
+  env.vars.set(varKey(sym), t);
+  env.vars.delete(lengthKey(sym));
 }
 
 // ---- Names ----
@@ -178,6 +207,7 @@ function predeclare(cx: Cx, scope: Scope, stmts: Stmt[], isTopLevel: boolean): v
 }
 
 function resolveType(cx: Cx, t: TypeNode): Type {
+  if (t.kind === "TArray") return arrayOf(resolveType(cx, t.elem));
   if (t.kind === "TPrim") {
     if (t.name === "number") return NUMBER;
     if (t.name === "boolean") return BOOLEAN;
@@ -189,8 +219,7 @@ function resolveType(cx: Cx, t: TypeNode): Type {
     report(cx, t.pos, "type '" + t.name + "' is not supported yet");
     return NUMBER;
   }
-  if (t.kind === "TArray") report(cx, t.pos, "array types are not supported yet");
-  else report(cx, t.pos, "union types are not supported yet");
+  report(cx, t.pos, "union types are not supported yet");
   return NUMBER;
 }
 
@@ -213,6 +242,27 @@ function refSym(cx: Cx, e: Expr): VarSym | undefined {
   const b = lookup(cx, u.name);
   if (b === undefined || b.k !== "var" || !b.sym.ready) return undefined;
   return b.sym;
+}
+
+// A reference that tsc narrows: a variable, or `x.length` for a string or array variable x.
+interface Ref {
+  key: string;
+  sym: VarSym;
+  declared: Type;
+}
+
+function narrowRef(cx: Cx, e: Expr): Ref | undefined {
+  const u = unparen(e);
+  if (u.kind === "Member" && u.name === "length") {
+    const sym = refSym(cx, u.object);
+    if (sym === undefined) return undefined;
+    const rep = repOfType(sym.declared);
+    if (rep !== "str" && rep !== "arr") return undefined;
+    return { key: lengthKey(sym), sym: sym, declared: NUMBER };
+  }
+  const sym = refSym(cx, u);
+  if (sym === undefined) return undefined;
+  return { key: varKey(sym), sym: sym, declared: sym.declared };
 }
 
 // Whether the expression assigns to a variable with the given name.
@@ -405,8 +455,8 @@ function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
   const args: TExpr[] = [];
   let i = 0;
   for (const a of e.args) {
-    const r = checkExpr(cx, a, env, false);
     const p = fn.params[i];
+    const r = checkValue(cx, a, env, p === undefined ? undefined : p.declared);
     if (p !== undefined && !assignable(r.ty, p.declared)) {
       report(
         cx,
@@ -458,6 +508,26 @@ function checkMethodCall(
     }
     return { e: { k: "charcode", s: obj.e, index: r.e }, ty: NUMBER, rep: "f64" };
   }
+  const elem = arrayElem(obj.ty);
+  if (elem !== undefined && callee.name === "push") {
+    if (e.args.length !== 1) {
+      report(cx, e.pos, "push is only supported with exactly one argument (got " + e.args.length + ")");
+      return errorResult();
+    }
+    const a = e.args[0];
+    if (a === undefined) return errorResult();
+    const r = checkValue(cx, a, env, elem);
+    if (!assignable(r.ty, elem)) {
+      report(
+        cx,
+        a.pos,
+        "Argument of type '" + typeToString(r.ty) + "' is not assignable to parameter of type '" +
+          typeToString(elem) + "'.",
+      );
+    }
+    // The narrowing of `x.length` is kept, as in tsc
+    return { e: { k: "push", elem: repOfType(elem), arr: obj.e, value: r.e }, ty: NUMBER, rep: "f64" };
+  }
   report(
     cx,
     callee.pos,
@@ -466,9 +536,75 @@ function checkMethodCall(
   return errorResult();
 }
 
-function toStr(r: Checked): TExpr {
+function toStr(cx: Cx, r: Checked, pos: number): TExpr {
   if (r.rep === "str") return r.e;
+  if (r.rep === "arr") report(cx, pos, "converting an array to a string is not supported");
   return { k: "tostr", e: r.e };
+}
+
+// Whether the type can be the element type of an array: number, boolean, string or an array type.
+function isElementType(t: Type): boolean {
+  if (t.length === 0) return false;
+  return isNumberType(t) || isBooleanType(t) || isStringType(t) || arrayElem(t) !== undefined;
+}
+
+// Checks an expression whose value goes to a location of type `expected` (a declaration with a type
+// annotation, an assignment, an argument or a return value). An array literal takes its element
+// type from the expected type, as tsc's contextual typing does.
+function checkValue(cx: Cx, e: Expr, env: Env, expected: Type | undefined): Checked {
+  const u = unparen(e);
+  if (u.kind === "ArrayLit") return checkArrayLit(cx, u, env, expected);
+  return checkExpr(cx, e, env, false);
+}
+
+function checkArrayLit(
+  cx: Cx,
+  e: Expr & { kind: "ArrayLit" },
+  env: Env,
+  expected: Type | undefined,
+): Checked {
+  const ctxElem = expected === undefined ? undefined : arrayElem(expected);
+  const elems: TExpr[] = [];
+  let acc: Type = NEVER;
+  for (const x of e.elems) {
+    const r = checkValue(cx, x, env, ctxElem);
+    if (ctxElem !== undefined && !assignable(r.ty, ctxElem)) {
+      report(
+        cx,
+        x.pos,
+        "Type '" + typeToString(r.ty) + "' is not assignable to type '" + typeToString(ctxElem) + "'.",
+      );
+    }
+    acc = union(acc, r.ty);
+    elems.push(r.e);
+  }
+  let elem: Type;
+  if (ctxElem !== undefined) {
+    elem = ctxElem;
+  } else if (e.elems.length === 0) {
+    report(
+      cx,
+      e.pos,
+      "an empty array literal needs an expected type, such as a type annotation " +
+        "(without one, tsc infers an evolving 'any[]' or 'never[]')",
+    );
+    return errorResult();
+  } else {
+    // All elements failed to check; their errors are already reported
+    if (acc.length === 0) return errorResult();
+    // As in tsc, the element type of an array literal is the widened union of the element types
+    elem = widen(acc);
+    if (!isElementType(elem)) {
+      report(
+        cx,
+        e.pos,
+        "array elements must all have the same type (got '" + typeToString(elem) +
+          "'); union types are not supported yet",
+      );
+      return errorResult();
+    }
+  }
+  return { e: { k: "arrlit", elem: repOfType(elem), elems: elems }, ty: arrayOf(elem), rep: "arr" };
 }
 
 function operatorError(cx: Cx, pos: number, op: string, l: Type, r: Type): void {
@@ -502,8 +638,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
     case "Paren":
       return checkExpr(cx, e.expr, env, false);
     case "ArrayLit":
-      report(cx, e.pos, "arrays are not supported yet");
-      return errorResult();
+      return checkArrayLit(cx, e, env, undefined);
     case "Unary": {
       if (e.op === "!") return condAsValue(cx, e, env);
       if (e.op === "typeof") {
@@ -526,7 +661,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       if (!isNumberType(typeOfVar(env, sym))) {
         report(cx, e.pos, "An arithmetic operand must be of type 'number'.");
       }
-      if (!env.dead) env.vars.set(sym.id, assignmentReduced(sym.declared, NUMBER));
+      setVar(env, sym, assignmentReduced(sym.declared, NUMBER));
       return { e: { k: "update", sym: sym, op: e.op, prefix: e.prefix }, ty: NUMBER, rep: "f64" };
     }
     case "Binary": {
@@ -541,7 +676,9 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       if (op === "<" || op === "<=" || op === ">" || op === ">=") {
         // Both operands are numbers, or both are strings (compared by UTF-16 code units)
         const bothStr = l.rep === "str" && r.rep === "str";
-        if (!bothStr && (!isNumberType(l.ty) || !isNumberType(r.ty))) {
+        if (l.rep === "arr" || r.rep === "arr") {
+          report(cx, e.pos, "relational comparison of arrays is not supported");
+        } else if (!bothStr && (!isNumberType(l.ty) || !isNumberType(r.ty))) {
           operatorError(cx, e.pos, op, l.ty, r.ty);
         }
         const rep = bothStr ? "str" : "f64";
@@ -549,7 +686,11 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       }
       if (op === "+" && (l.rep === "str" || r.rep === "str")) {
         // A string on either side makes `+` a concatenation; the other operand is converted with ToString
-        return { e: { k: "concat", l: toStr(l), r: toStr(r) }, ty: STRING, rep: "str" };
+        return {
+          e: { k: "concat", l: toStr(cx, l, e.left.pos), r: toStr(cx, r, e.right.pos) },
+          ty: STRING,
+          rep: "str",
+        };
       }
       if (!isNumberType(l.ty) || !isNumberType(r.ty)) operatorError(cx, e.pos, op, l.ty, r.ty);
       return { e: { k: "arith", op: op, l: l.e, r: r.e }, ty: NUMBER, rep: "f64" };
@@ -561,7 +702,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
         return errorResult();
       }
       if (e.op === "=") {
-        const v = checkExpr(cx, e.value, env, false);
+        const v = checkValue(cx, e.value, env, sym.declared);
         if (!assignable(v.ty, sym.declared)) {
           report(
             cx,
@@ -570,13 +711,13 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
               "'.",
           );
         }
-        if (!env.dead) env.vars.set(sym.id, assignmentReduced(sym.declared, v.ty));
+        setVar(env, sym, assignmentReduced(sym.declared, v.ty));
         return { e: { k: "assign", sym: sym, value: v.e }, ty: v.ty, rep: repOfType(sym.declared) };
       }
       if (e.op === "+=" && repOfType(sym.declared) === "str") {
         const v = checkExpr(cx, e.value, env, false);
-        if (!env.dead) env.vars.set(sym.id, assignmentReduced(sym.declared, STRING));
-        return { e: { k: "append", sym: sym, value: toStr(v) }, ty: STRING, rep: "str" };
+        setVar(env, sym, assignmentReduced(sym.declared, STRING));
+        return { e: { k: "append", sym: sym, value: toStr(cx, v, e.value.pos) }, ty: STRING, rep: "str" };
       }
       if (!isNumberType(typeOfVar(env, sym))) {
         report(
@@ -587,7 +728,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       }
       const v = checkExpr(cx, e.value, env, false);
       requireNumber(cx, v, e.value.pos);
-      if (!env.dead) env.vars.set(sym.id, assignmentReduced(sym.declared, NUMBER));
+      setVar(env, sym, assignmentReduced(sym.declared, NUMBER));
       const aop = e.op === "+=" ? "+" : e.op === "-=" ? "-" : e.op === "*=" ? "*" : e.op === "/=" ? "/" : "%";
       return { e: { k: "compound", sym: sym, op: aop, value: v.e }, ty: NUMBER, rep: "f64" };
     }
@@ -595,8 +736,11 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return checkCall(cx, e, env);
     case "Member": {
       const obj = checkExpr(cx, e.object, env, false);
-      if (obj.rep === "str" && e.name === "length") {
-        return { e: { k: "strlen", e: obj.e }, ty: NUMBER, rep: "f64" };
+      if ((obj.rep === "str" || obj.rep === "arr") && e.name === "length") {
+        const ref = narrowRef(cx, e);
+        const ty = ref === undefined ? NUMBER : typeOfKey(env, ref.key, ref.declared);
+        const node: TExpr = obj.rep === "str" ? { k: "strlen", e: obj.e } : { k: "arrlen", e: obj.e };
+        return { e: node, ty: ty, rep: "f64" };
       }
       report(
         cx,
@@ -635,21 +779,23 @@ function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResu
     );
   } else if (l.rep !== r.rep) {
     report(cx, e.pos, "comparing values of different types is not supported");
+  } else if (l.rep === "arr") {
+    report(cx, e.pos, "comparing arrays is not supported");
   }
   const isEq = e.op === "===";
   const t = cloneEnv(env);
   const f = cloneEnv(env);
-  const ls = refSym(cx, e.left);
-  if (ls !== undefined && !assignsTo(e.right, ls.name)) {
-    const cur = typeOfVar(env, ls);
-    t.vars.set(ls.id, narrowByEquality(cur, r.ty, isEq));
-    f.vars.set(ls.id, narrowByEquality(cur, r.ty, !isEq));
+  const lr = narrowRef(cx, e.left);
+  if (lr !== undefined && !assignsTo(e.right, lr.sym.name)) {
+    const cur = typeOfKey(env, lr.key, lr.declared);
+    t.vars.set(lr.key, narrowByEquality(cur, r.ty, isEq));
+    f.vars.set(lr.key, narrowByEquality(cur, r.ty, !isEq));
   }
-  const rs = refSym(cx, e.right);
-  if (rs !== undefined) {
-    const cur = typeOfVar(env, rs);
-    t.vars.set(rs.id, narrowByEquality(cur, l.ty, isEq));
-    f.vars.set(rs.id, narrowByEquality(cur, l.ty, !isEq));
+  const rr = narrowRef(cx, e.right);
+  if (rr !== undefined) {
+    const cur = typeOfKey(env, rr.key, rr.declared);
+    t.vars.set(rr.key, narrowByEquality(cur, l.ty, isEq));
+    f.vars.set(rr.key, narrowByEquality(cur, l.ty, !isEq));
   }
   const op = isEq ? "===" : "!==";
   return { e: { k: "cmp", op: op, l: l.e, r: r.e, rep: l.rep }, ty: BOOLEAN, t: t, f: f };
@@ -693,8 +839,8 @@ function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
   const f = cloneEnv(env);
   const sym = refSym(cx, e);
   if (sym !== undefined && isBooleanType(r.ty)) {
-    t.vars.set(sym.id, narrowByTruthiness(r.ty, true));
-    f.vars.set(sym.id, narrowByTruthiness(r.ty, false));
+    t.vars.set(varKey(sym), narrowByTruthiness(r.ty, true));
+    f.vars.set(varKey(sym), narrowByTruthiness(r.ty, false));
   }
   return { e: r.e, ty: r.ty, t: t, f: f };
 }
@@ -728,12 +874,13 @@ function checkBody(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
 
 function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
   const b = cx.scope.names.get(s.name);
-  const init = checkExpr(cx, s.init, env, false);
+  const annotated = s.type === undefined ? undefined : resolveType(cx, s.type);
+  const init = checkValue(cx, s.init, env, annotated);
   if (b === undefined || b.k !== "var") return env;
   const sym = b.sym;
   let declared: Type;
-  if (s.type !== undefined) {
-    declared = resolveType(cx, s.type);
+  if (annotated !== undefined) {
+    declared = annotated;
     if (!assignable(init.ty, declared)) {
       report(
         cx,
@@ -746,7 +893,7 @@ function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
   }
   sym.declared = declared;
   sym.ready = true;
-  if (!env.dead) env.vars.set(sym.id, assignmentReduced(declared, init.ty));
+  setVar(env, sym, assignmentReduced(declared, init.ty));
   out.push({ k: "decl", sym: sym, init: init.e });
   return env;
 }
@@ -760,17 +907,24 @@ interface LoopPass {
   breaks: Env[];
 }
 
+// One pass over a loop. `bind` is the variable of a for-of loop: the loop can end before any
+// iteration, and every iteration assigns the next element to the variable.
 function loopPass(
   cx: Cx,
   head: Env,
   cond: Expr | undefined,
   body: Stmt,
   update: Expr | undefined,
+  bind: VarSym | undefined,
 ): LoopPass {
   const env = cloneEnv(head);
   let condE: TExpr | undefined = undefined;
   let t = env;
   let exit = deadEnv();
+  if (bind !== undefined) {
+    exit = cloneEnv(env);
+    setVar(env, bind, bind.declared);
+  }
   if (cond !== undefined) {
     const c = checkCond(cx, cond, env);
     requireBoolean(cx, c.ty, cond.pos);
@@ -795,19 +949,20 @@ function checkLoop(
   cond: Expr | undefined,
   body: Stmt,
   update: Expr | undefined,
+  bind: VarSym | undefined,
 ): { pass: LoopPass; after: Env } {
   let head = cloneEnv(entry);
   let iter = 0;
   while (iter < 100) {
     cx.dry += 1;
-    const p = loopPass(cx, head, cond, body, update);
+    const p = loopPass(cx, head, cond, body, update, bind);
     cx.dry -= 1;
     const next = joinEnvs([entry, p.back]);
     if (envEquals(next, head)) break;
     head = next;
     iter += 1;
   }
-  const pass = loopPass(cx, head, cond, body, update);
+  const pass = loopPass(cx, head, cond, body, update, bind);
   return { pass: pass, after: joinEnvs([pass.exit].concat(pass.breaks)) };
 }
 
@@ -835,7 +990,7 @@ function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
       return joinEnvs([envT, envF]);
     }
     case "While": {
-      const l = checkLoop(cx, env, s.cond, s.body, undefined);
+      const l = checkLoop(cx, env, s.cond, s.body, undefined, undefined);
       const cond = l.pass.cond;
       out.push({ k: "while", cond: cond === undefined ? { k: "bool", v: true } : cond, body: l.pass.body });
       return l.after;
@@ -853,14 +1008,13 @@ function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
           initOut.push({ k: "expr", e: checkExpr(cx, init, cur, true).e });
         }
       }
-      const l = checkLoop(cx, cur, s.cond, s.body, s.update);
+      const l = checkLoop(cx, cur, s.cond, s.body, s.update, undefined);
       popScope(cx, scope);
       out.push({ k: "for", init: initOut, cond: l.pass.cond, update: l.pass.update, body: l.pass.body });
       return l.after;
     }
     case "ForOf":
-      report(cx, s.pos, "for-of is not supported yet");
-      return env;
+      return checkForOf(cx, s, env, out);
     case "Return": {
       let value: TExpr | undefined = undefined;
       if (cx.ret === undefined) {
@@ -875,7 +1029,7 @@ function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
           "A function whose declared type is '" + typeToString(cx.ret) + "' must return a value.",
         );
       } else {
-        const r = checkExpr(cx, s.value, env, false);
+        const r = checkValue(cx, s.value, env, cx.ret);
         if (!assignable(r.ty, cx.ret)) {
           report(
             cx,
@@ -907,6 +1061,34 @@ function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
     case "Empty":
       return env;
   }
+}
+
+function checkForOf(cx: Cx, s: Stmt & { kind: "ForOf" }, env: Env, out: TStmt[]): Env {
+  // The iterated expression is evaluated in the scope of the loop variable, which is not yet
+  // initialized there: `for (const x of x)` throws a ReferenceError
+  const scope = withScope(cx);
+  const sym = newVarSym(cx, s.name, s.decl === "const", false);
+  scope.names.set(s.name, { k: "var", sym: sym });
+  const iter = checkExpr(cx, s.iter, env, false);
+  const elem = arrayElem(iter.ty);
+  if (elem === undefined && iter.ty.length > 0) {
+    if (iter.rep === "str") {
+      report(cx, s.iter.pos, "for-of over strings is not supported");
+    } else {
+      report(
+        cx,
+        s.iter.pos,
+        "Type '" + typeToString(iter.ty) +
+          "' must have a '[Symbol.iterator]()' method that returns an iterator.",
+      );
+    }
+  }
+  sym.declared = elem === undefined ? NEVER : elem;
+  sym.ready = true;
+  const l = checkLoop(cx, env, undefined, s.body, undefined, sym);
+  popScope(cx, scope);
+  out.push({ k: "forof", sym: sym, iter: iter.e, body: l.pass.body });
+  return l.after;
 }
 
 // ---- Program ----

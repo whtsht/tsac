@@ -165,6 +165,57 @@ double tsac_str_char_code_at(TsString *s, double pos) {
   return (double)s->data[(size_t)p];
 }
 
+// ---- Arrays ----
+
+static void *gc_alloc(size_t size, bool has_pointers) {
+  void *p = has_pointers ? GC_MALLOC(size) : GC_MALLOC_ATOMIC(size);
+  if (p == NULL) {
+    fputs("tsac: out of memory\n", stderr);
+    abort();
+  }
+  return p;
+}
+
+TsArray *tsac_arr_new(uint32_t len, size_t elem_size, bool has_pointers) {
+  TsArray *a = gc_alloc(sizeof(TsArray), true);
+  a->len = len;
+  a->cap = len;
+  a->elem_size = (uint32_t)elem_size;
+  a->has_pointers = has_pointers;
+  a->data = len == 0 ? NULL : gc_alloc((size_t)len * elem_size, has_pointers);
+  return a;
+}
+
+// Makes room for one more element and returns the address of the slot at index len.
+static void *arr_slot_for_push(TsArray *a) {
+  if (a->len >= TSAC_ARR_MAX_LEN) tsac_throw("RangeError", "Invalid array length");
+  if (a->len == a->cap) {
+    // Same growth policy as V8: new capacity = old + old / 2 + 16
+    uint64_t cap = (uint64_t)a->cap + a->cap / 2 + 16;
+    if (cap > TSAC_ARR_MAX_LEN) cap = TSAC_ARR_MAX_LEN;
+    void *data = gc_alloc((size_t)cap * a->elem_size, a->has_pointers);
+    if (a->len > 0) memcpy(data, a->data, (size_t)a->len * a->elem_size);
+    a->data = data;
+    a->cap = (uint32_t)cap;
+  }
+  return (char *)a->data + (size_t)a->len * a->elem_size;
+}
+
+double tsac_arr_push_f64(TsArray *a, double v) {
+  *(double *)arr_slot_for_push(a) = v;
+  return (double)++a->len;
+}
+
+double tsac_arr_push_bool(TsArray *a, bool v) {
+  *(bool *)arr_slot_for_push(a) = v;
+  return (double)++a->len;
+}
+
+double tsac_arr_push_ptr(TsArray *a, void *v) {
+  *(void **)arr_slot_for_push(a) = v;
+  return (double)++a->len;
+}
+
 // ---- Uncaught exceptions ----
 
 _Noreturn void tsac_throw(const char *kind, const char *message) {

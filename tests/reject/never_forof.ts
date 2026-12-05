@@ -1,4 +1,4 @@
-// error: Type 'never' must have a '[Symbol.iterator]()' method
+// error: 'a' has type 'never' here
 // tsc: reject
 function f(a: number[]): void {
   if (a === undefined) {

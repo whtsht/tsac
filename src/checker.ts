@@ -269,16 +269,21 @@ function coerceTo(r: Checked, t: Type): TExpr {
   return coerce(r, repOfType(t));
 }
 
+// tsc accepts any use of a value of type never, but the value of a narrowed reference can exist at
+// run time: tsc does not undo the narrowing of `a.length` when `a.push` changes the length. For a
+// variable, never means the code is unreachable, but its C representation still has to fit.
+function neverMessage(what: string): string {
+  return what + " has type 'never' here; tsac does not support using such a value";
+}
+
 // Whether the expression failed to check (its error is already reported)
 function failed(r: Checked): boolean {
   return r.ty.length === 0 && r.e.k === "num";
 }
 
 // Message for a property access or method call on `r` that tsc rejects before looking at the
-// property: the value can be undefined, or its type is `never`.
-function receiverError(r: Checked, name: string): string | undefined {
-  if (failed(r)) return undefined;
-  if (r.ty.length === 0) return "Property '" + name + "' does not exist on type 'never'.";
+// property because the value can be undefined
+function receiverError(r: Checked): string | undefined {
   if (hasMember(r.ty, "undef")) return "Object is possibly 'undefined'.";
   return undefined;
 }
@@ -497,6 +502,10 @@ function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
     return errorResult();
   }
   const ty = typeOfVar(env, sym);
+  if (ty.length === 0 && sym.declared.length > 0) {
+    report(cx, pos, neverMessage("'" + name + "'"));
+    return errorResult();
+  }
   const declRep = repOfType(sym.declared);
   const rep = repOfType(ty);
   // A tagged variable whose narrowed type has a single representation is read unboxed
@@ -620,7 +629,7 @@ function checkMethodCall(
   env: Env,
 ): Checked {
   const obj = checkExpr(cx, callee.object, env, false);
-  const recvErr = receiverError(obj, callee.name);
+  const recvErr = receiverError(obj);
   if (recvErr !== undefined) {
     report(cx, callee.pos, recvErr);
     return errorResult();
@@ -883,7 +892,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return checkCall(cx, e, env);
     case "Member": {
       const obj = checkExpr(cx, e.object, env, false);
-      const recvErr = receiverError(obj, e.name);
+      const recvErr = receiverError(obj);
       if (recvErr !== undefined) {
         report(cx, e.pos, recvErr);
         return errorResult();
@@ -891,6 +900,10 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       if ((obj.rep === "str" || obj.rep === "arr") && e.name === "length") {
         const ref = narrowRef(cx, e);
         const ty = ref === undefined ? NUMBER : typeOfKey(env, ref.key, ref.declared);
+        if (ty.length === 0) {
+          report(cx, e.pos, neverMessage("'length'"));
+          return errorResult();
+        }
         const node: TExpr = obj.rep === "str" ? { k: "strlen", e: obj.e } : { k: "arrlen", e: obj.e };
         return { e: node, ty: ty, rep: "f64" };
       }

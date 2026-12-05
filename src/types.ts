@@ -238,6 +238,8 @@ function isUnit(t: Type): boolean {
 // Narrowing of a reference of type `t` by `ref === value` (assumeTrue) or its negation.
 // Follows tsc's narrowTypeByEquality for the members tsac supports.
 export function narrowByEquality(t: Type, value: Type, assumeTrue: boolean): Type {
+  // Every type is comparable to never (areTypesComparable), so nothing is filtered
+  if (value.length === 0) return t;
   if (assumeTrue) {
     const filtered: Member[] = [];
     for (const m of t) {

@@ -1,5 +1,5 @@
-// ホスト(Deno)に依存する処理をこのファイルに集める。
-// セルフホスト時には、`// @tsac-intrinsic` を付けた関数をランタイム関数に置換する予定である。
+// All host (Deno) dependent operations live in this file.
+// When self-hosting, functions marked `// @tsac-intrinsic` will be replaced with runtime functions.
 
 // @tsac-intrinsic
 export function numberFromString(text: string): number {

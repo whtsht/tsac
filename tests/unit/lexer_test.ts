@@ -8,7 +8,7 @@ function lex(src: string): { toks: string[]; diags: Diag[] } {
   return { toks, diags };
 }
 
-Deno.test("記号は最長一致で区切る", () => {
+Deno.test("punctuators use longest match", () => {
   assertEquals(lex("a===b!==c>>>=d?.e??f").toks, [
     "ident:a",
     "punct:===",
@@ -25,11 +25,11 @@ Deno.test("記号は最長一致で区切る", () => {
   ]);
 });
 
-Deno.test("?. の直後が数字なら ? として扱う", () => {
+Deno.test("?. followed by a digit is treated as ?", () => {
   assertEquals(lex("a?.5:1").toks, ["ident:a", "punct:?", "num:0.5", "punct::", "num:1", "eof:"]);
 });
 
-Deno.test("数値リテラル", () => {
+Deno.test("numeric literals", () => {
   assertEquals(lex("0 1.5 .5 1e3 1E-2 0x1F 0o17 0b101 1_000 5. 9007199254740993").toks, [
     "num:0",
     "num:1.5",
@@ -46,40 +46,40 @@ Deno.test("数値リテラル", () => {
   ]);
 });
 
-Deno.test("不正な数値リテラルは診断を出す", () => {
+Deno.test("invalid numeric literals produce a diagnostic", () => {
   for (const src of ["017", "1n", "1_", "1__0", "3in", "0x", "1e"]) {
     assertEquals(lex(src).diags.length, 1, src);
   }
 });
 
-Deno.test("文字列リテラルのエスケープを UTF-16 に復号する", () => {
+Deno.test("string escapes are decoded to UTF-16", () => {
   const diags: Diag[] = [];
   const t = tokenize('\'a\\n\\t\\x41\\u3042\\u{1F600}\\0\\q\' "\\\\\\""', diags);
   assertEquals(diags, []);
-  assertEquals(t[0]?.value, "a\n\tAあ\u{1F600}\0q");
+  assertEquals(t[0]?.value, "a\n\tA\u3042\u{1F600}\0q");
   assertEquals(t[0]?.value.length, 9);
   assertEquals(t[1]?.value, '\\"');
 });
 
-Deno.test("行継続は文字列値に含めない", () => {
+Deno.test("line continuations are not part of the string value", () => {
   const diags: Diag[] = [];
   const t = tokenize("'a\\\nb\\\r\nc'", diags);
   assertEquals(t[0]?.value, "abc");
 });
 
-Deno.test("不正な文字列リテラルは診断を出す", () => {
+Deno.test("invalid string literals produce a diagnostic", () => {
   for (const src of ["'abc", "'a\nb'", "'\\1'", "'\\08'", "'\\xZZ'", "'\\u12'", "'\\u{110000}'", "`t`"]) {
     assertEquals(lex(src).diags.length, 1, src);
   }
 });
 
-Deno.test("コメントを読み飛ばし、改行の有無を記録する", () => {
+Deno.test("comments are skipped and preceding newlines are recorded", () => {
   const diags: Diag[] = [];
   const t = tokenize("a // c\nb /* x\n */ c /* y */ d", diags);
   assertEquals(t.map((x) => x.value + (x.nlBefore ? "^" : "")), ["a", "b^", "c^", "d", ""]);
 });
 
-Deno.test("ASCII 以外の識別子は拒否する", () => {
-  assertEquals(lex("let あ = 1;").diags.length, 1);
-  assertEquals(lex("'あ' // あ").diags.length, 0);
+Deno.test("non-ASCII identifiers are rejected", () => {
+  assertEquals(lex("let \u3042 = 1;").diags.length, 1);
+  assertEquals(lex("'\u3042' // \u3042").diags.length, 0);
 });

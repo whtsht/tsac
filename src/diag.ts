@@ -1,4 +1,4 @@
-// コンパイル時の診断(エラー)。tsac は例外を使わずに診断を配列へ追加する。
+// Compile-time diagnostics. tsac does not use exceptions; diagnostics are appended to an array.
 
 export interface Diag {
   pos: number;

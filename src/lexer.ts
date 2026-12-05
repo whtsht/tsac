@@ -1,5 +1,5 @@
-// 字句解析器。ソース文字列をトークン列に変換する。
-// PoC のサブセットで使わない記号も字句としては認識し、構文解析器で「未対応」として拒否する。
+// Lexer: converts source text into a token list.
+// Punctuators outside the PoC subset are still tokenized; the parser rejects them as unsupported.
 
 import { Diag } from "./diag.ts";
 import { numberFromString, stringFromCharCodes } from "./sys.ts";
@@ -8,19 +8,19 @@ export type TokenKind = "num" | "str" | "ident" | "punct" | "eof";
 
 export interface Token {
   kind: TokenKind;
-  // ソース上の文字列(str の場合は引用符を含む)
+  // Source text (including quotes for str)
   text: string;
-  // str: 復号した文字列値、ident/punct: text と同じ
+  // str: decoded string value; ident/punct: same as text
   value: string;
-  // num: 数値
+  // num: numeric value
   num: number;
   pos: number;
   end: number;
-  // 直前に改行があるかどうか(return などの直後の改行を検出するために使う)
+  // Whether a line terminator precedes this token (used to detect a newline after `return` etc.)
   nlBefore: boolean;
 }
 
-// 長いものから順に照合する
+// Matched longest first
 const PUNCTS: string[] = [
   ">>>=",
   "...",
@@ -129,7 +129,7 @@ function peek(st: LexState, offset: number): number {
   return st.src.charCodeAt(i);
 }
 
-// 空白とコメントを読み飛ばす。改行を含んだ場合に true を返す。
+// Skips whitespace and comments. Returns true if a line terminator was skipped.
 function skipTrivia(st: LexState): boolean {
   let nl = false;
   while (st.pos < st.src.length) {
@@ -158,7 +158,7 @@ function skipTrivia(st: LexState): boolean {
         st.pos += 1;
       }
       if (!closed) {
-        fail(st, start, "閉じられていないコメントです");
+        fail(st, start, "unterminated comment");
         return nl;
       }
     } else {
@@ -168,7 +168,7 @@ function skipTrivia(st: LexState): boolean {
   return nl;
 }
 
-// 区切り文字 _ を許す数字列を読み、_ を除いた文字列を返す。
+// Reads digits allowing `_` separators and returns them with the separators removed.
 function readDigits(st: LexState, pred: (c: number) => boolean): string {
   let out = "";
   let prevSep = true;
@@ -176,7 +176,7 @@ function readDigits(st: LexState, pred: (c: number) => boolean): string {
     const c = peek(st, 0);
     if (c === 95) {
       if (prevSep || !pred(peek(st, 1))) {
-        fail(st, st.pos, "数値の区切り文字 _ の位置が不正です");
+        fail(st, st.pos, "invalid position of numeric separator '_'");
         return out;
       }
       prevSep = true;
@@ -212,12 +212,12 @@ function readNumber(st: LexState): number {
       text = "0b" + digits;
     }
     if (digits.length === 0) {
-      fail(st, start, "数値リテラルに数字がありません");
+      fail(st, start, "numeric literal has no digits");
       return 0;
     }
   } else {
     if (c0 === 48 && isDigit(c1)) {
-      fail(st, start, "0 で始まる数値リテラル(旧式の8進数)は strict mode では使えません");
+      fail(st, start, "numeric literals with a leading zero (legacy octal) are not allowed in strict mode");
       return 0;
     }
     text = readDigits(st, isDigit);
@@ -238,7 +238,7 @@ function readNumber(st: LexState): number {
         st.pos += 1;
       }
       if (!isDigit(peek(st, 0))) {
-        fail(st, start, "指数部に数字がありません");
+        fail(st, start, "exponent has no digits");
         return 0;
       }
       text += readDigits(st, isDigit);
@@ -247,11 +247,11 @@ function readNumber(st: LexState): number {
   if (st.diags.length !== errorsBefore) return 0;
   const next = peek(st, 0);
   if (next === 110) {
-    fail(st, start, "BigInt リテラルは未対応です");
+    fail(st, start, "BigInt literals are not supported");
     return 0;
   }
   if (isIdentPart(next)) {
-    fail(st, start, "数値リテラルの直後に識別子は置けません");
+    fail(st, start, "an identifier cannot immediately follow a numeric literal");
     return 0;
   }
   return numberFromString(text);
@@ -287,7 +287,7 @@ function readString(st: LexState): string {
   const out: number[] = [];
   while (true) {
     if (st.pos >= st.src.length) {
-      fail(st, start, "閉じられていない文字列リテラルです");
+      fail(st, start, "unterminated string literal");
       return "";
     }
     const c = peek(st, 0);
@@ -296,7 +296,7 @@ function readString(st: LexState): string {
       break;
     }
     if (c === 10 || c === 13) {
-      fail(st, start, "文字列リテラルの中に改行があります");
+      fail(st, start, "line terminator in string literal");
       return "";
     }
     if (c !== 92) {
@@ -304,7 +304,7 @@ function readString(st: LexState): string {
       st.pos += 1;
       continue;
     }
-    // エスケープシーケンス
+    // Escape sequence
     const escPos = st.pos;
     st.pos += 1;
     const e = peek(st, 0);
@@ -317,12 +317,12 @@ function readString(st: LexState): string {
     else if (e === 118) out.push(11);
     else if (e === 48 && !isDigit(peek(st, 0))) out.push(0);
     else if (e >= 48 && e <= 57) {
-      fail(st, escPos, "8進数エスケープと \\8 \\9 は strict mode では使えません");
+      fail(st, escPos, "octal escapes and \\8 \\9 are not allowed in strict mode");
       return "";
     } else if (e === 120) {
       const v = readHex(st, 2);
       if (v < 0) {
-        fail(st, escPos, "\\x エスケープが不正です");
+        fail(st, escPos, "invalid \\x escape");
         return "";
       }
       out.push(v);
@@ -338,7 +338,7 @@ function readString(st: LexState): string {
           if (v > 0x10ffff) break;
         }
         if (n === 0 || v > 0x10ffff || peek(st, 0) !== 125) {
-          fail(st, escPos, "\\u{...} エスケープが不正です");
+          fail(st, escPos, "invalid \\u{...} escape");
           return "";
         }
         st.pos += 1;
@@ -346,18 +346,18 @@ function readString(st: LexState): string {
       } else {
         const v = readHex(st, 4);
         if (v < 0) {
-          fail(st, escPos, "\\u エスケープが不正です");
+          fail(st, escPos, "invalid \\u escape");
           return "";
         }
         out.push(v);
       }
     } else if (e === 13) {
-      // 行継続(CRLF も1つの改行として扱う)
+      // Line continuation (CRLF counts as one line terminator)
       if (peek(st, 0) === 10) st.pos += 1;
     } else if (e === 10 || e === 0x2028 || e === 0x2029) {
-      // 行継続
+      // Line continuation
     } else if (e < 0) {
-      fail(st, start, "閉じられていない文字列リテラルです");
+      fail(st, start, "unterminated string literal");
       return "";
     } else {
       out.push(e);
@@ -390,13 +390,13 @@ export function tokenize(src: string, diags: Diag[]): Token[] {
     } else if (isIdentStart(c)) {
       while (isIdentPart(peek(st, 0))) st.pos += 1;
       if (peek(st, 0) === 92 || peek(st, 0) > 127) {
-        fail(st, start, "ASCII 以外の文字やエスケープを含む識別子は未対応です");
+        fail(st, start, "identifiers containing non-ASCII characters or escapes are not supported");
         break;
       }
       const text = src.slice(start, st.pos);
       toks.push({ kind: "ident", text: text, value: text, num: 0, pos: start, end: st.pos, nlBefore: nl });
     } else if (c === 96) {
-      fail(st, start, "テンプレートリテラルは未対応です");
+      fail(st, start, "template literals are not supported");
     } else {
       let matched = "";
       for (const p of PUNCTS) {
@@ -405,11 +405,11 @@ export function tokenize(src: string, diags: Diag[]): Token[] {
           break;
         }
       }
-      // a?.5:1 の ?. は省略可能な連鎖ではない
+      // In `a?.5:1`, `?.` is not optional chaining
       if (matched === "?." && isDigit(peek(st, 2))) matched = "?";
       if (matched.length === 0) {
-        if (c > 127) fail(st, start, "ASCII 以外の文字は文字列とコメントの中でのみ使えます");
-        else fail(st, start, "不正な文字です: " + src[start]);
+        if (c > 127) fail(st, start, "non-ASCII characters are only allowed in strings and comments");
+        else fail(st, start, "invalid character: " + src[start]);
         break;
       }
       st.pos += matched.length;

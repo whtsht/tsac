@@ -18,14 +18,27 @@
 // variables that are never assigned. Whether a variable is assigned anywhere is known only after the
 // whole program is seen, so the checker runs twice: the first pass collects assigned variables.
 
-import { Expr, FuncDecl, Stmt, TypeNode, VarDecl } from "./ast.ts";
+import { Expr, FuncDecl, Stmt, TypeDecl, TypeNode, VarDecl } from "./ast.ts";
 import { Diag } from "./diag.ts";
 import { numberToString } from "./sys.ts";
-import { CmpOp, FuncSym, Rep, repOfType, TExpr, TFunc, TProgram, TStmt, VarSym } from "./tir.ts";
+import {
+  CmpOp,
+  FuncSym,
+  Layout,
+  LValue,
+  Rep,
+  repOfType,
+  TExpr,
+  TFunc,
+  TProgram,
+  TStmt,
+  VarSym,
+} from "./tir.ts";
 import {
   arrayElem,
   arrayOf,
   assignable,
+  assignableCovariant,
   assignmentReduced,
   BOOLEAN,
   boolLit,
@@ -33,6 +46,7 @@ import {
   canBeTruthy,
   equalityComparable,
   falsyPart,
+  findProp,
   hasMember,
   isBooleanType,
   isNumberType,
@@ -43,6 +57,9 @@ import {
   Narrowing,
   NUMBER,
   numLit,
+  objToString,
+  ObjType,
+  onlyObject,
   removeUndefined,
   STRING,
   strLit,
@@ -98,6 +115,27 @@ interface Cx {
   nextId: number;
   // Declaration positions (VarSym.declPos) of variables that are assigned after their declaration
   assigned: Map<string, boolean>;
+  // Interfaces and type aliases by name (types have their own namespace)
+  types: Map<string, TypeEntry>;
+  // Object types whose properties are not resolved yet (see resolveType)
+  pending: PendingObj[];
+  nextObjId: number;
+  // Number of array element types being resolved (see resolveTypeNode)
+  arrayDepth: number;
+}
+
+interface TypeEntry {
+  decl: TypeDecl;
+  // undefined until resolved
+  type: Type | undefined;
+  resolving: boolean;
+  // Cx.arrayDepth when the resolution started
+  depth: number;
+}
+
+interface PendingObj {
+  obj: ObjType;
+  node: TypeNode & { kind: "TObject" };
 }
 
 // A call in the top-level code; done is Cx.topDone at the call
@@ -180,10 +218,6 @@ function varKey(sym: VarSym): string {
   return "" + sym.id;
 }
 
-function lengthKey(sym: VarSym): string {
-  return sym.id + ".length";
-}
-
 function typeOfKey(env: Env, key: string, declared: Type): Type {
   if (env.dead) return declared;
   const t = env.vars.get(key);
@@ -195,16 +229,19 @@ function typeOfVar(env: Env, sym: VarSym): Type {
   return typeOfKey(env, varKey(sym), sym.declared);
 }
 
-// Records the type of a variable after an assignment or declaration. A new value also discards the
-// narrowing of `x.length` and of elements `x[...]` (tsc: containsMatchingReference).
-function setVar(env: Env, sym: VarSym, t: Type): void {
+// Records the type of a reference after an assignment or declaration. A new value also discards the
+// narrowing of the references below it: properties `x.p` (including `length`) and elements `x[...]`
+// (tsc: containsMatchingReference).
+function setKey(env: Env, key: string, t: Type): void {
   if (env.dead) return;
-  env.vars.set(varKey(sym), t);
-  env.vars.delete(lengthKey(sym));
-  const elements = varKey(sym) + "[";
-  for (const key of env.vars.keys()) {
-    if (key.startsWith(elements)) env.vars.delete(key);
+  env.vars.set(key, t);
+  for (const k of env.vars.keys()) {
+    if (k.startsWith(key + ".") || k.startsWith(key + "[")) env.vars.delete(k);
   }
+}
+
+function setVar(env: Env, sym: VarSym, t: Type): void {
+  setKey(env, varKey(sym), t);
 }
 
 // ---- Names ----
@@ -259,8 +296,133 @@ function predeclare(cx: Cx, scope: Scope, stmts: Stmt[], isTopLevel: boolean): v
   }
 }
 
+// ---- Types ----
+
+// Names that tsc does not allow as interface or type alias names
+const BUILTIN_TYPE_NAMES: string[] = [
+  "number",
+  "string",
+  "boolean",
+  "undefined",
+  "void",
+  "unknown",
+  "any",
+  "never",
+  "object",
+  "symbol",
+  "bigint",
+];
+
+// Registers the interfaces and type aliases and resolves them. An object type is created before its
+// properties are resolved, so that properties can refer to the type itself or to types declared
+// later. A type alias that refers to itself other than through an object type is circular.
+function declareTypes(cx: Cx, stmts: Stmt[]): void {
+  for (const s of stmts) {
+    if (s.kind !== "TypeDecl") continue;
+    if (BUILTIN_TYPE_NAMES.includes(s.name)) {
+      report(cx, s.pos, (s.isInterface ? "Interface" : "Type alias") + " name cannot be '" + s.name + "'.");
+      continue;
+    }
+    const prev = cx.types.get(s.name);
+    if (prev !== undefined) {
+      if (prev.decl.isInterface && s.isInterface) {
+        report(cx, s.pos, "declaration merging of interfaces is not supported");
+      } else {
+        report(cx, s.pos, "Duplicate identifier '" + s.name + "'.");
+      }
+      continue;
+    }
+    cx.types.set(s.name, { decl: s, type: undefined, resolving: false, depth: 0 });
+  }
+  for (const entry of cx.types.values()) {
+    if (entry.type === undefined) resolveEntry(cx, entry);
+  }
+  resolvePending(cx);
+}
+
+function resolveEntry(cx: Cx, entry: TypeEntry): void {
+  const node = entry.decl.type;
+  if (node.kind === "TObject") {
+    entry.type = [{ k: "obj", obj: newObjType(cx, entry.decl.name, node) }];
+    return;
+  }
+  entry.resolving = true;
+  entry.depth = cx.arrayDepth;
+  const t = resolveTypeNode(cx, node);
+  entry.resolving = false;
+  if (entry.type === undefined) entry.type = t;
+}
+
+function newObjType(cx: Cx, name: string | undefined, node: TypeNode & { kind: "TObject" }): ObjType {
+  const obj: ObjType = { id: cx.nextObjId, name: name, props: [], ready: false };
+  cx.nextObjId += 1;
+  cx.pending.push({ obj: obj, node: node });
+  return obj;
+}
+
+function resolvePending(cx: Cx): void {
+  // Resolving properties can add object types to the list
+  for (let i = 0; i < cx.pending.length; i++) {
+    const p = cx.pending[i];
+    if (p === undefined) break;
+    const names: string[] = [];
+    for (const sig of p.node.props) {
+      if (names.includes(sig.name)) {
+        report(cx, sig.pos, "Duplicate identifier '" + sig.name + "'.");
+        continue;
+      }
+      names.push(sig.name);
+      p.obj.props.push({ name: sig.name, type: resolveTypeNode(cx, sig.type) });
+    }
+    if (p.node.props.length === 0) {
+      report(
+        cx,
+        p.node.pos,
+        "object types without properties are not supported (tsc's '{}' accepts every value except null " +
+          "and undefined)",
+      );
+    }
+    p.obj.ready = true;
+  }
+  cx.pending = [];
+}
+
+// Resolves a type annotation, including the properties of the object types in it
 function resolveType(cx: Cx, t: TypeNode): Type {
-  if (t.kind === "TArray") return arrayOf(resolveType(cx, t.elem));
+  const out = resolveTypeNode(cx, t);
+  resolvePending(cx);
+  return out;
+}
+
+// The object types created here are resolved later by resolvePending
+function resolveTypeNode(cx: Cx, t: TypeNode): Type {
+  if (t.kind === "TArray") {
+    cx.arrayDepth += 1;
+    const elem = resolveTypeNode(cx, t.elem);
+    cx.arrayDepth -= 1;
+    return arrayOf(elem);
+  }
+  if (t.kind === "TObject") return [{ k: "obj", obj: newObjType(cx, undefined, t) }];
+  if (t.kind === "TRef") {
+    const entry = cx.types.get(t.name);
+    if (entry === undefined) {
+      report(cx, t.pos, "Cannot find name '" + t.name + "'.");
+      return NUMBER;
+    }
+    if (entry.type !== undefined) return entry.type;
+    if (entry.resolving) {
+      // tsc resolves array element types lazily, so it accepts `type A = A[] | undefined`
+      if (cx.arrayDepth > entry.depth) {
+        report(cx, t.pos, "a type alias that refers to itself through an array type is not supported yet");
+      } else {
+        report(cx, entry.decl.pos, "Type alias '" + t.name + "' circularly references itself.");
+      }
+      entry.type = NUMBER;
+      return NUMBER;
+    }
+    resolveEntry(cx, entry);
+    return entry.type === undefined ? NUMBER : entry.type;
+  }
   if (t.kind === "TPrim") {
     if (t.name === "number") return NUMBER;
     if (t.name === "boolean") return BOOLEAN;
@@ -275,8 +437,27 @@ function resolveType(cx: Cx, t: TypeNode): Type {
     return NUMBER;
   }
   let out: Type = NEVER;
-  for (const m of t.types) out = union(out, resolveType(cx, m));
+  for (const m of t.types) out = union(out, resolveTypeNode(cx, m));
   return out;
+}
+
+// Storage layout of objects created with type o: the properties in declaration order
+function layoutOf(o: ObjType): Layout {
+  const fields: { name: string; rep: Rep }[] = [];
+  const parts: string[] = [];
+  for (const p of o.props) {
+    const rep = repOfType(p.type);
+    fields.push({ name: p.name, rep: rep });
+    parts.push(p.name + ":" + rep);
+  }
+  return { id: parts.join(","), fields: fields };
+}
+
+// Appended to "not assignable" diagnostics when tsc accepts the assignment
+function invarianceNote(s: Type, t: Type): string {
+  if (!assignableCovariant(s, t)) return "";
+  return " tsac requires corresponding properties to have identical types (tsc relates them covariantly, " +
+    "which lets a write through one type break the other)";
 }
 
 // ---- Expressions ----
@@ -343,30 +524,28 @@ function refSym(cx: Cx, e: Expr): VarSym | undefined {
   return b.sym;
 }
 
-// A reference that tsc narrows: a variable, `x.length` for a string or array variable x, or an
-// element (see elementRef).
+// A reference that tsc narrows: a variable, a property `x.p` (including `length`), or an element
+// (see elementRef).
 // `constant` tells whether tsc applies aliased conditions to it (isConstantReference).
-// `trusted` is false for an element reference whose index is a constant with an untrusted keyName:
-// the reference may name another element than the one whose narrowing is recorded under its key.
+// `distrust` is set when the references below this one (elements) may name other locations than the
+// ones whose narrowing is recorded under their keys; it gives the reason.
 interface Ref {
   key: string;
   sym: VarSym;
   declared: Type;
   constant: boolean;
-  trusted: boolean;
+  distrust: string | undefined;
 }
+
+const UNTRUSTED_INDEX =
+  "tsc names the element by the literal type of the index, which comes from a narrowed " +
+  "type that need not be the index's value";
+const UNTRUSTED_PROPERTY = "the array is reached through a property, which a call or a write through " +
+  "another reference can replace while tsc keeps the narrowing";
 
 function narrowRef(cx: Cx, e: Expr): Ref | undefined {
   const u = refTarget(e);
-  if (u.kind === "Member" && u.name === "length") {
-    const sym = refSym(cx, u.object);
-    if (sym === undefined) return undefined;
-    const rep = repOfType(sym.declared);
-    if (rep !== "str" && rep !== "arr") return undefined;
-    // String's `length` is a readonly property and Array's is not
-    const constant = rep === "str" && isConstantSym(cx, sym);
-    return { key: lengthKey(sym), sym: sym, declared: NUMBER, constant: constant, trusted: true };
-  }
+  if (u.kind === "Member") return memberRef(cx, u);
   if (u.kind === "Index") return elementRef(cx, u);
   const sym = refSym(cx, u);
   if (sym === undefined) return undefined;
@@ -375,27 +554,49 @@ function narrowRef(cx: Cx, e: Expr): Ref | undefined {
     sym: sym,
     declared: sym.declared,
     constant: isConstantSym(cx, sym),
-    trusted: true,
+    distrust: undefined,
   };
 }
 
-// tsc (isMatchingReference, getAccessedPropertyName): `a[x]` is a reference when a is a variable or
-// an element reference and x names the property: a numeric literal or a constant with a number
+// tsc (isMatchingReference): `o.p` is a reference when o is a variable, an element reference or a
+// property reference. A property reference is never constant: tsc's isConstantReference requires a
+// readonly property, and Array's `length` is not readonly.
+function memberRef(cx: Cx, e: Expr & { kind: "Member" }): Ref | undefined {
+  const base = narrowRef(cx, e.object);
+  if (base === undefined) return undefined;
+  const t = removeUndefined(base.declared);
+  const rep = repOfType(t);
+  if (e.name === "length" && (rep === "str" || rep === "arr")) {
+    return {
+      key: base.key + ".length",
+      sym: base.sym,
+      declared: NUMBER,
+      constant: rep === "str" && base.constant,
+      distrust: UNTRUSTED_PROPERTY,
+    };
+  }
+  const o = onlyObject(t);
+  if (o === undefined || t.length !== 1) return undefined;
+  const p = findProp(o, e.name);
+  if (p === undefined) return undefined;
+  return {
+    key: base.key + "." + e.name,
+    sym: base.sym,
+    declared: p.type,
+    constant: false,
+    distrust: UNTRUSTED_PROPERTY,
+  };
+}
+
+// tsc (isMatchingReference, getAccessedPropertyName): `a[x]` is a reference when a is a variable, an
+// element reference or a property reference and x names the property: a numeric literal or a constant with a number
 // literal type (named by the literal, so `a[i]` with `const i = 0` is `a[0]`), or a variable that
 // is never assigned (named by the variable). An element reference is never constant: tsc's
 // isConstantReference requires a readonly property.
 function elementRef(cx: Cx, e: Expr & { kind: "Index" }): Ref | undefined {
   const name = indexName(cx, e.index);
   if (name === undefined) return undefined;
-  const obj = refTarget(e.object);
-  let base: Ref | undefined = undefined;
-  if (obj.kind === "Index") base = elementRef(cx, obj);
-  else if (obj.kind === "Ident") {
-    const sym = refSym(cx, obj);
-    if (sym !== undefined) {
-      base = { key: varKey(sym), sym: sym, declared: sym.declared, constant: false, trusted: true };
-    }
-  }
+  const base = narrowRef(cx, e.object);
   if (base === undefined) return undefined;
   const elem = onlyArrayElem(base.declared);
   if (elem === undefined) return undefined;
@@ -404,7 +605,7 @@ function elementRef(cx: Cx, e: Expr & { kind: "Index" }): Ref | undefined {
     sym: base.sym,
     declared: union(elem, UNDEFINED),
     constant: false,
-    trusted: base.trusted && name.trusted,
+    distrust: base.distrust !== undefined ? base.distrust : name.trusted ? undefined : UNTRUSTED_INDEX,
   };
 }
 
@@ -494,6 +695,8 @@ function assignsTo(e: Expr, name: string): boolean {
       return assignsTo(e.expr, name);
     case "ArrayLit":
       return e.elems.some((x) => assignsTo(x, name));
+    case "ObjectLit":
+      return e.props.some((p) => assignsTo(p.value, name));
     case "Unary":
       return assignsTo(e.operand, name);
     case "Update":
@@ -501,7 +704,8 @@ function assignsTo(e: Expr, name: string): boolean {
     case "Binary":
       return assignsTo(e.left, name) || assignsTo(e.right, name);
     case "Assign":
-      return (e.target.kind === "Ident" && e.target.name === name) || assignsTo(e.value, name);
+      return (e.target.kind === "Ident" ? e.target.name === name : assignsTo(e.target, name)) ||
+        assignsTo(e.value, name);
     case "Call":
       return assignsTo(e.callee, name) || e.args.some((x) => assignsTo(x, name));
     case "Member":
@@ -544,7 +748,7 @@ function notType(t: Type): Type {
 
 function writableVar(cx: Cx, target: Expr): VarSym | undefined {
   if (target.kind !== "Ident") {
-    report(cx, target.pos, "assignment to properties or elements is not supported");
+    report(cx, target.pos, "invalid assignment target");
     return undefined;
   }
   const b = lookup(cx, target.name);
@@ -571,6 +775,147 @@ function writableVar(cx: Cx, target: Expr): VarSym | undefined {
   }
   cx.assigned.set("" + sym.declPos, true);
   return sym;
+}
+
+// The target of an assignment or update: the location, its declared type, its narrowed type before
+// the assignment, and the variable or the property reference whose narrowing the assignment replaces
+interface Target {
+  lv: LValue;
+  declared: Type;
+  current: Type;
+  sym: VarSym | undefined;
+  ref: Ref | undefined;
+}
+
+// For a property, the object expression is checked here, before the assigned value, as JavaScript
+// evaluates it first
+function checkTarget(cx: Cx, target: Expr, env: Env): Target | undefined {
+  if (target.kind === "Index") {
+    report(cx, target.pos, "assignment to elements is not supported yet");
+    return undefined;
+  }
+  if (target.kind === "Member") {
+    const obj = checkExpr(cx, target.object, env, false);
+    if (failed(obj)) return undefined;
+    if (obj.rep === "arr" && target.name === "length") {
+      report(
+        cx,
+        target.pos,
+        "assignment to 'length' is not supported (it can create holes or remove elements)",
+      );
+      return undefined;
+    }
+    if (obj.rep === "str" && target.name === "length") {
+      report(cx, target.pos, "Cannot assign to 'length' because it is a read-only property.");
+      return undefined;
+    }
+    const found = propertyOf(cx, obj, target);
+    if (found === undefined) return undefined;
+    const ref = narrowRef(cx, target);
+    return {
+      lv: { k: "prop", obj: obj.e, layout: layoutOf(found.o), name: target.name, rep: repOfType(found.type) },
+      declared: found.type,
+      current: ref === undefined ? found.type : typeOfKey(env, ref.key, ref.declared),
+      sym: undefined,
+      ref: ref,
+    };
+  }
+  const sym = writableVar(cx, target);
+  if (sym === undefined) return undefined;
+  return {
+    lv: { k: "var", sym: sym },
+    declared: sym.declared,
+    current: typeOfVar(env, sym),
+    sym: sym,
+    ref: undefined,
+  };
+}
+
+function afterAssign(env: Env, target: Target, t: Type): void {
+  if (target.sym !== undefined) setVar(env, target.sym, t);
+  else if (target.ref !== undefined) setKey(env, target.ref.key, t);
+}
+
+// The object type and the property type for `obj.name`, where obj is not a string or an array
+function propertyOf(
+  cx: Cx,
+  obj: Checked,
+  e: Expr & { kind: "Member" },
+): { o: ObjType; type: Type } | undefined {
+  const recvErr = receiverError(obj);
+  if (recvErr !== undefined) {
+    report(cx, e.pos, recvErr);
+    return undefined;
+  }
+  const o = onlyObject(obj.ty);
+  if (o === undefined || obj.ty.length !== 1) {
+    let allObjects = obj.ty.length > 0;
+    for (const m of obj.ty) {
+      if (m.k !== "obj") allObjects = false;
+    }
+    if (allObjects) report(cx, e.pos, "property access on a union of object types is not supported yet");
+    else {
+      report(
+        cx,
+        e.pos,
+        "property '" + e.name + "' is not supported on type '" + typeToString(widen(obj.ty)) + "'",
+      );
+    }
+    return undefined;
+  }
+  const p = findProp(o, e.name);
+  if (p === undefined) {
+    report(cx, e.pos, "Property '" + e.name + "' does not exist on type '" + objToString(o) + "'.");
+    return undefined;
+  }
+  return { o: o, type: p.type };
+}
+
+// obj.name. A narrowed property type is not trusted: tsc keeps the narrowing of `o.p` after calls
+// and after writes through other references to the object, which can change the property. The read
+// is accepted when the narrowing removes no member of the declared type (only literal precision), or
+// when the caller uses only the run-time tag (tagOnly).
+function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env, tagOnly: boolean): Checked {
+  const obj = checkExpr(cx, e.object, env, false);
+  if (failed(obj)) return errorResult();
+  if ((obj.rep === "str" || obj.rep === "arr") && e.name === "length") {
+    const recvErr = receiverError(obj);
+    if (recvErr !== undefined) {
+      report(cx, e.pos, recvErr);
+      return errorResult();
+    }
+    const ref = narrowRef(cx, e);
+    const ty = ref === undefined ? NUMBER : typeOfKey(env, ref.key, ref.declared);
+    if (ty.length === 0) {
+      report(cx, e.pos, neverMessage("'length'"));
+      return errorResult();
+    }
+    const node: TExpr = obj.rep === "str" ? { k: "strlen", e: obj.e } : { k: "arrlen", e: obj.e };
+    return { e: node, ty: ty, rep: "f64" };
+  }
+  const found = propertyOf(cx, obj, e);
+  if (found === undefined) return errorResult();
+  const ref = narrowRef(cx, e);
+  const ty = ref === undefined ? found.type : typeOfKey(env, ref.key, ref.declared);
+  if (ty.length === 0) {
+    report(cx, e.pos, neverMessage("'" + e.name + "'"));
+    return errorResult();
+  }
+  if (!tagOnly && !assignable(widen(found.type), widen(ty))) {
+    report(
+      cx,
+      e.pos,
+      "reading a property narrowed to '" + typeToString(ty) + "' is not supported yet (tsc keeps the " +
+        "narrowing after calls and writes through other references, so it may not describe the value)",
+    );
+    return errorResult();
+  }
+  const rep = repOfType(found.type);
+  return {
+    e: { k: "prop", obj: obj.e, layout: layoutOf(found.o), name: e.name, rep: rep },
+    ty: ty,
+    rep: rep,
+  };
 }
 
 function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
@@ -705,7 +1050,7 @@ function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
         cx,
         a.pos,
         "Argument of type '" + typeToString(r.ty) + "' is not assignable to parameter of type '" +
-          typeToString(p.declared) + "'.",
+          typeToString(p.declared) + "'." + invarianceNote(r.ty, p.declared),
       );
     }
     args.push(p === undefined ? r.e : coerceTo(r, p.declared));
@@ -720,7 +1065,7 @@ function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
 
 function isPrimitiveType(t: Type): boolean {
   for (const m of t) {
-    if (m.k === "arr" || m.k === "unknown") return false;
+    if (m.k === "arr" || m.k === "obj" || m.k === "unknown") return false;
   }
   return true;
 }
@@ -790,7 +1135,7 @@ function checkMethodCall(
         cx,
         a.pos,
         "Argument of type '" + typeToString(r.ty) + "' is not assignable to parameter of type '" +
-          typeToString(elem) + "'.",
+          typeToString(elem) + "'." + invarianceNote(r.ty, elem),
       );
     }
     // The narrowing of `x.length` is kept, as in tsc
@@ -812,6 +1157,7 @@ function toStr(cx: Cx, r: Checked, pos: number): TExpr {
   if (r.rep === "str") return r.e;
   rejectUnknown(cx, r.ty, pos, "converting");
   if (hasMember(r.ty, "arr")) report(cx, pos, "converting an array to a string is not supported");
+  if (hasMember(r.ty, "obj")) report(cx, pos, "converting an object to a string is not supported");
   return { k: "tostr", e: r.e };
 }
 
@@ -835,6 +1181,7 @@ function contextualElem(expected: Type | undefined): Type | undefined {
 function checkValue(cx: Cx, e: Expr, env: Env, expected: Type | undefined): Checked {
   const u = unparen(e);
   if (u.kind === "ArrayLit") return checkArrayLit(cx, u, env, expected);
+  if (u.kind === "ObjectLit") return checkObjectLit(cx, u, env, expected);
   if (u.kind === "Binary" && u.op === "??") return checkCoalesce(cx, u, env, expected);
   return checkExpr(cx, e, env, false);
 }
@@ -854,7 +1201,8 @@ function checkArrayLit(
       report(
         cx,
         x.pos,
-        "Type '" + typeToString(r.ty) + "' is not assignable to type '" + typeToString(ctxElem) + "'.",
+        "Type '" + typeToString(r.ty) + "' is not assignable to type '" + typeToString(ctxElem) + "'." +
+          invarianceNote(r.ty, ctxElem),
       );
     }
     acc = union(acc, r.ty);
@@ -883,6 +1231,122 @@ function checkArrayLit(
     e: { k: "arrlit", elem: repOfType(elem), elemType: typeToString(elem), elems: out },
     ty: arrayOf(elem),
     rep: "arr",
+  };
+}
+
+// An object literal takes its type from the expected type when that has one object member; tsc then
+// reports properties the type does not have (excess property check) and missing properties. Without
+// an expected object type, the literal has a new type with the widened types of its values.
+function checkObjectLit(
+  cx: Cx,
+  e: Expr & { kind: "ObjectLit" },
+  env: Env,
+  expected: Type | undefined,
+): Checked {
+  let ctx: ObjType | undefined = undefined;
+  if (expected !== undefined) {
+    let count = 0;
+    for (const m of expected) {
+      if (m.k === "obj") {
+        ctx = m.obj;
+        count += 1;
+      }
+    }
+    if (count > 1) {
+      report(
+        cx,
+        e.pos,
+        "an object literal whose expected type is a union of object types is not supported yet",
+      );
+      return errorResult();
+    }
+  }
+  const names: string[] = [];
+  const values: Checked[] = [];
+  let ok = true;
+  for (const p of e.props) {
+    const target = ctx === undefined ? undefined : findProp(ctx, p.name);
+    const dup = names.includes(p.name);
+    if (dup) {
+      report(cx, p.pos, "An object literal cannot have multiple properties with the same name.");
+      ok = false;
+    } else if (ctx !== undefined && target === undefined) {
+      report(
+        cx,
+        p.pos,
+        "Object literal may only specify known properties, and '" + p.name + "' does not exist in type '" +
+          objToString(ctx) + "'.",
+      );
+      ok = false;
+    }
+    const r = checkValue(cx, p.value, env, target === undefined ? undefined : target.type);
+    if (failed(r)) ok = false;
+    if (target !== undefined && !assignable(r.ty, target.type)) {
+      report(
+        cx,
+        p.value.pos,
+        "Type '" + typeToString(r.ty) + "' is not assignable to type '" + typeToString(target.type) + "'." +
+          invarianceNote(r.ty, target.type),
+      );
+    }
+    names.push(p.name);
+    values.push(r);
+  }
+  if (!ok) return errorResult();
+  const own: ObjType = { id: cx.nextObjId, name: undefined, props: [], ready: true };
+  cx.nextObjId += 1;
+  let i = 0;
+  for (const n of names) {
+    const r = values[i];
+    if (r !== undefined) own.props.push({ name: n, type: widen(r.ty) });
+    i += 1;
+  }
+  let obj = own;
+  if (ctx !== undefined) {
+    const missing: string[] = [];
+    for (const p of ctx.props) {
+      if (!names.includes(p.name)) missing.push(p.name);
+    }
+    if (missing.length === 1) {
+      report(
+        cx,
+        e.pos,
+        "Property '" + missing.join("") + "' is missing in type '" + objToString(own) +
+          "' but required in type '" + objToString(ctx) + "'.",
+      );
+    } else if (missing.length > 1) {
+      report(
+        cx,
+        e.pos,
+        "Type '" + objToString(own) + "' is missing the following properties from type '" + objToString(ctx) +
+          "': " + missing.join(", "),
+      );
+    }
+    obj = ctx;
+  } else if (e.props.length === 0) {
+    report(
+      cx,
+      e.pos,
+      "an empty object literal is not supported (tsc gives it the type '{}', which accepts every value " +
+        "except null and undefined)",
+    );
+    return errorResult();
+  }
+  const inits: { field: number; value: TExpr }[] = [];
+  i = 0;
+  for (const n of names) {
+    const r = values[i];
+    let field = 0;
+    for (const p of obj.props) {
+      if (p.name === n && r !== undefined) inits.push({ field: field, value: coerceTo(r, p.type) });
+      field += 1;
+    }
+    i += 1;
+  }
+  return {
+    e: { k: "objlit", layout: layoutOf(obj), inits: inits },
+    ty: [{ k: "obj", obj: obj }],
+    rep: "obj",
   };
 }
 
@@ -918,14 +1382,13 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return checkExpr(cx, e.expr, env, false);
     case "ArrayLit":
       return checkArrayLit(cx, e, env, undefined);
+    case "ObjectLit":
+      return checkObjectLit(cx, e, env, undefined);
     case "Unary": {
       if (e.op === "!") return condAsValue(cx, e, env);
       if (e.op === "typeof") {
-        // typeof uses only the run-time tag, so any element may be read for it
-        const operand = unparen(e.operand);
-        const r = operand.kind === "Index"
-          ? checkIndex(cx, operand, env, true)
-          : checkExpr(cx, e.operand, env, false);
+        // typeof uses only the run-time tag, so any element or property may be read for it
+        const r = checkCompared(cx, e.operand, env);
         return { e: { k: "typeof", e: r.e }, ty: TYPEOF_RESULT, rep: "str" };
       }
       const r = checkExpr(cx, e.operand, env, false);
@@ -939,15 +1402,16 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return { e: { k: "neg", e: r.e }, ty: ty, rep: "f64" };
     }
     case "Update": {
-      const sym = writableVar(cx, e.target);
-      if (sym === undefined) return errorResult();
-      if (!isNumberType(typeOfVar(env, sym))) {
+      const tgt = checkTarget(cx, e.target, env);
+      if (tgt === undefined) return errorResult();
+      if (!isNumberType(tgt.current)) {
         report(cx, e.pos, "An arithmetic operand must be of type 'number'.");
-      } else if (repOfType(sym.declared) !== "f64") {
-        report(cx, e.pos, e.op + " is only supported on variables declared as 'number'");
+      } else if (repOfType(tgt.declared) !== "f64") {
+        const what = tgt.sym === undefined ? "properties" : "variables";
+        report(cx, e.pos, e.op + " is only supported on " + what + " declared as 'number'");
       }
-      setVar(env, sym, assignmentReduced(sym.declared, NUMBER));
-      return { e: { k: "update", sym: sym, op: e.op, prefix: e.prefix }, ty: NUMBER, rep: "f64" };
+      afterAssign(env, tgt, assignmentReduced(tgt.declared, NUMBER));
+      return { e: { k: "update", target: tgt.lv, op: e.op, prefix: e.prefix }, ty: NUMBER, rep: "f64" };
     }
     case "Binary": {
       const op = e.op;
@@ -977,77 +1441,60 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return { e: { k: "arith", op: op, l: l.e, r: r.e }, ty: NUMBER, rep: "f64" };
     }
     case "Assign": {
-      const sym = writableVar(cx, e.target);
-      if (sym === undefined) {
+      const tgt = checkTarget(cx, e.target, env);
+      if (tgt === undefined) {
         checkExpr(cx, e.value, env, false);
         return errorResult();
       }
       if (e.op === "=") {
-        const v = checkValue(cx, e.value, env, sym.declared);
-        if (!assignable(v.ty, sym.declared)) {
+        const v = checkValue(cx, e.value, env, tgt.declared);
+        if (!assignable(v.ty, tgt.declared)) {
           report(
             cx,
             e.value.pos,
-            "Type '" + typeToString(v.ty) + "' is not assignable to type '" + typeToString(sym.declared) +
-              "'.",
+            "Type '" + typeToString(v.ty) + "' is not assignable to type '" + typeToString(tgt.declared) +
+              "'." + invarianceNote(v.ty, tgt.declared),
           );
         }
-        setVar(env, sym, assignmentReduced(sym.declared, v.ty));
+        afterAssign(env, tgt, assignmentReduced(tgt.declared, v.ty));
         return {
-          e: { k: "assign", sym: sym, value: coerceTo(v, sym.declared) },
+          e: { k: "assign", target: tgt.lv, value: coerceTo(v, tgt.declared) },
           ty: v.ty,
-          rep: repOfType(sym.declared),
+          rep: repOfType(tgt.declared),
         };
       }
-      if (repOfType(sym.declared) === "val") {
-        report(cx, e.pos, "compound assignment to a variable of a union type is not supported");
+      if (repOfType(tgt.declared) === "val") {
+        const what = tgt.sym === undefined ? "a property" : "a variable";
+        report(cx, e.pos, "compound assignment to " + what + " of a union type is not supported");
         checkExpr(cx, e.value, env, false);
         return errorResult();
       }
-      if (e.op === "+=" && repOfType(sym.declared) === "str") {
+      if (e.op === "+=" && repOfType(tgt.declared) === "str") {
         const v = checkExpr(cx, e.value, env, false);
-        setVar(env, sym, assignmentReduced(sym.declared, STRING));
-        return { e: { k: "append", sym: sym, value: toStr(cx, v, e.value.pos) }, ty: STRING, rep: "str" };
+        afterAssign(env, tgt, assignmentReduced(tgt.declared, STRING));
+        return {
+          e: { k: "append", target: tgt.lv, value: toStr(cx, v, e.value.pos) },
+          ty: STRING,
+          rep: "str",
+        };
       }
-      if (!isNumberType(typeOfVar(env, sym))) {
+      if (!isNumberType(tgt.current)) {
         report(
           cx,
           e.pos,
-          "Operator '" + e.op + "' cannot be applied to type '" + typeToString(sym.declared) + "'.",
+          "Operator '" + e.op + "' cannot be applied to type '" + typeToString(tgt.declared) + "'.",
         );
       }
       const v = checkExpr(cx, e.value, env, false);
       requireNumber(cx, v, e.value.pos);
-      setVar(env, sym, assignmentReduced(sym.declared, NUMBER));
+      afterAssign(env, tgt, assignmentReduced(tgt.declared, NUMBER));
       const aop = e.op === "+=" ? "+" : e.op === "-=" ? "-" : e.op === "*=" ? "*" : e.op === "/=" ? "/" : "%";
-      return { e: { k: "compound", sym: sym, op: aop, value: v.e }, ty: NUMBER, rep: "f64" };
+      return { e: { k: "compound", target: tgt.lv, op: aop, value: v.e }, ty: NUMBER, rep: "f64" };
     }
     case "Call":
       return checkCall(cx, e, env);
-    case "Member": {
-      const obj = checkExpr(cx, e.object, env, false);
-      const recvErr = receiverError(obj);
-      if (recvErr !== undefined) {
-        report(cx, e.pos, recvErr);
-        return errorResult();
-      }
-      if ((obj.rep === "str" || obj.rep === "arr") && e.name === "length") {
-        const ref = narrowRef(cx, e);
-        const ty = ref === undefined ? NUMBER : typeOfKey(env, ref.key, ref.declared);
-        if (ty.length === 0) {
-          report(cx, e.pos, neverMessage("'length'"));
-          return errorResult();
-        }
-        const node: TExpr = obj.rep === "str" ? { k: "strlen", e: obj.e } : { k: "arrlen", e: obj.e };
-        return { e: node, ty: ty, rep: "f64" };
-      }
-      report(
-        cx,
-        e.pos,
-        "property '" + e.name + "' is not supported on type '" + typeToString(widen(obj.ty)) + "'",
-      );
-      return errorResult();
-    }
+    case "Member":
+      return checkMember(cx, e, env, false);
     case "Index":
       return checkIndex(cx, e, env, false);
     case "As": {
@@ -1093,14 +1540,13 @@ function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env, tagOnly: bool
     return errorResult();
   }
   const elemRep = repOfType(elem);
-  const trusted = ref === undefined || ref.trusted;
+  const distrust = ref === undefined ? undefined : ref.distrust;
   // unknown absorbs undefined, so an element of type unknown may also not exist
-  if (hasMember(ty, "undef") || hasMember(ty, "unknown") || !trusted) {
+  if (hasMember(ty, "undef") || hasMember(ty, "unknown") || distrust !== undefined) {
     if (!tagOnly && !assignable(widen(union(elem, UNDEFINED)), widen(ty))) {
-      const reason = trusted
-        ? "tsc keeps this type even after the element is added, so it does not describe the value"
-        : "tsc names the element by the literal type of the index, which comes from a narrowed type that " +
-          "need not be the index's value";
+      const reason = distrust !== undefined
+        ? distrust
+        : "tsc keeps this type even after the element is added, so it does not describe the value";
       report(
         cx,
         e.pos,
@@ -1148,11 +1594,13 @@ function typeofComparison(e: Expr & { kind: "Binary" }): { operand: Expr; name: 
   return undefined;
 }
 
-// An operand of === or !==: the comparison of a tagged value uses only its run-time tag and payload,
-// so any element may be read for it
+// An operand of ===, !== or typeof: these use only the run-time tag and payload of a tagged value,
+// so any element or property may be read for them
 function checkCompared(cx: Cx, e: Expr, env: Env): Checked {
   const u = unparen(e);
-  return u.kind === "Index" ? checkIndex(cx, u, env, true) : checkExpr(cx, e, env, false);
+  if (u.kind === "Index") return checkIndex(cx, u, env, true);
+  if (u.kind === "Member") return checkMember(cx, u, env, true);
+  return checkExpr(cx, e, env, false);
 }
 
 function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResult {
@@ -1240,7 +1688,8 @@ function memberTag(m: Member): number {
   if (m.k === "num") return 1;
   if (m.k === "bool") return 2;
   if (m.k === "str") return 3;
-  return 4;
+  if (m.k === "arr") return 4;
+  return 5;
 }
 
 // Whether a value of member m always belongs to type t
@@ -1265,6 +1714,10 @@ function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
   // later uses are checked against it; the placeholder expression is never emitted
   const rejected: Checked = { e: { k: "num", v: 0 }, ty: target, rep: repOfType(target) };
   if (failed(r)) return rejected;
+  if (mentionsObject(r.ty) || mentionsObject(target)) {
+    report(cx, pos, "'as' with object types is not supported yet");
+    return rejected;
+  }
   const source = widen(r.ty);
   let overlap = hasMember(source, "unknown") || hasMember(target, "unknown");
   let uncovered = false;
@@ -1314,6 +1767,14 @@ function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
     ty: target,
     rep: repOfType(target),
   };
+}
+
+function mentionsObject(t: Type): boolean {
+  for (const m of t) {
+    if (m.k === "obj") return true;
+    if (m.k === "arr" && mentionsObject(m.elem)) return true;
+  }
+  return false;
 }
 
 function equalityExpr(op: CmpOp, l: Checked, r: Checked): TExpr {
@@ -1426,7 +1887,11 @@ function checkAssignCond(cx: Cx, e: Expr & { kind: "Assign" }, env: Env): CondRe
   setVar(c.t, sym, narrowByTruthiness(reduced, true));
   setVar(c.f, sym, narrowByTruthiness(reduced, false));
   return {
-    e: { k: "assign", sym: sym, value: coerceTo({ e: c.e, ty: c.ty, rep: c.rep }, sym.declared) },
+    e: {
+      k: "assign",
+      target: { k: "var", sym: sym },
+      value: coerceTo({ e: c.e, ty: c.ty, rep: c.rep }, sym.declared),
+    },
     ty: c.ty,
     rep: repOfType(sym.declared),
     t: c.t,
@@ -1574,7 +2039,8 @@ function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
       report(
         cx,
         s.init.pos,
-        "Type '" + typeToString(init.ty) + "' is not assignable to type '" + typeToString(declared) + "'.",
+        "Type '" + typeToString(init.ty) + "' is not assignable to type '" + typeToString(declared) + "'." +
+          invarianceNote(init.ty, declared),
       );
     }
   } else {
@@ -1679,6 +2145,9 @@ function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
     case "FuncDecl":
       // Bodies are checked after all top-level statements
       return env;
+    case "TypeDecl":
+      // Resolved before the statements are checked (declareTypes)
+      return env;
     case "ExprStmt": {
       const r = checkExpr(cx, s.expr, env, true);
       out.push({ k: "expr", e: r.e });
@@ -1744,7 +2213,8 @@ function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
           report(
             cx,
             s.value.pos,
-            "Type '" + typeToString(r.ty) + "' is not assignable to type '" + typeToString(cx.ret) + "'.",
+            "Type '" + typeToString(r.ty) + "' is not assignable to type '" + typeToString(cx.ret) + "'." +
+              invarianceNote(r.ty, cx.ret),
           );
         }
         value = coerceTo(r, cx.ret);
@@ -1912,7 +2382,12 @@ function checkProgram(stmts: Stmt[], diags: Diag[], assigned: Map<string, boolea
     ret: undefined,
     nextId: 0,
     assigned: assigned,
+    types: new Map(),
+    pending: [],
+    nextObjId: 0,
+    arrayDepth: 0,
   };
+  declareTypes(cx, stmts);
   for (const s of stmts) {
     if (s.kind === "FuncDecl") declareFunction(cx, top, s);
   }

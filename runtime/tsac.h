@@ -49,6 +49,30 @@ typedef struct TsArray {
 // "RangeError: Invalid array length" when the array already has 2^27 elements.
 #define TSAC_ARR_MAX_LEN 134217728u
 
+// Shape of an object layout: for each property, a number naming it (assigned by the compiler) and its
+// byte offset in the object. Shapes are static.
+typedef struct TsShapeField {
+  uint32_t name;
+  uint32_t offset;
+} TsShapeField;
+
+typedef struct TsShape {
+  uint32_t count;
+  const TsShapeField *fields;
+} TsShape;
+
+// Header of every object. The generated code defines one struct per layout, starting with this
+// member, followed by the properties stored unboxed in the representations of their types.
+typedef struct TsObject {
+  const TsShape *shape;
+} TsObject;
+
+// Allocates an object of size bytes with the given shape; the caller stores the properties.
+// has_pointers tells whether a property holds a pointer that the garbage collector must scan.
+TsObject *tsac_obj_new(size_t size, const TsShape *shape, bool has_pointers);
+// Offset of a property in an object of this shape; the checker guarantees that the shape has it.
+uint32_t tsac_shape_offset(const TsShape *shape, uint32_t name);
+
 // Value of a type whose members have different representations (a union such as
 // `number | undefined`). The tag tells which payload member is valid; for TSAC_TAG_UNDEFINED none is.
 typedef struct TsValue {
@@ -58,6 +82,7 @@ typedef struct TsValue {
     bool boolean;
     TsString *str;
     TsArray *arr;
+    TsObject *obj;
   } u;
 } TsValue;
 
@@ -66,6 +91,7 @@ typedef struct TsValue {
 #define TSAC_TAG_BOOLEAN 2u
 #define TSAC_TAG_STRING 3u
 #define TSAC_TAG_ARRAY 4u
+#define TSAC_TAG_OBJECT 5u
 
 #define TSAC_UNDEFINED ((TsValue){TSAC_TAG_UNDEFINED, {.num = 0}})
 
@@ -73,10 +99,12 @@ static inline TsValue tsac_box_num(double v) { return (TsValue){TSAC_TAG_NUMBER,
 static inline TsValue tsac_box_bool(bool v) { return (TsValue){TSAC_TAG_BOOLEAN, {.boolean = v}}; }
 static inline TsValue tsac_box_str(TsString *v) { return (TsValue){TSAC_TAG_STRING, {.str = v}}; }
 static inline TsValue tsac_box_arr(TsArray *v) { return (TsValue){TSAC_TAG_ARRAY, {.arr = v}}; }
+static inline TsValue tsac_box_obj(TsObject *v) { return (TsValue){TSAC_TAG_OBJECT, {.obj = v}}; }
 
-// Strict equality (IsStrictlyEqual): numbers by value, strings by contents, arrays by identity
+// Strict equality (IsStrictlyEqual): numbers by value, strings by contents, arrays and objects by
+// identity
 bool tsac_val_eq(TsValue a, TsValue b);
-// ToString of a value that is not an array
+// ToString of a value that is not an array or an object
 TsString *tsac_str_from_val(TsValue v);
 // The typeof operator
 TsString *tsac_typeof(TsValue v);
@@ -109,7 +137,7 @@ void tsac_log_sep(void);
 void tsac_log_num(double v);
 void tsac_log_bool(bool v);
 void tsac_log_str(TsString *s);
-// A value that is not an array
+// A value that is not an array or an object
 void tsac_log_val(TsValue v);
 void tsac_log_end(void);
 

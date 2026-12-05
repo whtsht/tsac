@@ -7,7 +7,24 @@ export type TypeNode =
     pos: number;
   }
   | { kind: "TArray"; elem: TypeNode; pos: number }
-  | { kind: "TUnion"; types: TypeNode[]; pos: number };
+  | { kind: "TUnion"; types: TypeNode[]; pos: number }
+  // A reference to an interface or a type alias
+  | { kind: "TRef"; name: string; pos: number }
+  | { kind: "TObject"; props: PropSig[]; pos: number };
+
+// A property of an object type literal or an interface
+export interface PropSig {
+  name: string;
+  type: TypeNode;
+  pos: number;
+}
+
+// A property of an object literal; `{ x }` is parsed as `{ x: x }`
+export interface PropInit {
+  name: string;
+  value: Expr;
+  pos: number;
+}
 
 export type BinaryOp =
   | "+"
@@ -34,6 +51,7 @@ export type Expr =
   | { kind: "Ident"; name: string; pos: number }
   | { kind: "Paren"; expr: Expr; pos: number }
   | { kind: "ArrayLit"; elems: Expr[]; pos: number }
+  | { kind: "ObjectLit"; props: PropInit[]; pos: number }
   | { kind: "Unary"; op: UnaryOp; operand: Expr; pos: number }
   | { kind: "Update"; op: "++" | "--"; prefix: boolean; target: Expr; pos: number }
   | { kind: "Binary"; op: BinaryOp; left: Expr; right: Expr; pos: number }
@@ -69,9 +87,19 @@ export interface FuncDecl {
   pos: number;
 }
 
+// `interface Name { ... }` (type is a TObject) or `type Name = ...`
+export interface TypeDecl {
+  kind: "TypeDecl";
+  isInterface: boolean;
+  name: string;
+  type: TypeNode;
+  pos: number;
+}
+
 export type Stmt =
   | VarDecl
   | FuncDecl
+  | TypeDecl
   | { kind: "ExprStmt"; expr: Expr; pos: number }
   | { kind: "If"; cond: Expr; then: Stmt; else: Stmt | undefined; pos: number }
   | { kind: "While"; cond: Expr; body: Stmt; pos: number }

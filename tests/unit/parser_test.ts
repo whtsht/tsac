@@ -7,6 +7,8 @@ import { Diag } from "../../src/diag.ts";
 function ty(t: TypeNode): string {
   if (t.kind === "TPrim") return t.name;
   if (t.kind === "TArray") return ty(t.elem) + "[]";
+  if (t.kind === "TRef") return t.name;
+  if (t.kind === "TObject") return "{" + t.props.map((p) => p.name + ":" + ty(p.type)).join(" ") + "}";
   return "(" + t.types.map(ty).join("|") + ")";
 }
 
@@ -24,6 +26,8 @@ function ex(e: Expr): string {
       return "(paren " + ex(e.expr) + ")";
     case "ArrayLit":
       return "[" + e.elems.map(ex).join(" ") + "]";
+    case "ObjectLit":
+      return "{" + e.props.map((p) => p.name + ":" + ex(p.value)).join(" ") + "}";
     case "Unary":
       return "(" + e.op + " " + ex(e.operand) + ")";
     case "Update":
@@ -70,6 +74,8 @@ function st(s: Stmt): string {
       return "(continue)";
     case "Block":
       return "{" + s.body.map(st).join(" ") + "}";
+    case "TypeDecl":
+      return "(" + (s.isInterface ? "interface" : "type") + " " + s.name + " " + ty(s.type) + ")";
     case "Empty":
       return "(empty)";
   }
@@ -132,6 +138,17 @@ Deno.test("code relying on automatic semicolon insertion is rejected", () => {
   assertEquals(rejects("a\n++b;"), true);
 });
 
+Deno.test("object literals, object types and type declarations", () => {
+  assertEquals(p("const o = { a: 1, b, default: [x] };"), "(const o {a:1 b:b default:[x]})");
+  assertEquals(p("f({ a: { b: 2 }, },);"), "(call f {a:{b:2}})");
+  assertEquals(p("let o: { a: number; b: P[], } = x;"), "(let o:{a:number b:P[]} x)");
+  assertEquals(p("interface P { x: number, y: P | undefined }"), "(interface P {x:number y:(P|undefined)})");
+  assertEquals(p("type T = { k: string }[];"), "(type T {k:string}[])");
+  assertEquals(p("type = 1;"), "(= type 1)");
+  assertEquals(p("{ a; }"), "{a}");
+  assertEquals(p("o.p.q = o.r;"), "(= (. (. o p) q) (. o r))");
+});
+
 Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
   for (
     const src of [
@@ -167,6 +184,23 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "x as const;",
       "let undefined = 1;",
       "1 = 2;",
+      "let o = { ...a };",
+      "let o = { [k]: 1 };",
+      "let o = { 'a': 1 };",
+      "let o = { f() {} };",
+      "let o = { get a() {} };",
+      "let o = { default };",
+      "type T = { a?: number };",
+      "type T = { readonly a: number };",
+      "type T = { [k: string]: number };",
+      "type T = { f(): void };",
+      "type T = { a: number b: number };",
+      "interface A extends B { a: number }",
+      "interface A<T> { a: T }",
+      "type T = A<number>;",
+      "type T = never;",
+      "type T = number",
+      "function f(): void { type T = number; }",
     ]
   ) {
     assertEquals(rejects(src), true, src);

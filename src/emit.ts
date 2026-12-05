@@ -7,9 +7,22 @@
 // String literals become static TsString objects; equal literals share one object.
 // Array elements are stored unboxed: a number[] holds doubles, a string[] holds TsString pointers.
 // Values of union types are TsValue structs (a tag and a payload).
+// Each object layout becomes a C struct whose first member points to the layout's shape, a static
+// table of the property names (as numbers) and their offsets.
 
 import { numberToString } from "./sys.ts";
-import { FuncSym, hasSideEffect, Rep, repOf, repOfType, TExpr, TProgram, TStmt } from "./tir.ts";
+import {
+  FuncSym,
+  hasSideEffect,
+  Layout,
+  LValue,
+  Rep,
+  repOf,
+  repOfType,
+  TExpr,
+  TProgram,
+  TStmt,
+} from "./tir.ts";
 
 interface EmitState {
   out: string[];
@@ -18,6 +31,11 @@ interface EmitState {
   // String literal value -> C name of its static object
   strings: Map<string, string>;
   stringDecls: string[];
+  // Layout id -> number of its C struct and shape
+  layouts: Map<string, number>;
+  layoutDecls: string[];
+  // Property name -> number used in shapes
+  propNames: Map<string, number>;
 }
 
 function cType(rep: Rep): string {
@@ -25,8 +43,13 @@ function cType(rep: Rep): string {
   if (rep === "bool") return "bool";
   if (rep === "str") return "TsString*";
   if (rep === "arr") return "TsArray*";
+  if (rep === "obj") return "TsObject*";
   if (rep === "val") return "TsValue";
   return "void";
+}
+
+function hasPointers(rep: Rep): boolean {
+  return rep === "str" || rep === "arr" || rep === "obj" || rep === "val";
 }
 
 // Suffix of the runtime functions specialized for a representation (tsac_box_num etc.)
@@ -35,6 +58,7 @@ function repName(rep: Rep): string {
   if (rep === "bool") return "bool";
   if (rep === "str") return "str";
   if (rep === "arr") return "arr";
+  if (rep === "obj") return "obj";
   return "val";
 }
 
@@ -46,14 +70,14 @@ function typeofRep(rep: Rep): string {
   return "object";
 }
 
-// TsValue tag tested by `typeof v === name`, or undefined when no tsac value has that typeof
-function typeofTag(name: string): string | undefined {
-  if (name === "undefined") return "TSAC_TAG_UNDEFINED";
-  if (name === "number") return "TSAC_TAG_NUMBER";
-  if (name === "boolean") return "TSAC_TAG_BOOLEAN";
-  if (name === "string") return "TSAC_TAG_STRING";
-  if (name === "object") return "TSAC_TAG_ARRAY";
-  return undefined;
+// TsValue tags tested by `typeof v === name`; empty when no tsac value has that typeof
+function typeofTags(name: string): string[] {
+  if (name === "undefined") return ["TSAC_TAG_UNDEFINED"];
+  if (name === "number") return ["TSAC_TAG_NUMBER"];
+  if (name === "boolean") return ["TSAC_TAG_BOOLEAN"];
+  if (name === "string") return ["TSAC_TAG_STRING"];
+  if (name === "object") return ["TSAC_TAG_ARRAY", "TSAC_TAG_OBJECT"];
+  return [];
 }
 
 // Evaluates e for its side effects and yields the C expression `value`
@@ -67,6 +91,7 @@ function payload(rep: Rep): string {
   if (rep === "f64") return "num";
   if (rep === "bool") return "boolean";
   if (rep === "str") return "str";
+  if (rep === "obj") return "obj";
   return "arr";
 }
 
@@ -121,6 +146,70 @@ function numLiteral(v: number): string {
   const s = numberToString(v);
   if (s.includes(".") || s.includes("e")) return s;
   return s + ".0";
+}
+
+function propName(st: EmitState, name: string): number {
+  const known = st.propNames.get(name);
+  if (known !== undefined) return known;
+  const n = st.propNames.size;
+  st.propNames.set(name, n);
+  return n;
+}
+
+// C member name of a property; the prefix keeps C keywords out
+function fieldName(name: string): string {
+  return "p_" + name;
+}
+
+// Number of the C struct `TsObj_<n>` and the shape `tsac_shape_<n>` of a layout
+function layoutNumber(st: EmitState, layout: Layout): number {
+  const known = st.layouts.get(layout.id);
+  if (known !== undefined) return known;
+  const n = st.layouts.size;
+  st.layouts.set(layout.id, n);
+  const struct = "TsObj_" + n;
+  let members = "";
+  const entries: string[] = [];
+  for (const f of layout.fields) {
+    members += " " + cType(f.rep) + " " + fieldName(f.name) + ";";
+    entries.push("{" + propName(st, f.name) + ", offsetof(" + struct + ", " + fieldName(f.name) + ")}");
+  }
+  st.layoutDecls.push("typedef struct { const TsShape* shape;" + members + " } " + struct + ";");
+  st.layoutDecls.push(
+    "static const TsShapeField tsac_shape_" + n + "_fields[] = {" + entries.join(", ") + "};",
+  );
+  st.layoutDecls.push(
+    "static const TsShape tsac_shape_" + n + " = {" + layout.fields.length + ", tsac_shape_" + n +
+      "_fields};",
+  );
+  return n;
+}
+
+// Address of property `name` of the object in the C variable obj, whose static type has the given
+// layout: direct when the object has that layout, otherwise looked up in the object's shape
+function fieldAddr(st: EmitState, obj: string, layout: Layout, name: string, rep: Rep): string {
+  const n = layoutNumber(st, layout);
+  const ct = cType(rep);
+  return "(" + obj + "->shape == &tsac_shape_" + n + " ? &((TsObj_" + n + "*)" + obj + ")->" +
+    fieldName(name) +
+    " : (" + ct + "*)((char*)" + obj + " + tsac_shape_offset(" + obj + "->shape, " + propName(st, name) +
+    ")))";
+}
+
+// An assignment target as a C lvalue. For a property, `pre` declares temporaries that evaluate the
+// object and compute the property's address; it must run before the assigned value is evaluated.
+function lvalue(st: EmitState, lv: LValue): { pre: string; ref: string } {
+  if (lv.k === "var") return { pre: "", ref: lv.sym.cname };
+  const o = temp(st);
+  const p = temp(st);
+  const pre = "TsObject* " + o + " = " + expr(st, lv.obj) + "; " + cType(lv.rep) + "* " + p + " = " +
+    fieldAddr(st, o, lv.layout, lv.name, lv.rep) + "; ";
+  return { pre: pre, ref: "(*" + p + ")" };
+}
+
+function withPre(pre: string, e: string): string {
+  if (pre.length === 0) return e;
+  return "({ " + pre + e + "; })";
 }
 
 function temp(st: EmitState): string {
@@ -195,35 +284,52 @@ function expr(st: EmitState, e: TExpr): string {
     case "assign": {
       // The value is evaluated before the store; a store inside the value must not be unsequenced
       // with the outer store (`x = (x = 5) + 1`)
-      if (!hasSideEffect(e.value)) return "(" + e.sym.cname + " = " + expr(st, e.value) + ")";
+      const lv = lvalue(st, e.target);
+      if (!hasSideEffect(e.value)) return withPre(lv.pre, "(" + lv.ref + " = " + expr(st, e.value) + ")");
       const t = temp(st);
-      return "({ " + cType(repOf(e.value)) + " " + t + " = " + expr(st, e.value) + "; " + e.sym.cname +
-        " = " +
-        t + "; })";
+      return withPre(
+        lv.pre,
+        "({ " + cType(repOf(e.value)) + " " + t + " = " + expr(st, e.value) + "; " + lv.ref + " = " + t +
+          "; })",
+      );
     }
     case "compound": {
       // x op= v reads x before evaluating v
+      const lv = lvalue(st, e.target);
       if (!hasSideEffect(e.value)) {
-        return "(" + e.sym.cname + " = " + arith(e.op, e.sym.cname, expr(st, e.value)) + ")";
+        return withPre(lv.pre, "(" + lv.ref + " = " + arith(e.op, lv.ref, expr(st, e.value)) + ")");
       }
       const t = temp(st);
       const u = temp(st);
-      return "({ double " + t + " = " + e.sym.cname + "; double " + u + " = " + expr(st, e.value) + "; " +
-        e.sym.cname + " = " + arith(e.op, t, u) + "; })";
+      return withPre(
+        lv.pre,
+        "({ double " + t + " = " + lv.ref + "; double " + u + " = " + expr(st, e.value) + "; " + lv.ref +
+          " = " +
+          arith(e.op, t, u) + "; })",
+      );
     }
     case "append": {
       // x += v reads x before evaluating v
+      const lv = lvalue(st, e.target);
       if (!hasSideEffect(e.value)) {
-        return "(" + e.sym.cname + " = tsac_str_concat(" + e.sym.cname + ", " + expr(st, e.value) + "))";
+        return withPre(
+          lv.pre,
+          "(" + lv.ref + " = tsac_str_concat(" + lv.ref + ", " + expr(st, e.value) + "))",
+        );
       }
       const t = temp(st);
       const u = temp(st);
-      return "({ TsString* " + t + " = " + e.sym.cname + "; TsString* " + u + " = " + expr(st, e.value) +
-        "; " +
-        e.sym.cname + " = tsac_str_concat(" + t + ", " + u + "); })";
+      return withPre(
+        lv.pre,
+        "({ TsString* " + t + " = " + lv.ref + "; TsString* " + u + " = " + expr(st, e.value) + "; " +
+          lv.ref +
+          " = tsac_str_concat(" + t + ", " + u + "); })",
+      );
     }
-    case "update":
-      return e.prefix ? "(" + e.op + e.sym.cname + ")" : "(" + e.sym.cname + e.op + ")";
+    case "update": {
+      const lv = lvalue(st, e.target);
+      return withPre(lv.pre, e.prefix ? "(" + e.op + lv.ref + ")" : "(" + lv.ref + e.op + ")");
+    }
     case "neg":
       return "(-" + expr(st, e.e) + ")";
     case "not":
@@ -274,9 +380,12 @@ function expr(st: EmitState, e: TExpr): string {
     case "typeis": {
       const rep = repOf(e.e);
       if (rep !== "val") return after(st, e.e, typeofRep(rep) === e.name ? "true" : "false");
-      const tag = typeofTag(e.name);
-      if (tag === undefined) return after(st, e.e, "false");
-      return "(" + expr(st, e.e) + ".tag == " + tag + ")";
+      const tags = typeofTags(e.name);
+      if (tags.length === 0) return after(st, e.e, "false");
+      const t = temp(st);
+      const tests: string[] = [];
+      for (const tag of tags) tests.push(t + ".tag == " + tag);
+      return "({ TsValue " + t + " = " + expr(st, e.e) + "; " + tests.join(" || ") + "; })";
     }
     case "cast": {
       let mask = 0;
@@ -304,9 +413,8 @@ function expr(st: EmitState, e: TExpr): string {
     case "arrlit": {
       // Elements are stored by separate statements, so they are evaluated in order
       const t = temp(st);
-      const hasPointers = e.elem === "str" || e.elem === "arr" || e.elem === "val";
       let code = "({ TsArray* " + t + " = tsac_arr_new(" + e.elems.length + ", sizeof(" + cType(e.elem) +
-        "), " + (hasPointers ? "true" : "false") + ', "' + e.elemType + '"); ';
+        "), " + (hasPointers(e.elem) ? "true" : "false") + ', "' + e.elemType + '"); ';
       let i = 0;
       for (const x of e.elems) {
         code += elemRef(t, e.elem, "" + i) + " = " + expr(st, x) + "; ";
@@ -330,6 +438,38 @@ function expr(st: EmitState, e: TExpr): string {
       return "({ " + decl + "int64_t " + k + " = tsac_arr_index(" + arr + ", " + expr(st, e.index) + "); " +
         k +
         " < 0 ? TSAC_UNDEFINED : " + value + "; })";
+    }
+    case "objlit": {
+      // The values are evaluated in source order before the object is allocated
+      const n = layoutNumber(st, e.layout);
+      let code = "({ ";
+      const vals: string[] = [];
+      for (const init of e.inits) {
+        const t = temp(st);
+        code += cType(repOf(init.value)) + " " + t + " = " + expr(st, init.value) + "; ";
+        vals.push(t);
+      }
+      let pointers = false;
+      for (const f of e.layout.fields) {
+        if (hasPointers(f.rep)) pointers = true;
+      }
+      const o = temp(st);
+      code += "TsObj_" + n + "* " + o + " = (TsObj_" + n + "*)tsac_obj_new(sizeof(TsObj_" + n +
+        "), &tsac_shape_" +
+        n + ", " + (pointers ? "true" : "false") + "); ";
+      let i = 0;
+      for (const init of e.inits) {
+        const f = e.layout.fields[init.field];
+        if (f !== undefined) code += o + "->" + fieldName(f.name) + " = " + (vals[i] ?? "") + "; ";
+        i += 1;
+      }
+      return code + "(TsObject*)" + o + "; })";
+    }
+    case "prop": {
+      const o = temp(st);
+      return "({ TsObject* " + o + " = " + expr(st, e.obj) + "; *" +
+        fieldAddr(st, o, e.layout, e.name, e.rep) +
+        "; })";
     }
     case "push": {
       const s = sequence(st, [e.arr, e.value]);
@@ -454,7 +594,16 @@ function signature(fn: FuncSym): string {
 }
 
 export function emitC(prog: TProgram): string {
-  const st: EmitState = { out: [], indent: 0, nextTemp: 0, strings: new Map(), stringDecls: [] };
+  const st: EmitState = {
+    out: [],
+    indent: 0,
+    nextTemp: 0,
+    strings: new Map(),
+    stringDecls: [],
+    layouts: new Map(),
+    layoutDecls: [],
+    propNames: new Map(),
+  };
   // The garbage collector scans global variables, so the values they hold stay alive
   for (const g of prog.globals) line(st, "static " + cType(repOfType(g.declared)) + " " + g.cname + ";");
   for (const f of prog.funcs) line(st, signature(f.sym) + ";");
@@ -472,5 +621,12 @@ export function emitC(prog: TProgram): string {
   let header = '// Generated by tsac\n#include "tsac.h"\n\n';
   for (const d of st.stringDecls) header += d + "\n";
   if (st.stringDecls.length > 0) header += "\n";
+  if (st.propNames.size > 0) {
+    const names: string[] = [];
+    for (const [name, n] of st.propNames) names.push(n + " " + name);
+    header += "// Property names in shapes: " + names.join(", ") + "\n";
+  }
+  for (const d of st.layoutDecls) header += d + "\n";
+  if (st.layoutDecls.length > 0) header += "\n";
   return header + st.out.join("\n") + "\n";
 }

@@ -8,6 +8,14 @@
 // The element type of an array type is always a widened type, and array types are related only by
 // equality of element types (tsc relates them covariantly; tsac rejects more).
 // The empty union is `never`. `unknown` absorbs every other member; `any` is treated as `unknown`.
+//
+// Object types are structural. An object type is related to another one when it has every property
+// of the other one with an identical type (width subtyping with invariant property types). tsc
+// relates property types covariantly, which is unsound for mutable properties: writing undefined
+// through a `{ x: number | undefined }` reference to a `{ x: number }` object. Identical property
+// types also give corresponding properties the same C representation. Interfaces and type aliases
+// can be recursive, so the relations assume a pair of object types related while comparing their
+// properties.
 
 import { numberToString } from "./sys.ts";
 
@@ -16,10 +24,99 @@ export type Member =
   | { k: "bool"; lit: boolean }
   | { k: "str"; lit: string | undefined } // lit === undefined means all strings
   | { k: "arr"; elem: Type }
+  | { k: "obj"; obj: ObjType }
   | { k: "undef" }
   | { k: "unknown" };
 
 export type Type = Member[];
+
+export interface Prop {
+  name: string;
+  type: Type;
+}
+
+// props is in declaration order; it is filled after the object type is created so that object types
+// can refer to themselves, and ready is set then. name is the interface or type alias name, used in
+// diagnostics.
+export interface ObjType {
+  id: number;
+  name: string | undefined;
+  props: Prop[];
+  ready: boolean;
+}
+
+export function findProp(o: ObjType, name: string): Prop | undefined {
+  for (const p of o.props) {
+    if (p.name === name) return p;
+  }
+  return undefined;
+}
+
+// The object type of the only object member of t; undefined if t has no or several object members
+export function onlyObject(t: Type): ObjType | undefined {
+  let found: ObjType | undefined = undefined;
+  for (const m of t) {
+    if (m.k !== "obj") continue;
+    if (found !== undefined) return undefined;
+    found = m.obj;
+  }
+  return found;
+}
+
+// Pairs of object types assumed to be related while their properties are compared
+interface Assumption {
+  a: ObjType;
+  b: ObjType;
+  rel: string;
+}
+
+const assumptions: Assumption[] = [];
+
+function assumed(a: ObjType, b: ObjType, rel: string): boolean {
+  for (const x of assumptions) {
+    if (x.a === a && x.b === b && x.rel === rel) return true;
+  }
+  return false;
+}
+
+// Whether every property of t is a property of s whose type is related by propRel:
+// "eq" (identical types, used by tsac's assignability), "covariant" (assignable, tsc's rule) or
+// "same" (both directions of "eq": structurally identical object types)
+function objRelated(s: ObjType, t: ObjType, rel: string): boolean {
+  if (s === t || assumed(s, t, rel)) return true;
+  // Types are only compared by identity until their properties are known
+  if (!s.ready || !t.ready) return false;
+  if (rel === "same" && s.props.length !== t.props.length) return false;
+  assumptions.push({ a: s, b: t, rel: rel });
+  let ok = true;
+  for (const p of t.props) {
+    const q = findProp(s, p.name);
+    if (q === undefined) ok = false;
+    else if (rel === "covariant") ok = assignableCovariant(q.type, p.type);
+    else ok = typeEquals(q.type, p.type);
+    if (!ok) break;
+  }
+  assumptions.pop();
+  return ok;
+}
+
+// tsc's assignability for the members tsac supports (property types are related covariantly). It is
+// used where tsc's judgment is needed: to explain why tsac rejects an assignment tsc accepts, and to
+// decide whether tsc reports a comparison of object types.
+export function assignableCovariant(s: Type, t: Type): boolean {
+  for (const m of s) {
+    let ok = false;
+    for (const x of t) {
+      if (m.k === "obj" && x.k === "obj") {
+        if (objRelated(m.obj, x.obj, "covariant")) ok = true;
+      } else if (memberAssignable(m, [x])) {
+        ok = true;
+      }
+    }
+    if (!ok) return false;
+  }
+  return true;
+}
 
 // Narrowing performed by a condition, as a function of the condition's outcome. It is recorded for
 // the initializer of a `const` without a type annotation: where such a constant is used as a
@@ -84,8 +181,9 @@ function memberOrder(m: Member): number {
   if (m.k === "num") return m.lit === undefined ? 2 : 3;
   if (m.k === "str") return m.lit === undefined ? 4 : 5;
   if (m.k === "arr") return 6;
-  if (m.k === "undef") return 7;
-  return 8;
+  if (m.k === "obj") return 7;
+  if (m.k === "undef") return 8;
+  return 9;
 }
 
 function memberEquals(a: Member, b: Member): boolean {
@@ -93,6 +191,7 @@ function memberEquals(a: Member, b: Member): boolean {
   if (a.k === "bool" && b.k === "bool") return a.lit === b.lit;
   if (a.k === "str" && b.k === "str") return a.lit === b.lit;
   if (a.k === "arr" && b.k === "arr") return typeEquals(a.elem, b.elem);
+  if (a.k === "obj" && b.k === "obj") return objRelated(a.obj, b.obj, "same");
   return a.k === b.k && (a.k === "undef" || a.k === "unknown");
 }
 
@@ -136,6 +235,7 @@ export function normalize(ms: Member[]): Type {
       const y = typeToString(b.elem);
       return x < y ? -1 : x > y ? 1 : 0;
     }
+    if (a.k === "obj" && b.k === "obj") return a.obj.id - b.obj.id;
     return 0;
   });
   return out;
@@ -201,6 +301,7 @@ function memberAssignable(m: Member, t: Type): boolean {
     if (m.k === "bool" && x.k === "bool" && x.lit === m.lit) return true;
     if (m.k === "str" && x.k === "str" && (x.lit === undefined || x.lit === m.lit)) return true;
     if (m.k === "arr" && x.k === "arr" && typeEquals(m.elem, x.elem)) return true;
+    if (m.k === "obj" && x.k === "obj" && objRelated(m.obj, x.obj, "eq")) return true;
     if (m.k === "undef" && x.k === "undef") return true;
   }
   return false;
@@ -219,7 +320,7 @@ export function widen(t: Type): Type {
   for (const m of t) {
     if (m.k === "num") out.push({ k: "num", lit: undefined });
     else if (m.k === "str") out.push({ k: "str", lit: undefined });
-    else if (m.k === "arr" || m.k === "undef" || m.k === "unknown") out.push(m);
+    else if (m.k === "arr" || m.k === "obj" || m.k === "undef" || m.k === "unknown") out.push(m);
     else {
       out.push({ k: "bool", lit: false });
       out.push({ k: "bool", lit: true });
@@ -234,6 +335,11 @@ function membersComparable(a: Member, b: Member): boolean {
   if (a.k === "bool" && b.k === "bool") return a.lit === b.lit;
   if (a.k === "str" && b.k === "str") return a.lit === undefined || b.lit === undefined || a.lit === b.lit;
   if (a.k === "arr" && b.k === "arr") return typeEquals(a.elem, b.elem);
+  // tsc reports a comparison of object types unless one is comparable to the other; being assignable
+  // implies being comparable
+  if (a.k === "obj" && b.k === "obj") {
+    return objRelated(a.obj, b.obj, "covariant") || objRelated(b.obj, a.obj, "covariant");
+  }
   return a.k === "undef" && b.k === "undef";
 }
 
@@ -304,7 +410,7 @@ function isTruthyMember(m: Member): boolean | undefined {
   if (m.k === "unknown") return undefined;
   if (m.k === "bool") return m.lit;
   if (m.k === "str") return m.lit === undefined ? undefined : m.lit.length > 0;
-  if (m.k === "arr") return true;
+  if (m.k === "arr" || m.k === "obj") return true;
   if (m.lit === undefined) return undefined;
   return m.lit !== 0 && m.lit === m.lit;
 }
@@ -418,8 +524,19 @@ export function typeToString(t: Type): string {
     const elem = typeToString(m.elem);
     parts.push(elem.includes(" | ") ? "(" + elem + ")[]" : elem + "[]");
   }
+  for (const m of t) {
+    if (m.k === "obj") parts.push(objToString(m.obj));
+  }
   if (hasMember(t, "undef")) parts.push("undefined");
   return parts.join(" | ");
+}
+
+// An interface or alias by its name; an anonymous object type as tsc prints it: `{ x: number; }`
+export function objToString(o: ObjType): string {
+  if (o.name !== undefined) return o.name;
+  let out = "{ ";
+  for (const p of o.props) out += p.name + ": " + typeToString(p.type) + "; ";
+  return out + "}";
 }
 
 // Formats a string literal type as tsc prints it in diagnostics.

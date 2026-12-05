@@ -245,6 +245,21 @@ uint32_t tsac_arr_checked_index(TsArray *a, double i) {
   return (uint32_t)k;
 }
 
+// ---- Objects ----
+
+TsObject *tsac_obj_new(size_t size, const TsShape *shape, bool has_pointers) {
+  TsObject *o = gc_alloc(size, has_pointers);
+  o->shape = shape;
+  return o;
+}
+
+uint32_t tsac_shape_offset(const TsShape *shape, uint32_t name) {
+  for (uint32_t i = 0; i < shape->count; i++) {
+    if (shape->fields[i].name == name) return shape->fields[i].offset;
+  }
+  internal_error("an object does not have a property of its static type");
+}
+
 // ---- Tagged values ----
 
 
@@ -259,6 +274,8 @@ bool tsac_val_eq(TsValue a, TsValue b) {
     return a.u.boolean == b.u.boolean;
   case TSAC_TAG_STRING:
     return tsac_str_eq(a.u.str, b.u.str);
+  case TSAC_TAG_OBJECT:
+    return a.u.obj == b.u.obj;
   default:
     return a.u.arr == b.u.arr;
   }
@@ -335,7 +352,7 @@ TsString *tsac_str_from_val(TsValue v) {
   case TSAC_TAG_STRING:
     return v.u.str;
   default:
-    internal_error("string conversion of an array");
+    internal_error("string conversion of an array or an object");
   }
 }
 
@@ -471,7 +488,7 @@ void tsac_log_val(TsValue v) {
     tsac_log_str(v.u.str);
     return;
   default:
-    internal_error("console.log of an array");
+    internal_error("console.log of an array or an object");
   }
 }
 

@@ -6,8 +6,29 @@ import { Member, Narrowing, Type } from "./types.ts";
 // C representation of a value. "str" is a pointer to an immutable UTF-16 string (TsString *).
 // "arr" is a pointer to a mutable array (TsArray *) whose elements are stored unboxed in the
 // representation of the element type. "val" is a tagged value (TsValue), used for types whose
-// members have different representations, such as `number | undefined`.
-export type Rep = "f64" | "bool" | "str" | "arr" | "val" | "void";
+// members have different representations, such as `number | undefined`. "obj" is a pointer to an
+// object (TsObject *), whose properties are stored unboxed in the representation of their types.
+export type Rep = "f64" | "bool" | "str" | "arr" | "obj" | "val" | "void";
+
+// Storage layout of objects: the properties in storage order with their representations. Every
+// object starts with a pointer to the shape of its layout. Objects with equal layouts (equal id)
+// share one shape, whatever their types.
+export interface Layout {
+  id: string;
+  fields: Field[];
+}
+
+export interface Field {
+  name: string;
+  rep: Rep;
+}
+
+// The location written by an assignment. A property is accessed through `layout`, the layout of the
+// object's static type: the access is direct when the object has this layout, and otherwise looks
+// the property up in the object's shape. rep is the representation of the property.
+export type LValue =
+  | { k: "var"; sym: VarSym }
+  | { k: "prop"; obj: TExpr; layout: Layout; name: string; rep: Rep };
 
 export interface VarSym {
   id: number;
@@ -50,12 +71,13 @@ export type TExpr =
   | { k: "str"; v: string }
   | { k: "undef" }
   | { k: "var"; sym: VarSym }
-  | { k: "assign"; sym: VarSym; value: TExpr }
+  // For a property target, the object is evaluated before the value
+  | { k: "assign"; target: LValue; value: TExpr }
   // Compound assignment `x op= value`: x is read before value is evaluated
-  | { k: "compound"; sym: VarSym; op: ArithOp; value: TExpr }
+  | { k: "compound"; target: LValue; op: ArithOp; value: TExpr }
   // String compound assignment `x += value`: value is already converted to a string
-  | { k: "append"; sym: VarSym; value: TExpr }
-  | { k: "update"; sym: VarSym; op: "++" | "--"; prefix: boolean }
+  | { k: "append"; target: LValue; value: TExpr }
+  | { k: "update"; target: LValue; op: "++" | "--"; prefix: boolean }
   | { k: "neg"; e: TExpr }
   | { k: "not"; e: TExpr }
   | { k: "arith"; op: ArithOp; l: TExpr; r: TExpr }
@@ -95,6 +117,11 @@ export type TExpr =
   | { k: "index"; elem: Rep; arr: TExpr; index: TExpr; checked: boolean }
   // Array.prototype.push with one argument; the result is the new length
   | { k: "push"; elem: Rep; arr: TExpr; value: TExpr }
+  // Object literal: the values are evaluated in source order and stored into the fields of layout
+  // with the given positions
+  | { k: "objlit"; layout: Layout; inits: { field: number; value: TExpr }[] }
+  // Property read; see LValue for layout
+  | { k: "prop"; obj: TExpr; layout: Layout; name: string; rep: Rep }
   | { k: "and"; l: TExpr; r: TExpr }
   | { k: "or"; l: TExpr; r: TExpr }
   | { k: "call"; fn: FuncSym; args: TExpr[] }
@@ -133,10 +160,16 @@ function repOfMember(m: Member): Rep {
   if (m.k === "bool") return "bool";
   if (m.k === "str") return "str";
   if (m.k === "arr") return "arr";
+  if (m.k === "obj") return "obj";
   return "val";
 }
 
-// A union of arrays with different element types is still an array pointer. The representation of
+export function lvalueRep(lv: LValue): Rep {
+  return lv.k === "var" ? repOfType(lv.sym.declared) : lv.rep;
+}
+
+// A union of arrays with different element types is still an array pointer, and a union of object
+// types an object pointer. The representation of
 // `never` is irrelevant because no value has that type.
 export function repOfType(t: Type | undefined): Rep {
   if (t === undefined) return "void";
@@ -164,6 +197,10 @@ export function repOf(e: TExpr): Rep {
       return "f64";
     case "arrlit":
       return "arr";
+    case "objlit":
+      return "obj";
+    case "prop":
+      return e.rep;
     case "str":
     case "tostr":
     case "concat":
@@ -189,8 +226,9 @@ export function repOf(e: TExpr): Rep {
     case "index":
       return e.checked ? e.elem : "val";
     case "var":
-    case "assign":
       return repOfType(e.sym.declared);
+    case "assign":
+      return lvalueRep(e.target);
     case "call":
       return repOfType(e.fn.ret);
     case "log":
@@ -199,9 +237,10 @@ export function repOf(e: TExpr): Rep {
 }
 
 // Whether evaluating the expression can have an observable effect (output, assignment, mutation of an
-// array, or an exception: a concatenation throws a RangeError when the result exceeds the maximum
-// string length, and push throws one when the array reaches the maximum length).
-// Creating an array is not an effect by itself: a new array cannot be observed by other operands.
+// array or object, or an exception: a concatenation throws a RangeError when the result exceeds the
+// maximum string length, and push throws one when the array reaches the maximum length).
+// Creating an array or object is not an effect by itself: a new one cannot be observed by other
+// operands.
 // The emitter uses this to keep JavaScript's left-to-right evaluation order in C.
 export function hasSideEffect(e: TExpr): boolean {
   switch (e.k) {
@@ -236,6 +275,10 @@ export function hasSideEffect(e: TExpr): boolean {
       return hasSideEffect(e.l) || hasSideEffect(e.r);
     case "arrlit":
       return e.elems.some(hasSideEffect);
+    case "objlit":
+      return e.inits.some((x) => hasSideEffect(x.value));
+    case "prop":
+      return hasSideEffect(e.obj);
     case "charcode":
       return hasSideEffect(e.s) || hasSideEffect(e.index);
     case "index":

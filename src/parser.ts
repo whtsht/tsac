@@ -3,7 +3,20 @@
 // Positions where ASI changes the JavaScript interpretation (e.g. a newline after `return`) are rejected.
 // After the first diagnostic is recorded, `failed` is set and parsing stops.
 
-import { AssignOp, BinaryOp, Expr, FuncDecl, Param, Program, Stmt, TypeNode, VarDecl } from "./ast.ts";
+import {
+  AssignOp,
+  BinaryOp,
+  Expr,
+  FuncDecl,
+  Param,
+  Program,
+  PropInit,
+  PropSig,
+  Stmt,
+  TypeDecl,
+  TypeNode,
+  VarDecl,
+} from "./ast.ts";
 import { Diag } from "./diag.ts";
 import { Token, tokenize } from "./lexer.ts";
 
@@ -195,6 +208,7 @@ function parsePrimaryType(st: ParseState): TypeNode {
     expectPunct(st, ")");
     return inner;
   }
+  if (t.kind === "punct" && t.text === "{") return parseObjectType(st);
   if (t.kind === "ident") {
     const n = t.text;
     if (
@@ -204,9 +218,53 @@ function parsePrimaryType(st: ParseState): TypeNode {
       st.i += 1;
       return { kind: "TPrim", name: n, pos: t.pos };
     }
+    if (!RESERVED.includes(n) && !UNSUPPORTED_TYPE_NAMES.includes(n)) {
+      st.i += 1;
+      if (isPunct(st, "<")) err(st, cur(st).pos, "generics are not supported");
+      return { kind: "TRef", name: n, pos: t.pos };
+    }
   }
   err(st, t.pos, "unsupported type: " + describe(t));
   return { kind: "TPrim", name: "unknown", pos: t.pos };
+}
+
+// Names of built-in types that tsac does not support
+const UNSUPPORTED_TYPE_NAMES: string[] = ["never", "object", "symbol", "bigint"];
+
+// Precondition: the current token is `{`
+function parseObjectType(st: ParseState): TypeNode {
+  const pos = cur(st).pos;
+  st.i += 1;
+  const props: PropSig[] = [];
+  while (!st.failed && !isPunct(st, "}")) {
+    const t = cur(st);
+    if (t.kind !== "ident") {
+      if (t.kind === "punct" && t.text === "[") err(st, t.pos, "index signatures are not supported");
+      else if (t.kind === "punct" && t.text === "(") err(st, t.pos, "call signatures are not supported");
+      else err(st, t.pos, "property names other than identifiers are not supported");
+      break;
+    }
+    if (t.text === "readonly" && next(st).kind === "ident") {
+      err(st, t.pos, "readonly properties are not supported yet");
+      break;
+    }
+    st.i += 1;
+    if (isPunct(st, "?")) {
+      err(st, cur(st).pos, "optional properties are not supported yet");
+      break;
+    }
+    if (isPunct(st, "(") || isPunct(st, "<")) {
+      err(st, cur(st).pos, "method signatures are not supported");
+      break;
+    }
+    expectPunct(st, ":");
+    const type = parseType(st);
+    props.push({ name: t.text, type: type, pos: t.pos });
+    if (isPunct(st, ";") || isPunct(st, ",")) st.i += 1;
+    else if (!isPunct(st, "}")) err(st, cur(st).pos, "expected ';' or '}' but found " + describe(cur(st)));
+  }
+  expectPunct(st, "}");
+  return { kind: "TObject", props: props, pos: pos };
 }
 
 // ---- Expressions ----
@@ -527,13 +585,44 @@ function parsePrimary(st: ParseState): Expr {
       expectPunct(st, "]");
       return { kind: "ArrayLit", elems: elems, pos: t.pos };
     }
-    if (t.text === "{") {
-      err(st, t.pos, "object literals are not supported");
-      return { kind: "Num", value: 0, pos: t.pos };
-    }
+    if (t.text === "{") return parseObjectLit(st);
   }
   err(st, t.pos, "expected an expression but found " + describe(t));
   return { kind: "Num", value: 0, pos: t.pos };
+}
+
+// Precondition: the current token is `{`
+function parseObjectLit(st: ParseState): Expr {
+  const pos = cur(st).pos;
+  st.i += 1;
+  const props: PropInit[] = [];
+  while (!st.failed && !isPunct(st, "}")) {
+    const t = cur(st);
+    if (t.kind === "punct" && t.text === "...") {
+      err(st, t.pos, "spread syntax is not supported");
+      break;
+    }
+    if (t.kind !== "ident") {
+      err(st, t.pos, "property names other than identifiers are not supported");
+      break;
+    }
+    const n = next(st);
+    if (n.kind === "ident" || (n.kind === "punct" && (n.text === "(" || n.text === "<" || n.text === "*"))) {
+      err(st, t.pos, "methods, getters and setters are not supported");
+      break;
+    }
+    if (n.kind === "punct" && n.text === ":") {
+      st.i += 2;
+      props.push({ name: t.text, value: parseAssign(st), pos: t.pos });
+    } else {
+      // Shorthand property: the name is also a variable reference
+      const name = bindingName(st);
+      props.push({ name: name, value: { kind: "Ident", name: name, pos: t.pos }, pos: t.pos });
+    }
+    if (!isPunct(st, "}")) expectPunct(st, ",");
+  }
+  expectPunct(st, "}");
+  return { kind: "ObjectLit", props: props, pos: pos };
 }
 
 // ---- Statements ----
@@ -687,8 +776,6 @@ const UNSUPPORTED_STMT_KEYWORDS: string[] = [
   "class",
   "import",
   "export",
-  "interface",
-  "type",
   "enum",
   "namespace",
   "declare",
@@ -713,12 +800,18 @@ function parseStatement(st: ParseState, topLevel: boolean): Stmt {
     // Words like `type` and `declare` are also valid identifiers, so they are treated as syntax only when followed by an identifier
     if (UNSUPPORTED_STMT_KEYWORDS.includes(k)) {
       const n = next(st);
-      const contextual = k === "type" || k === "namespace" || k === "declare" || k === "async" ||
-        k === "interface" || k === "enum";
+      const contextual = k === "namespace" || k === "declare" || k === "async" || k === "enum";
       if (!contextual || n.kind === "ident") {
         err(st, t.pos, "unsupported syntax: " + k);
         return { kind: "Empty", pos: t.pos };
       }
+    }
+    if ((k === "interface" || k === "type") && next(st).kind === "ident") {
+      if (!topLevel) {
+        err(st, t.pos, "type declarations are only allowed at the top level");
+        return { kind: "Empty", pos: t.pos };
+      }
+      return parseTypeDecl(st);
     }
     if (k === "function") {
       if (!topLevel) {
@@ -808,6 +901,29 @@ function parseStatement(st: ParseState, topLevel: boolean): Stmt {
   const expr = parseExpr(st);
   expectSemicolon(st);
   return { kind: "ExprStmt", expr: expr, pos: t.pos };
+}
+
+// Precondition: the current token is `interface` or `type` and the next one is an identifier
+function parseTypeDecl(st: ParseState): TypeDecl {
+  const kw = cur(st);
+  const isInterface = kw.text === "interface";
+  st.i += 1;
+  const namePos = cur(st).pos;
+  const name = bindingName(st);
+  if (!st.failed && isPunct(st, "<")) err(st, cur(st).pos, "generics are not supported");
+  let type: TypeNode = { kind: "TPrim", name: "unknown", pos: namePos };
+  if (isInterface) {
+    if (!st.failed && isKeyword(st, "extends")) {
+      err(st, cur(st).pos, "interface inheritance (extends) is not supported yet");
+    }
+    if (!st.failed && !isPunct(st, "{")) err(st, cur(st).pos, "expected '{' but found " + describe(cur(st)));
+    if (!st.failed) type = parseObjectType(st);
+  } else {
+    expectPunct(st, "=");
+    if (!st.failed) type = parseType(st);
+    expectSemicolon(st);
+  }
+  return { kind: "TypeDecl", isInterface: isInterface, name: name, type: type, pos: namePos };
 }
 
 export function parse(src: string, diags: Diag[]): Program {

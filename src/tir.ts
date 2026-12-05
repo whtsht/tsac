@@ -49,8 +49,6 @@ export interface VarSym {
   // For a `const` whose initializer has a number literal type: the literal as a property name. tsc
   // (getAccessedPropertyName) identifies `a[x]` with `a[0]` when x is such a constant with value 0.
   keyName: string | undefined;
-  // Whether keyName is the constant's value: true when the initializer is a numeric literal
-  keyTrusted: boolean;
   // A top-level const read by a function (see TProgram.globals)
   global: boolean;
 }

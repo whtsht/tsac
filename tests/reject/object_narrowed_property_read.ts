@@ -1,4 +1,4 @@
-// error: reading a property narrowed to 'Leaf' is not supported yet
+// error: reading a property narrowed to 'Leaf' is not supported here
 // tsc: accept
 // clear(t) sets t.leaf to undefined, but tsc keeps the narrowing of t.leaf after the call
 interface Leaf {

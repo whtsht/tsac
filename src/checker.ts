@@ -85,8 +85,14 @@ interface Scope {
 interface Env {
   // True when the program point is unreachable
   dead: boolean;
-  // Narrowed types of references, keyed by varKey or lengthKey; a missing entry means the declared type
+  // tsc's narrowed types of references (keys: see Ref); a missing entry means the declared type
   vars: Map<string, Type>;
+  // Narrowed types that describe the values. They are created like tsc's, but only through trusted
+  // references, and are also discarded where a reference below a property may change while tsc keeps
+  // its narrowing: at calls to user-defined functions (all property references) and at writes to a
+  // property (all references through a property of that name, which may be the same object).
+  // Each entry is a supertype of the entry in vars.
+  sound: Map<string, Type>;
 }
 
 interface LoopCtx {
@@ -122,6 +128,8 @@ interface Cx {
   nextObjId: number;
   // Number of array element types being resolved (see resolveTypeNode)
   arrayDepth: number;
+  // Number of invalidations of sound narrowings (see invalidateAll) checked so far
+  invalidations: number;
 }
 
 interface TypeEntry {
@@ -172,15 +180,32 @@ function report(cx: Cx, pos: number, message: string): void {
 // ---- Environments ----
 
 function newEnv(): Env {
-  return { dead: false, vars: new Map() };
+  return { dead: false, vars: new Map(), sound: new Map() };
 }
 
 function deadEnv(): Env {
-  return { dead: true, vars: new Map() };
+  return { dead: true, vars: new Map(), sound: new Map() };
 }
 
 function cloneEnv(e: Env): Env {
-  return { dead: e.dead, vars: new Map(e.vars) };
+  return { dead: e.dead, vars: new Map(e.vars), sound: new Map(e.sound) };
+}
+
+function joinMaps(maps: Map<string, Type>[]): Map<string, Type> {
+  const out = new Map<string, Type>();
+  const first = maps[0];
+  if (first === undefined) return out;
+  for (const [id, t] of first) {
+    let acc = t;
+    let inAll = true;
+    for (const other of maps) {
+      const o = other.get(id);
+      if (o === undefined) inAll = false;
+      else acc = union(acc, o);
+    }
+    if (inAll) out.set(id, acc);
+  }
+  return out;
 }
 
 function joinEnvs(envs: Env[]): Env {
@@ -188,30 +213,32 @@ function joinEnvs(envs: Env[]): Env {
   for (const e of envs) {
     if (!e.dead) live.push(e);
   }
-  const first = live[0];
-  if (first === undefined) return deadEnv();
-  const out = newEnv();
-  for (const [id, t] of first.vars) {
-    let acc = t;
-    let inAll = true;
-    for (const other of live) {
-      const o = other.vars.get(id);
-      if (o === undefined) inAll = false;
-      else acc = union(acc, o);
-    }
-    if (inAll) out.vars.set(id, acc);
-  }
-  return out;
+  if (live.length === 0) return deadEnv();
+  return {
+    dead: false,
+    vars: joinMaps(live.map((e) => e.vars)),
+    sound: joinMaps(live.map((e) => e.sound)),
+  };
 }
 
-function envEquals(a: Env, b: Env): boolean {
-  if (a.dead !== b.dead) return false;
-  if (a.vars.size !== b.vars.size) return false;
-  for (const [id, t] of a.vars) {
-    const o = b.vars.get(id);
+// Replaces the state of env with that of other
+function assignEnv(env: Env, other: Env): void {
+  env.dead = other.dead || env.dead;
+  env.vars = other.vars;
+  env.sound = other.sound;
+}
+
+function mapEquals(a: Map<string, Type>, b: Map<string, Type>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [id, t] of a) {
+    const o = b.get(id);
     if (o === undefined || !typeEquals(t, o)) return false;
   }
   return true;
+}
+
+function envEquals(a: Env, b: Env): boolean {
+  return a.dead === b.dead && mapEquals(a.vars, b.vars) && mapEquals(a.sound, b.sound);
 }
 
 function varKey(sym: VarSym): string {
@@ -229,19 +256,79 @@ function typeOfVar(env: Env, sym: VarSym): Type {
   return typeOfKey(env, varKey(sym), sym.declared);
 }
 
-// Records the type of a reference after an assignment or declaration. A new value also discards the
-// narrowing of the references below it: properties `x.p` (including `length`) and elements `x[...]`
-// (tsc: containsMatchingReference).
-function setKey(env: Env, key: string, t: Type): void {
-  if (env.dead) return;
-  env.vars.set(key, t);
-  for (const k of env.vars.keys()) {
-    if (k.startsWith(key + ".") || k.startsWith(key + "[")) env.vars.delete(k);
+// The part of a reference that identifies its narrowings
+type RefKey = Pick<Ref, "key" | "declared" | "distrust">;
+
+// The type of a reference that describes its value (see Env.sound)
+function soundType(env: Env, ref: RefKey): Type {
+  if (env.dead || ref.distrust !== undefined) return ref.declared;
+  const t = env.sound.get(ref.key);
+  return t === undefined ? ref.declared : t;
+}
+
+function deleteBelow(map: Map<string, Type>, key: string): void {
+  for (const k of map.keys()) {
+    if (k.startsWith(key + ".") || k.startsWith(key + "[")) map.delete(k);
   }
 }
 
+// Records the type of a reference after an assignment or declaration. A new value also discards the
+// narrowing of the references below it: properties `x.p` (including `length`) and elements `x[...]`
+// (tsc: containsMatchingReference). `sound`: the key names the assigned location (Ref.distrust).
+function setKey(env: Env, key: string, t: Type, sound: boolean): void {
+  if (env.dead) return;
+  env.vars.set(key, t);
+  deleteBelow(env.vars, key);
+  if (sound) env.sound.set(key, t);
+  else env.sound.delete(key);
+  deleteBelow(env.sound, key);
+}
+
 function setVar(env: Env, sym: VarSym, t: Type): void {
-  setKey(env, varKey(sym), t);
+  setKey(env, varKey(sym), t, true);
+}
+
+// Narrows a reference: its type in vars becomes f of the current one, and so does its sound type when
+// `sound` is true. When `sound` is false the sound type is kept, as the narrowing need not describe
+// the value.
+function narrowKey(env: Env, ref: RefKey, f: (t: Type) => Type, sound: boolean): void {
+  if (env.dead) return;
+  const cur = soundType(env, ref);
+  env.vars.set(ref.key, f(typeOfKey(env, ref.key, ref.declared)));
+  if (sound && ref.distrust === undefined) env.sound.set(ref.key, f(cur));
+}
+
+// Property references, the keys that contain a property access (variables and the elements of
+// variables are not changed by calls or by writes to properties; elements are never removed)
+function isPropertyKey(key: string): boolean {
+  return key.includes(".");
+}
+
+// A call to a user-defined function can write any property of any object
+function invalidateAll(cx: Cx, env: Env): void {
+  cx.invalidations += 1;
+  for (const k of env.sound.keys()) {
+    if (isPropertyKey(k)) env.sound.delete(k);
+  }
+}
+
+// A write to the property `name` of some object: every reference through a property of that name may
+// reach the same object. Keys join property names with "." and element names with "["; property names
+// are identifiers, so the name ends where the next access starts.
+function invalidateProperty(cx: Cx, env: Env, name: string): void {
+  cx.invalidations += 1;
+  const part = "." + name;
+  for (const k of env.sound.keys()) {
+    let at = k.indexOf(part);
+    while (at >= 0) {
+      const next = k.charAt(at + part.length);
+      if (next === "" || next === "." || next === "[") {
+        env.sound.delete(k);
+        break;
+      }
+      at = k.indexOf(part, at + 1);
+    }
+  }
 }
 
 // ---- Names ----
@@ -527,8 +614,9 @@ function refSym(cx: Cx, e: Expr): VarSym | undefined {
 // A reference that tsc narrows: a variable, a property `x.p` (including `length`), or an element
 // (see elementRef).
 // `constant` tells whether tsc applies aliased conditions to it (isConstantReference).
-// `distrust` is set when the references below this one (elements) may name other locations than the
-// ones whose narrowing is recorded under their keys; it gives the reason.
+// `distrust` is set when the key may name another location than the one the reference reaches, so
+// that the narrowings recorded under the key need not describe it; it gives the reason. It extends to
+// the references below.
 interface Ref {
   key: string;
   sym: VarSym;
@@ -540,8 +628,6 @@ interface Ref {
 const UNTRUSTED_INDEX =
   "tsc names the element by the literal type of the index, which comes from a narrowed " +
   "type that need not be the index's value";
-const UNTRUSTED_PROPERTY = "the array is reached through a property, which a call or a write through " +
-  "another reference can replace while tsc keeps the narrowing";
 
 function narrowRef(cx: Cx, e: Expr): Ref | undefined {
   const u = refTarget(e);
@@ -572,7 +658,7 @@ function memberRef(cx: Cx, e: Expr & { kind: "Member" }): Ref | undefined {
       sym: base.sym,
       declared: NUMBER,
       constant: rep === "str" && base.constant,
-      distrust: UNTRUSTED_PROPERTY,
+      distrust: base.distrust,
     };
   }
   const o = onlyObject(t);
@@ -584,7 +670,7 @@ function memberRef(cx: Cx, e: Expr & { kind: "Member" }): Ref | undefined {
     sym: base.sym,
     declared: p.type,
     constant: false,
-    distrust: UNTRUSTED_PROPERTY,
+    distrust: base.distrust,
   };
 }
 
@@ -641,6 +727,11 @@ function bothNarrowing(a: Narrowing, b: Narrowing): Narrowing {
   return { k: "both", a: a, b: b };
 }
 
+// Aliased conditions narrow only constant references (variables), whose keys are trusted
+function aliasRef(n: { key: string; declared: Type }): RefKey {
+  return { key: n.key, declared: n.declared, distrust: undefined };
+}
+
 // Applies a recorded narrowing to the current types (tsc's narrowType on an inlined initializer).
 // `level` is the number of aliased conditions being inlined.
 function applyNarrowing(n: Narrowing, env: Env, assumeTrue: boolean, level: number): Env {
@@ -650,12 +741,12 @@ function applyNarrowing(n: Narrowing, env: Env, assumeTrue: boolean, level: numb
     case "eq": {
       const out = cloneEnv(env);
       const isEq = assumeTrue ? n.isEq : !n.isEq;
-      if (!out.dead) out.vars.set(n.key, narrowByEquality(typeOfKey(env, n.key, n.declared), n.value, isEq));
+      narrowKey(out, aliasRef(n), (t) => narrowByEquality(t, n.value, isEq), true);
       return out;
     }
     case "truthy": {
       const out = cloneEnv(env);
-      if (!out.dead) out.vars.set(n.key, narrowByTruthiness(typeOfKey(env, n.key, n.declared), assumeTrue));
+      narrowKey(out, aliasRef(n), (t) => narrowByTruthiness(t, assumeTrue), true);
       return out;
     }
     case "not":
@@ -675,7 +766,7 @@ function applyNarrowing(n: Narrowing, env: Env, assumeTrue: boolean, level: numb
     case "typeof": {
       const out = cloneEnv(env);
       const isEq = assumeTrue ? n.isEq : !n.isEq;
-      if (!out.dead) out.vars.set(n.key, narrowByTypeof(typeOfKey(env, n.key, n.declared), n.name, isEq));
+      narrowKey(out, aliasRef(n), (t) => narrowByTypeof(t, n.name, isEq), true);
       return out;
     }
     case "alias":
@@ -831,9 +922,10 @@ function checkTarget(cx: Cx, target: Expr, env: Env): Target | undefined {
   };
 }
 
-function afterAssign(env: Env, target: Target, t: Type): void {
+function afterAssign(cx: Cx, env: Env, target: Target, t: Type): void {
+  if (target.lv.k === "prop") invalidateProperty(cx, env, target.lv.name);
   if (target.sym !== undefined) setVar(env, target.sym, t);
-  else if (target.ref !== undefined) setKey(env, target.ref.key, t);
+  else if (target.ref !== undefined) setKey(env, target.ref.key, t, target.ref.distrust === undefined);
 }
 
 // The object type and the property type for `obj.name`, where obj is not a string or an array
@@ -871,10 +963,10 @@ function propertyOf(
   return { o: o, type: p.type };
 }
 
-// obj.name. A narrowed property type is not trusted: tsc keeps the narrowing of `o.p` after calls
-// and after writes through other references to the object, which can change the property. The read
-// is accepted when the narrowing removes no member of the declared type (only literal precision), or
-// when the caller uses only the run-time tag (tagOnly).
+// obj.name. tsc keeps the narrowing of `o.p` after calls and after writes through other references
+// to the object, which can change the property; the read relies on the sound type instead (see
+// Env.sound). It is accepted when tsc's type differs from the sound type only in literal precision,
+// or when the caller uses only the run-time tag (tagOnly).
 function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env, tagOnly: boolean): Checked {
   const obj = checkExpr(cx, e.object, env, false);
   if (failed(obj)) return errorResult();
@@ -901,21 +993,33 @@ function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env, tagOnly: bo
     report(cx, e.pos, neverMessage("'" + e.name + "'"));
     return errorResult();
   }
-  if (!tagOnly && !assignable(widen(found.type), widen(ty))) {
-    report(
-      cx,
-      e.pos,
-      "reading a property narrowed to '" + typeToString(ty) + "' is not supported yet (tsc keeps the " +
-        "narrowing after calls and writes through other references, so it may not describe the value)",
-    );
+  const sound = ref === undefined ? found.type : soundType(env, ref);
+  const declRep = repOfType(found.type);
+  const read: TExpr = { k: "prop", obj: obj.e, layout: layoutOf(found.o), name: e.name, rep: declRep };
+  if (tagOnly) return { e: read, ty: ty, rep: declRep };
+  if (!sameWidened(sound, ty)) {
+    report(cx, e.pos, untrustedNarrowing("a property", ty, ref, UNTRUSTED_NARROWING));
     return errorResult();
   }
-  const rep = repOfType(found.type);
-  return {
-    e: { k: "prop", obj: obj.e, layout: layoutOf(found.o), name: e.name, rep: rep },
-    ty: ty,
-    rep: rep,
-  };
+  const rep = repOfType(sound);
+  // A tagged property whose sound type has a single representation is read unboxed
+  if (declRep === "val" && rep !== "val") return { e: { k: "unbox", rep: rep, e: read }, ty: ty, rep: rep };
+  return { e: read, ty: ty, rep: declRep };
+}
+
+// tsc's narrowed type of a reference may be used in place of its sound type when both have the same
+// members up to literal precision; then they also have the same representation
+function sameWidened(sound: Type, ty: Type): boolean {
+  return assignable(widen(sound), widen(ty)) && assignable(widen(ty), widen(sound));
+}
+
+const UNTRUSTED_NARROWING = "tsc keeps the narrowing where it need not describe the value: a call to a " +
+  "user-defined function or a write to a property with the same name may have changed the value, or " +
+  "the narrowing was made through an index that need not name this element";
+
+function untrustedNarrowing(what: string, ty: Type, ref: Ref | undefined, reason: string): string {
+  const why = ref !== undefined && ref.distrust !== undefined ? ref.distrust : reason;
+  return "reading " + what + " narrowed to '" + typeToString(ty) + "' is not supported here (" + why + ")";
 }
 
 function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
@@ -1056,6 +1160,7 @@ function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
     args.push(p === undefined ? r.e : coerceTo(r, p.declared));
     i += 1;
   }
+  invalidateAll(cx, env);
   return {
     e: { k: "call", fn: fn, args: args },
     ty: fn.ret === undefined ? NEVER : fn.ret,
@@ -1410,7 +1515,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
         const what = tgt.sym === undefined ? "properties" : "variables";
         report(cx, e.pos, e.op + " is only supported on " + what + " declared as 'number'");
       }
-      afterAssign(env, tgt, assignmentReduced(tgt.declared, NUMBER));
+      afterAssign(cx, env, tgt, assignmentReduced(tgt.declared, NUMBER));
       return { e: { k: "update", target: tgt.lv, op: e.op, prefix: e.prefix }, ty: NUMBER, rep: "f64" };
     }
     case "Binary": {
@@ -1456,7 +1561,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
               "'." + invarianceNote(v.ty, tgt.declared),
           );
         }
-        afterAssign(env, tgt, assignmentReduced(tgt.declared, v.ty));
+        afterAssign(cx, env, tgt, assignmentReduced(tgt.declared, v.ty));
         return {
           e: { k: "assign", target: tgt.lv, value: coerceTo(v, tgt.declared) },
           ty: v.ty,
@@ -1471,7 +1576,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       }
       if (e.op === "+=" && repOfType(tgt.declared) === "str") {
         const v = checkExpr(cx, e.value, env, false);
-        afterAssign(env, tgt, assignmentReduced(tgt.declared, STRING));
+        afterAssign(cx, env, tgt, assignmentReduced(tgt.declared, STRING));
         return {
           e: { k: "append", target: tgt.lv, value: toStr(cx, v, e.value.pos) },
           ty: STRING,
@@ -1487,7 +1592,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       }
       const v = checkExpr(cx, e.value, env, false);
       requireNumber(cx, v, e.value.pos);
-      afterAssign(env, tgt, assignmentReduced(tgt.declared, NUMBER));
+      afterAssign(cx, env, tgt, assignmentReduced(tgt.declared, NUMBER));
       const aop = e.op === "+=" ? "+" : e.op === "-=" ? "-" : e.op === "*=" ? "*" : e.op === "/=" ? "/" : "%";
       return { e: { k: "compound", target: tgt.lv, op: aop, value: v.e }, ty: NUMBER, rep: "f64" };
     }
@@ -1540,18 +1645,14 @@ function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env, tagOnly: bool
     return errorResult();
   }
   const elemRep = repOfType(elem);
-  const distrust = ref === undefined ? undefined : ref.distrust;
+  const sound = ref === undefined ? ty : soundType(env, ref);
   // unknown absorbs undefined, so an element of type unknown may also not exist
-  if (hasMember(ty, "undef") || hasMember(ty, "unknown") || distrust !== undefined) {
+  if (hasMember(sound, "undef") || hasMember(sound, "unknown")) {
     if (!tagOnly && !assignable(widen(union(elem, UNDEFINED)), widen(ty))) {
-      const reason = distrust !== undefined
-        ? distrust
-        : "tsc keeps this type even after the element is added, so it does not describe the value";
-      report(
-        cx,
-        e.pos,
-        "reading an element narrowed to '" + typeToString(ty) + "' is not supported (" + reason + ")",
-      );
+      const reason = hasMember(ty, "undef") || hasMember(ty, "unknown")
+        ? "tsc keeps this type even after the element is added, so it does not describe the value"
+        : UNTRUSTED_NARROWING;
+      report(cx, e.pos, untrustedNarrowing("an element", ty, ref, reason));
       return errorResult();
     }
     return {
@@ -1561,7 +1662,11 @@ function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env, tagOnly: bool
     };
   }
   const read: TExpr = { k: "index", elem: elemRep, arr: obj.e, index: index.e, checked: true };
-  const rep = repOfType(ty);
+  if (!tagOnly && !sameWidened(sound, ty)) {
+    report(cx, e.pos, untrustedNarrowing("an element", ty, ref, UNTRUSTED_NARROWING));
+    return errorResult();
+  }
+  const rep = repOfType(sound);
   if (elemRep === "val" && rep !== "val") return { e: { k: "unbox", rep: rep, e: read }, ty: ty, rep: rep };
   return { e: read, ty: ty, rep: elemRep };
 }
@@ -1574,9 +1679,7 @@ function condAsValue(cx: Cx, e: Expr, env: Env): Checked {
 // Checks an expression as a condition and continues with the join of both outcomes
 function condValue(cx: Cx, e: Expr, env: Env): CondResult {
   const c = checkCond(cx, e, env);
-  const joined = joinEnvs([c.t, c.f]);
-  env.dead = joined.dead || env.dead;
-  env.vars = joined.vars;
+  assignEnv(env, joinEnvs([c.t, c.f]));
   return c;
 }
 
@@ -1605,7 +1708,11 @@ function checkCompared(cx: Cx, e: Expr, env: Env): Checked {
 
 function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResult {
   const l = checkCompared(cx, e.left, env);
+  const mark = cx.invalidations;
   const r = checkCompared(cx, e.right, env);
+  // The left operand is read before the right one is evaluated: if that evaluation can change a
+  // property, the comparison need not describe the property's value afterwards
+  const leftSound = cx.invalidations === mark;
   const tc = typeofComparison(e);
   if (tc !== undefined) return checkTypeofEquality(cx, e, env, l, r, tc.operand, tc.name);
   rejectUnknown(cx, l.ty, e.left.pos, "comparing");
@@ -1626,16 +1733,15 @@ function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResu
   let n = NO_NARROWING;
   const lr = narrowRef(cx, e.left);
   if (lr !== undefined && !assignsTo(e.right, lr.sym.name)) {
-    const cur = typeOfKey(env, lr.key, lr.declared);
-    t.vars.set(lr.key, narrowByEquality(cur, r.ty, isEq));
-    f.vars.set(lr.key, narrowByEquality(cur, r.ty, !isEq));
+    const sound = leftSound || !isPropertyKey(lr.key);
+    narrowKey(t, lr, (ty) => narrowByEquality(ty, r.ty, isEq), sound);
+    narrowKey(f, lr, (ty) => narrowByEquality(ty, r.ty, !isEq), sound);
     n = eqNarrowing(lr, r.ty, isEq);
   }
   const rr = narrowRef(cx, e.right);
   if (rr !== undefined) {
-    const cur = typeOfKey(env, rr.key, rr.declared);
-    t.vars.set(rr.key, narrowByEquality(cur, l.ty, isEq));
-    f.vars.set(rr.key, narrowByEquality(cur, l.ty, !isEq));
+    narrowKey(t, rr, (ty) => narrowByEquality(ty, l.ty, isEq), true);
+    narrowKey(f, rr, (ty) => narrowByEquality(ty, l.ty, !isEq), true);
     n = bothNarrowing(n, eqNarrowing(rr, l.ty, isEq));
   }
   return { e: equalityExpr(isEq ? "===" : "!==", l, r), ty: BOOLEAN, rep: "bool", t: t, f: f, n: n };
@@ -1671,9 +1777,8 @@ function checkTypeofEquality(
         "(tsc narrows it to a type tsac cannot represent)",
     );
   } else if (ref !== undefined) {
-    const cur = typeOfKey(env, ref.key, ref.declared);
-    t.vars.set(ref.key, narrowByTypeof(cur, name, isEq));
-    f.vars.set(ref.key, narrowByTypeof(cur, name, !isEq));
+    narrowKey(t, ref, (ty) => narrowByTypeof(ty, name, isEq), true);
+    narrowKey(f, ref, (ty) => narrowByTypeof(ty, name, !isEq), true);
     if (ref.constant) n = { k: "typeof", key: ref.key, declared: ref.declared, name: name, isEq: isEq };
   }
   // The typeof expression is the left or the right operand; the other one is the string literal
@@ -1828,9 +1933,8 @@ function coalesceLeft(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CoalesceP
   const nullish = cloneEnv(env);
   const ref = narrowRef(cx, e.left);
   if (ref !== undefined) {
-    const cur = typeOfKey(env, ref.key, ref.declared);
-    nonNull.vars.set(ref.key, narrowByEquality(cur, UNDEFINED, false));
-    nullish.vars.set(ref.key, narrowByEquality(cur, UNDEFINED, true));
+    narrowKey(nonNull, ref, (ty) => narrowByEquality(ty, UNDEFINED, false), true);
+    narrowKey(nullish, ref, (ty) => narrowByEquality(ty, UNDEFINED, true), true);
   }
   return { l: l, nonNull: nonNull, nullish: nullish };
 }
@@ -1848,9 +1952,7 @@ function checkCoalesce(cx: Cx, e: Expr & { kind: "Binary" }, env: Env, expected:
   // type of the left operand
   const ctx = expected === undefined ? removeUndefined(p.l.ty) : expected;
   const r = checkValue(cx, e.right, p.nullish, ctx);
-  const joined = joinEnvs([p.nonNull, p.nullish]);
-  env.dead = joined.dead || env.dead;
-  env.vars = joined.vars;
+  assignEnv(env, joinEnvs([p.nonNull, p.nullish]));
   return coalesceResult(p.l, r);
 }
 
@@ -1967,9 +2069,8 @@ function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
   let n = NO_NARROWING;
   const ref = narrowRef(cx, e);
   if (ref !== undefined) {
-    const cur = typeOfKey(env, ref.key, ref.declared);
-    t.vars.set(ref.key, narrowByTruthiness(cur, true));
-    f.vars.set(ref.key, narrowByTruthiness(cur, false));
+    narrowKey(t, ref, (ty) => narrowByTruthiness(ty, true), true);
+    narrowKey(f, ref, (ty) => narrowByTruthiness(ty, false), true);
     if (ref.constant) n = { k: "truthy", key: ref.key, declared: ref.declared };
   }
   const u = unparen(e);
@@ -2386,6 +2487,7 @@ function checkProgram(stmts: Stmt[], diags: Diag[], assigned: Map<string, boolea
     pending: [],
     nextObjId: 0,
     arrayDepth: 0,
+    invalidations: 0,
   };
   declareTypes(cx, stmts);
   for (const s of stmts) {

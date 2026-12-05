@@ -1,4 +1,4 @@
-// error: the array is reached through a property
+// error: a call to a user-defined function or a write to a property with the same name
 // tsc: accept
 // reset(h) replaces h.items, but tsc keeps the narrowing of h.items[0] after the call
 type Holder = { items: number[] };

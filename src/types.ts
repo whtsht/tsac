@@ -19,6 +19,22 @@ export type Member =
 
 export type Type = Member[];
 
+// Narrowing performed by a condition, as a function of the condition's outcome. It is recorded for
+// the initializer of a `const` without a type annotation: where such a constant is used as a
+// condition, tsc applies the narrowing of the initializer again (aliased conditions). Operand types
+// are those at the declaration. Only constant references are recorded, because tsc inlines the
+// narrowing only for them. `alias` marks the inlining of another constant; tsc inlines at most five
+// levels.
+export type Narrowing =
+  | { k: "none" }
+  | { k: "eq"; key: string; declared: Type; value: Type; isEq: boolean }
+  | { k: "truthy"; key: string; declared: Type }
+  | { k: "not"; n: Narrowing }
+  | { k: "and"; l: Narrowing; r: Narrowing }
+  | { k: "or"; l: Narrowing; r: Narrowing }
+  | { k: "both"; a: Narrowing; b: Narrowing }
+  | { k: "alias"; n: Narrowing };
+
 export const NUMBER: Type = [{ k: "num", lit: undefined }];
 export const BOOLEAN: Type = [{ k: "bool", lit: false }, { k: "bool", lit: true }];
 export const STRING: Type = [{ k: "str", lit: undefined }];

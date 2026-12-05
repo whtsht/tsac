@@ -12,6 +12,11 @@
 // tsac reproduces this so that it rejects the comparisons tsc rejects. A narrowed `length` type can
 // therefore be wrong about the run-time value; such types only affect which programs are rejected,
 // never the generated code.
+//
+// tsc also narrows through a `const` whose initializer is a condition (`const c = x === 1; if (c)`
+// narrows x), but only references it considers constant: `const` variables, and parameters and `let`
+// variables that are never assigned. Whether a variable is assigned anywhere is known only after the
+// whole program is seen, so the checker runs twice: the first pass collects assigned variables.
 
 import { Expr, FuncDecl, Stmt, TypeNode, VarDecl } from "./ast.ts";
 import { Diag } from "./diag.ts";
@@ -32,6 +37,7 @@ import {
   isStringType,
   narrowByEquality,
   narrowByTruthiness,
+  Narrowing,
   NUMBER,
   numLit,
   STRING,
@@ -72,6 +78,8 @@ interface Cx {
   // Return type of the current function; undefined means void
   ret: Type | undefined;
   nextId: number;
+  // Declaration positions (VarSym.declPos) of variables that are assigned after their declaration
+  assigned: Map<string, boolean>;
 }
 
 interface Checked {
@@ -83,11 +91,16 @@ interface Checked {
 interface CondResult {
   e: TExpr;
   ty: Type;
+  rep: Rep;
   t: Env;
   f: Env;
+  n: Narrowing;
 }
 
 const NEVER: Type = [];
+const NO_NARROWING: Narrowing = { k: "none" };
+// Maximum number of aliased conditions tsc inlines into one another
+const ALIAS_LEVELS = 5;
 
 function report(cx: Cx, pos: number, message: string): void {
   if (cx.dry === 0) cx.diags.push({ pos: pos, message: message });
@@ -177,7 +190,7 @@ function lookup(cx: Cx, name: string): Binding | undefined {
   return undefined;
 }
 
-function newVarSym(cx: Cx, name: string, isConst: boolean, isTopLevel: boolean): VarSym {
+function newVarSym(cx: Cx, name: string, isConst: boolean, isTopLevel: boolean, declPos: number): VarSym {
   const id = cx.nextId;
   cx.nextId += 1;
   return {
@@ -188,7 +201,14 @@ function newVarSym(cx: Cx, name: string, isConst: boolean, isTopLevel: boolean):
     isTopLevel: isTopLevel,
     ready: false,
     cname: "v_" + name + "_" + id,
+    declPos: declPos,
+    alias: undefined,
   };
+}
+
+// tsc's isConstantVariable, or a parameter or `let` variable for which isSymbolAssigned is false
+function isConstantSym(cx: Cx, sym: VarSym): boolean {
+  return sym.isConst || !cx.assigned.has("" + sym.declPos);
 }
 
 // Block-scoped declarations are visible in the whole block, so they are registered before the
@@ -201,7 +221,10 @@ function predeclare(cx: Cx, scope: Scope, stmts: Stmt[], isTopLevel: boolean): v
       report(cx, s.pos, "Cannot redeclare block-scoped variable '" + s.name + "'.");
       continue;
     }
-    scope.names.set(s.name, { k: "var", sym: newVarSym(cx, s.name, s.decl === "const", isTopLevel) });
+    scope.names.set(s.name, {
+      k: "var",
+      sym: newVarSym(cx, s.name, s.decl === "const", isTopLevel, s.pos),
+    });
   }
 }
 
@@ -234,8 +257,18 @@ function unparen(e: Expr): Expr {
   return cur;
 }
 
+// The expression whose reference a condition narrows: tsc looks through parentheses and through
+// assignments (`(x = f()) === 1` narrows x).
+function refTarget(e: Expr): Expr {
+  let cur = e;
+  while (cur.kind === "Paren" || (cur.kind === "Assign" && cur.op === "=")) {
+    cur = cur.kind === "Paren" ? cur.expr : cur.target;
+  }
+  return cur;
+}
+
 function refSym(cx: Cx, e: Expr): VarSym | undefined {
-  const u = unparen(e);
+  const u = refTarget(e);
   if (u.kind !== "Ident") return undefined;
   const b = lookup(cx, u.name);
   if (b === undefined || b.k !== "var" || !b.sym.ready) return undefined;
@@ -243,24 +276,76 @@ function refSym(cx: Cx, e: Expr): VarSym | undefined {
 }
 
 // A reference that tsc narrows: a variable, or `x.length` for a string or array variable x.
+// `constant` tells whether tsc applies aliased conditions to it (isConstantReference).
 interface Ref {
   key: string;
   sym: VarSym;
   declared: Type;
+  constant: boolean;
 }
 
 function narrowRef(cx: Cx, e: Expr): Ref | undefined {
-  const u = unparen(e);
+  const u = refTarget(e);
   if (u.kind === "Member" && u.name === "length") {
     const sym = refSym(cx, u.object);
     if (sym === undefined) return undefined;
     const rep = repOfType(sym.declared);
     if (rep !== "str" && rep !== "arr") return undefined;
-    return { key: lengthKey(sym), sym: sym, declared: NUMBER };
+    // String's `length` is a readonly property and Array's is not
+    const constant = rep === "str" && isConstantSym(cx, sym);
+    return { key: lengthKey(sym), sym: sym, declared: NUMBER, constant: constant };
   }
   const sym = refSym(cx, u);
   if (sym === undefined) return undefined;
-  return { key: varKey(sym), sym: sym, declared: sym.declared };
+  return { key: varKey(sym), sym: sym, declared: sym.declared, constant: isConstantSym(cx, sym) };
+}
+
+function eqNarrowing(ref: Ref, value: Type, isEq: boolean): Narrowing {
+  if (!ref.constant) return NO_NARROWING;
+  return { k: "eq", key: ref.key, declared: ref.declared, value: value, isEq: isEq };
+}
+
+function bothNarrowing(a: Narrowing, b: Narrowing): Narrowing {
+  if (a.k === "none") return b;
+  if (b.k === "none") return a;
+  return { k: "both", a: a, b: b };
+}
+
+// Applies a recorded narrowing to the current types (tsc's narrowType on an inlined initializer).
+// `level` is the number of aliased conditions being inlined.
+function applyNarrowing(n: Narrowing, env: Env, assumeTrue: boolean, level: number): Env {
+  switch (n.k) {
+    case "none":
+      return cloneEnv(env);
+    case "eq": {
+      const out = cloneEnv(env);
+      const isEq = assumeTrue ? n.isEq : !n.isEq;
+      if (!out.dead) out.vars.set(n.key, narrowByEquality(typeOfKey(env, n.key, n.declared), n.value, isEq));
+      return out;
+    }
+    case "truthy": {
+      const out = cloneEnv(env);
+      if (!out.dead) out.vars.set(n.key, narrowByTruthiness(typeOfKey(env, n.key, n.declared), assumeTrue));
+      return out;
+    }
+    case "not":
+      return applyNarrowing(n.n, env, !assumeTrue, level);
+    case "and": {
+      const l = applyNarrowing(n.l, env, true, level);
+      if (assumeTrue) return applyNarrowing(n.r, l, true, level);
+      return joinEnvs([applyNarrowing(n.l, env, false, level), applyNarrowing(n.r, l, false, level)]);
+    }
+    case "or": {
+      const l = applyNarrowing(n.l, env, false, level);
+      if (!assumeTrue) return applyNarrowing(n.r, l, false, level);
+      return joinEnvs([applyNarrowing(n.l, env, true, level), applyNarrowing(n.r, l, true, level)]);
+    }
+    case "both":
+      return applyNarrowing(n.b, applyNarrowing(n.a, env, assumeTrue, level), assumeTrue, level);
+    case "alias":
+      if (level >= ALIAS_LEVELS) return cloneEnv(env);
+      return applyNarrowing(n.n, env, assumeTrue, level + 1);
+  }
 }
 
 function assignsTo(e: Expr, name: string): boolean {
@@ -349,6 +434,7 @@ function writableVar(cx: Cx, target: Expr): VarSym | undefined {
     report(cx, target.pos, "Cannot assign to '" + target.name + "' because it is a constant.");
     return undefined;
   }
+  cx.assigned.set("" + sym.declPos, true);
   return sym;
 }
 
@@ -753,11 +839,17 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
 }
 
 function condAsValue(cx: Cx, e: Expr, env: Env): Checked {
+  const c = condValue(cx, e, env);
+  return { e: c.e, ty: c.ty, rep: c.rep };
+}
+
+// Checks an expression as a condition and continues with the join of both outcomes
+function condValue(cx: Cx, e: Expr, env: Env): CondResult {
   const c = checkCond(cx, e, env);
   const joined = joinEnvs([c.t, c.f]);
   env.dead = joined.dead || env.dead;
   env.vars = joined.vars;
-  return { e: c.e, ty: c.ty, rep: "bool" };
+  return c;
 }
 
 function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResult {
@@ -778,20 +870,49 @@ function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResu
   const isEq = e.op === "===";
   const t = cloneEnv(env);
   const f = cloneEnv(env);
+  let n = NO_NARROWING;
   const lr = narrowRef(cx, e.left);
   if (lr !== undefined && !assignsTo(e.right, lr.sym.name)) {
     const cur = typeOfKey(env, lr.key, lr.declared);
     t.vars.set(lr.key, narrowByEquality(cur, r.ty, isEq));
     f.vars.set(lr.key, narrowByEquality(cur, r.ty, !isEq));
+    n = eqNarrowing(lr, r.ty, isEq);
   }
   const rr = narrowRef(cx, e.right);
   if (rr !== undefined) {
     const cur = typeOfKey(env, rr.key, rr.declared);
     t.vars.set(rr.key, narrowByEquality(cur, l.ty, isEq));
     f.vars.set(rr.key, narrowByEquality(cur, l.ty, !isEq));
+    n = bothNarrowing(n, eqNarrowing(rr, l.ty, isEq));
   }
   const op = isEq ? "===" : "!==";
-  return { e: { k: "cmp", op: op, l: l.e, r: r.e, rep: l.rep }, ty: BOOLEAN, t: t, f: f };
+  return { e: { k: "cmp", op: op, l: l.e, r: r.e, rep: l.rep }, ty: BOOLEAN, rep: "bool", t: t, f: f, n: n };
+}
+
+// `x = value` as a condition: the references in the value are narrowed as in a condition, then x is
+// narrowed by truthiness (tsc's narrowType for an assignment expression)
+function checkAssignCond(cx: Cx, e: Expr & { kind: "Assign" }, env: Env): CondResult {
+  const sym = writableVar(cx, e.target);
+  const c = checkCond(cx, e.value, env);
+  if (sym === undefined) return { e: { k: "num", v: 0 }, ty: NEVER, rep: "f64", t: c.t, f: c.f, n: c.n };
+  if (!assignable(c.ty, sym.declared)) {
+    report(
+      cx,
+      e.value.pos,
+      "Type '" + typeToString(c.ty) + "' is not assignable to type '" + typeToString(sym.declared) + "'.",
+    );
+  }
+  const reduced = assignmentReduced(sym.declared, c.ty);
+  setVar(c.t, sym, narrowByTruthiness(reduced, true));
+  setVar(c.f, sym, narrowByTruthiness(reduced, false));
+  return {
+    e: { k: "assign", sym: sym, value: c.e },
+    ty: c.ty,
+    rep: repOfType(sym.declared),
+    t: c.t,
+    f: c.f,
+    n: c.n,
+  };
 }
 
 function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
@@ -800,14 +921,23 @@ function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
     return {
       e: { k: "bool", v: e.value },
       ty: boolLit(e.value),
+      rep: "bool",
       t: e.value ? cloneEnv(env) : deadEnv(),
       f: e.value ? deadEnv() : cloneEnv(env),
+      n: NO_NARROWING,
     };
   }
   if (e.kind === "Unary" && e.op === "!") {
     const c = checkCond(cx, e.operand, env);
     requireBoolean(cx, c.ty, e.operand.pos);
-    return { e: { k: "not", e: c.e }, ty: notType(c.ty), t: c.f, f: c.t };
+    return {
+      e: { k: "not", e: c.e },
+      ty: notType(c.ty),
+      rep: "bool",
+      t: c.f,
+      f: c.t,
+      n: { k: "not", n: c.n },
+    };
   }
   if (e.kind === "Binary" && e.op === "&&") {
     const a = checkCond(cx, e.left, env);
@@ -815,7 +945,14 @@ function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
     const b = checkCond(cx, e.right, a.t);
     requireBoolean(cx, b.ty, e.right.pos);
     const ty = canBeTruthy(a.ty) ? union(falsyPart(a.ty), b.ty) : a.ty;
-    return { e: { k: "and", l: a.e, r: b.e }, ty: ty, t: b.t, f: joinEnvs([a.f, b.f]) };
+    return {
+      e: { k: "and", l: a.e, r: b.e },
+      ty: ty,
+      rep: "bool",
+      t: b.t,
+      f: joinEnvs([a.f, b.f]),
+      n: { k: "and", l: a.n, r: b.n },
+    };
   }
   if (e.kind === "Binary" && e.op === "||") {
     const a = checkCond(cx, e.left, env);
@@ -823,18 +960,41 @@ function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
     const b = checkCond(cx, e.right, a.f);
     requireBoolean(cx, b.ty, e.right.pos);
     const ty = canBeFalsy(a.ty) ? union(truthyPart(a.ty), b.ty) : a.ty;
-    return { e: { k: "or", l: a.e, r: b.e }, ty: ty, t: joinEnvs([a.t, b.t]), f: b.f };
+    return {
+      e: { k: "or", l: a.e, r: b.e },
+      ty: ty,
+      rep: "bool",
+      t: joinEnvs([a.t, b.t]),
+      f: b.f,
+      n: { k: "or", l: a.n, r: b.n },
+    };
   }
   if (e.kind === "Binary" && (e.op === "===" || e.op === "!==")) return checkEquality(cx, e, env);
-  const r = checkExpr(cx, e, env, false);
-  const t = cloneEnv(env);
-  const f = cloneEnv(env);
-  const sym = refSym(cx, e);
-  if (sym !== undefined && isBooleanType(r.ty)) {
-    t.vars.set(varKey(sym), narrowByTruthiness(r.ty, true));
-    f.vars.set(varKey(sym), narrowByTruthiness(r.ty, false));
+  if (
+    e.kind === "Assign" && e.op === "=" && e.target.kind === "Ident" && unparen(e.value).kind !== "ArrayLit"
+  ) {
+    return checkAssignCond(cx, e, env);
   }
-  return { e: r.e, ty: r.ty, t: t, f: f };
+  const r = checkExpr(cx, e, env, false);
+  let t = cloneEnv(env);
+  let f = cloneEnv(env);
+  let n = NO_NARROWING;
+  const ref = narrowRef(cx, e);
+  if (ref !== undefined) {
+    const cur = typeOfKey(env, ref.key, ref.declared);
+    t.vars.set(ref.key, narrowByTruthiness(cur, true));
+    f.vars.set(ref.key, narrowByTruthiness(cur, false));
+    if (ref.constant) n = { k: "truthy", key: ref.key, declared: ref.declared };
+  }
+  const u = unparen(e);
+  const alias = u.kind === "Ident" && ref !== undefined ? ref.sym.alias : undefined;
+  if (alias !== undefined) {
+    const inlined: Narrowing = { k: "alias", n: alias };
+    t = applyNarrowing(inlined, t, true, 0);
+    f = applyNarrowing(inlined, f, false, 0);
+    n = bothNarrowing(n, inlined);
+  }
+  return { e: r.e, ty: r.ty, rep: r.rep, t: t, f: f, n: n };
 }
 
 // ---- Statements ----
@@ -866,9 +1026,18 @@ function checkBody(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
 function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
   const b = cx.scope.names.get(s.name);
   const annotated = s.type === undefined ? undefined : resolveType(cx, s.type);
-  const init = checkValue(cx, s.init, env, annotated);
+  let init: Checked;
+  let alias: Narrowing | undefined = undefined;
+  if (s.decl === "const" && annotated === undefined) {
+    const c = condValue(cx, s.init, env);
+    init = { e: c.e, ty: c.ty, rep: c.rep };
+    if (c.n.k !== "none") alias = c.n;
+  } else {
+    init = checkValue(cx, s.init, env, annotated);
+  }
   if (b === undefined || b.k !== "var") return env;
   const sym = b.sym;
+  sym.alias = alias;
   let declared: Type;
   if (annotated !== undefined) {
     declared = annotated;
@@ -1058,7 +1227,7 @@ function checkForOf(cx: Cx, s: Stmt & { kind: "ForOf" }, env: Env, out: TStmt[])
   // The iterated expression is evaluated in the scope of the loop variable, which is not yet
   // initialized there: `for (const x of x)` throws a ReferenceError
   const scope = withScope(cx);
-  const sym = newVarSym(cx, s.name, s.decl === "const", false);
+  const sym = newVarSym(cx, s.name, s.decl === "const", false, s.namePos);
   scope.names.set(s.name, { k: "var", sym: sym });
   const iter = checkExpr(cx, s.iter, env, false);
   const elem = arrayElem(iter.ty);
@@ -1094,7 +1263,7 @@ function declareFunction(cx: Cx, top: Scope, f: FuncDecl): void {
   for (const p of f.params) {
     if (seen.includes(p.name)) report(cx, p.pos, "Duplicate identifier '" + p.name + "'.");
     seen.push(p.name);
-    const sym = newVarSym(cx, p.name, false, false);
+    const sym = newVarSym(cx, p.name, false, false, p.pos);
     sym.declared = resolveType(cx, p.type);
     sym.ready = true;
     params.push(sym);
@@ -1127,8 +1296,24 @@ function checkFunctionBody(cx: Cx, top: Scope, f: FuncDecl): TFunc | undefined {
 }
 
 export function check(stmts: Stmt[], diags: Diag[]): TProgram {
+  // The first pass only collects the assigned variables; its diagnostics and IR are discarded
+  const assigned = new Map<string, boolean>();
+  checkProgram(stmts, [], assigned, 1);
+  return checkProgram(stmts, diags, assigned, 0);
+}
+
+function checkProgram(stmts: Stmt[], diags: Diag[], assigned: Map<string, boolean>, dry: number): TProgram {
   const top: Scope = { names: new Map(), parent: undefined };
-  const cx: Cx = { diags: diags, dry: 0, scope: top, loops: [], inFunc: false, ret: undefined, nextId: 0 };
+  const cx: Cx = {
+    diags: diags,
+    dry: dry,
+    scope: top,
+    loops: [],
+    inFunc: false,
+    ret: undefined,
+    nextId: 0,
+    assigned: assigned,
+  };
   for (const s of stmts) {
     if (s.kind === "FuncDecl") declareFunction(cx, top, s);
   }

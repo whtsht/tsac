@@ -1,7 +1,7 @@
 // Typed intermediate representation produced by the checker and consumed by the C emitter.
 // Every implicit conversion is explicit in this tree, so the emitter does not consult types.
 
-import { Type } from "./types.ts";
+import { Narrowing, Type } from "./types.ts";
 
 // C representation of a value. "str" is a pointer to an immutable UTF-16 string (TsString *).
 // "arr" is a pointer to a mutable array (TsArray *) whose elements are stored unboxed in the
@@ -19,6 +19,10 @@ export interface VarSym {
   // False until the declaration has been checked (detects use before declaration)
   ready: boolean;
   cname: string;
+  // Source position of the declaration; identifies the variable across checker passes
+  declPos: number;
+  // For a `const` without a type annotation: the narrowing performed by its initializer
+  alias: Narrowing | undefined;
 }
 
 export interface FuncSym {

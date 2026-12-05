@@ -233,6 +233,7 @@ function newVarSym(cx: Cx, name: string, isConst: boolean, isTopLevel: boolean, 
     declPos: declPos,
     alias: undefined,
     keyName: undefined,
+    keyTrusted: false,
     global: false,
   };
 }
@@ -345,11 +346,14 @@ function refSym(cx: Cx, e: Expr): VarSym | undefined {
 // A reference that tsc narrows: a variable, `x.length` for a string or array variable x, or an
 // element (see elementRef).
 // `constant` tells whether tsc applies aliased conditions to it (isConstantReference).
+// `trusted` is false for an element reference whose index is a constant with an untrusted keyName:
+// the reference may name another element than the one whose narrowing is recorded under its key.
 interface Ref {
   key: string;
   sym: VarSym;
   declared: Type;
   constant: boolean;
+  trusted: boolean;
 }
 
 function narrowRef(cx: Cx, e: Expr): Ref | undefined {
@@ -361,12 +365,18 @@ function narrowRef(cx: Cx, e: Expr): Ref | undefined {
     if (rep !== "str" && rep !== "arr") return undefined;
     // String's `length` is a readonly property and Array's is not
     const constant = rep === "str" && isConstantSym(cx, sym);
-    return { key: lengthKey(sym), sym: sym, declared: NUMBER, constant: constant };
+    return { key: lengthKey(sym), sym: sym, declared: NUMBER, constant: constant, trusted: true };
   }
   if (u.kind === "Index") return elementRef(cx, u);
   const sym = refSym(cx, u);
   if (sym === undefined) return undefined;
-  return { key: varKey(sym), sym: sym, declared: sym.declared, constant: isConstantSym(cx, sym) };
+  return {
+    key: varKey(sym),
+    sym: sym,
+    declared: sym.declared,
+    constant: isConstantSym(cx, sym),
+    trusted: true,
+  };
 }
 
 // tsc (isMatchingReference, getAccessedPropertyName): `a[x]` is a reference when a is a variable or
@@ -382,26 +392,29 @@ function elementRef(cx: Cx, e: Expr & { kind: "Index" }): Ref | undefined {
   if (obj.kind === "Index") base = elementRef(cx, obj);
   else if (obj.kind === "Ident") {
     const sym = refSym(cx, obj);
-    if (sym !== undefined) base = { key: varKey(sym), sym: sym, declared: sym.declared, constant: false };
+    if (sym !== undefined) {
+      base = { key: varKey(sym), sym: sym, declared: sym.declared, constant: false, trusted: true };
+    }
   }
   if (base === undefined) return undefined;
   const elem = onlyArrayElem(base.declared);
   if (elem === undefined) return undefined;
   return {
-    key: base.key + "[" + name + "]",
+    key: base.key + "[" + name.name + "]",
     sym: base.sym,
     declared: union(elem, UNDEFINED),
     constant: false,
+    trusted: base.trusted && name.trusted,
   };
 }
 
-function indexName(cx: Cx, e: Expr): string | undefined {
-  if (e.kind === "Num") return numberToString(e.value);
+function indexName(cx: Cx, e: Expr): { name: string; trusted: boolean } | undefined {
+  if (e.kind === "Num") return { name: numberToString(e.value), trusted: true };
   if (e.kind !== "Ident") return undefined;
   const sym = refSym(cx, e);
   if (sym === undefined) return undefined;
-  if (sym.isConst && sym.keyName !== undefined) return sym.keyName;
-  if (isConstantSym(cx, sym)) return "#" + sym.id;
+  if (sym.isConst && sym.keyName !== undefined) return { name: sym.keyName, trusted: sym.keyTrusted };
+  if (isConstantSym(cx, sym)) return { name: "#" + sym.id, trusted: true };
   return undefined;
 }
 
@@ -1080,14 +1093,18 @@ function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env, tagOnly: bool
     return errorResult();
   }
   const elemRep = repOfType(elem);
+  const trusted = ref === undefined || ref.trusted;
   // unknown absorbs undefined, so an element of type unknown may also not exist
-  if (hasMember(ty, "undef") || hasMember(ty, "unknown")) {
-    if (!tagOnly && !assignable(widen(elem), widen(ty))) {
+  if (hasMember(ty, "undef") || hasMember(ty, "unknown") || !trusted) {
+    if (!tagOnly && !assignable(widen(union(elem, UNDEFINED)), widen(ty))) {
+      const reason = trusted
+        ? "tsc keeps this type even after the element is added, so it does not describe the value"
+        : "tsc names the element by the literal type of the index, which comes from a narrowed type that " +
+          "need not be the index's value";
       report(
         cx,
         e.pos,
-        "reading an element narrowed to '" + typeToString(ty) + "' is not supported (tsc keeps this type " +
-          "even after the element is added, so it does not describe the value)",
+        "reading an element narrowed to '" + typeToString(ty) + "' is not supported (" + reason + ")",
       );
       return errorResult();
     }
@@ -1549,6 +1566,7 @@ function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
       lit.lit !== undefined
     ? numberToString(lit.lit)
     : undefined;
+  sym.keyTrusted = sym.keyName !== undefined && isNumericLiteral(init0);
   let declared: Type;
   if (annotated !== undefined) {
     declared = annotated;
@@ -1576,6 +1594,14 @@ function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
   setVar(env, sym, assignmentReduced(declared, init.ty));
   out.push({ k: "decl", sym: sym, init: coerceTo(init, declared) });
   return env;
+}
+
+// A numeric literal, possibly negated. Its literal type is its value; a literal type obtained from a
+// narrowed reference (such as `a.length`, which tsc does not update after push) need not be.
+function isNumericLiteral(e: Expr): boolean {
+  const u = unparen(e);
+  if (u.kind === "Num") return true;
+  return u.kind === "Unary" && u.op === "-" && unparen(u.operand).kind === "Num";
 }
 
 interface LoopPass {

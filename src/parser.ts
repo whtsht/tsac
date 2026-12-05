@@ -1,0 +1,829 @@
+// Parser: recursive descent for statements, Pratt parsing for expressions.
+// It does not rely on automatic semicolon insertion (ASI); statements must end with a semicolon.
+// Positions where ASI changes the JavaScript interpretation (e.g. a newline after `return`) are rejected.
+// After the first diagnostic is recorded, `failed` is set and parsing stops.
+
+import { AssignOp, BinaryOp, Expr, FuncDecl, Param, Program, Stmt, TypeNode, VarDecl } from "./ast.ts";
+import { Diag } from "./diag.ts";
+import { Token, tokenize } from "./lexer.ts";
+
+interface ParseState {
+  toks: Token[];
+  i: number;
+  diags: Diag[];
+  failed: boolean;
+  loopDepth: number;
+  inFunction: boolean;
+}
+
+// Words that cannot be binding names in a strict-mode module, plus names the PoC rejects as bindings
+const RESERVED: string[] = [
+  "break",
+  "case",
+  "catch",
+  "class",
+  "const",
+  "continue",
+  "debugger",
+  "default",
+  "delete",
+  "do",
+  "else",
+  "enum",
+  "export",
+  "extends",
+  "false",
+  "finally",
+  "for",
+  "function",
+  "if",
+  "import",
+  "in",
+  "instanceof",
+  "new",
+  "null",
+  "return",
+  "super",
+  "switch",
+  "this",
+  "throw",
+  "true",
+  "try",
+  "typeof",
+  "var",
+  "void",
+  "while",
+  "with",
+  "yield",
+  "let",
+  "static",
+  "implements",
+  "interface",
+  "package",
+  "private",
+  "protected",
+  "public",
+  "await",
+  "arguments",
+  "eval",
+  "undefined",
+  "NaN",
+  "Infinity",
+];
+
+// Keywords reported as unsupported when they appear in an expression
+const UNSUPPORTED_EXPR_KEYWORDS: string[] = [
+  "null",
+  "new",
+  "this",
+  "super",
+  "function",
+  "class",
+  "void",
+  "delete",
+  "await",
+  "yield",
+  "import",
+];
+
+function cur(st: ParseState): Token {
+  const t = st.toks[st.i];
+  if (t !== undefined) return t;
+  return { kind: "eof", text: "", value: "", num: 0, pos: 0, end: 0, nlBefore: false };
+}
+
+function next(st: ParseState): Token {
+  const t = st.toks[st.i + 1];
+  if (t !== undefined) return t;
+  return cur(st);
+}
+
+function prevEnd(st: ParseState): number {
+  const t = st.toks[st.i - 1];
+  if (t !== undefined) return t.end;
+  return 0;
+}
+
+function err(st: ParseState, pos: number, message: string): void {
+  if (st.failed) return;
+  st.failed = true;
+  st.diags.push({ pos: pos, message: message });
+}
+
+function isPunct(st: ParseState, p: string): boolean {
+  const t = cur(st);
+  return t.kind === "punct" && t.text === p;
+}
+
+function isKeyword(st: ParseState, k: string): boolean {
+  const t = cur(st);
+  return t.kind === "ident" && t.text === k;
+}
+
+function describe(t: Token): string {
+  if (t.kind === "eof") return "end of file";
+  return "'" + t.text + "'";
+}
+
+function expectPunct(st: ParseState, p: string): void {
+  if (isPunct(st, p)) {
+    st.i += 1;
+  } else {
+    err(st, cur(st).pos, "expected '" + p + "' but found " + describe(cur(st)));
+  }
+}
+
+function expectSemicolon(st: ParseState): void {
+  if (isPunct(st, ";")) {
+    st.i += 1;
+  } else {
+    err(
+      st,
+      cur(st).pos,
+      "expected ';' at end of statement (tsac does not use automatic semicolon insertion)",
+    );
+  }
+}
+
+function bindingName(st: ParseState): string {
+  const t = cur(st);
+  if (t.kind !== "ident") {
+    err(st, t.pos, "expected an identifier but found " + describe(t));
+    return "";
+  }
+  if (RESERVED.includes(t.text)) {
+    err(st, t.pos, "'" + t.text + "' cannot be used as a binding name");
+    return "";
+  }
+  st.i += 1;
+  return t.text;
+}
+
+// ---- Types ----
+
+function parseType(st: ParseState): TypeNode {
+  const pos = cur(st).pos;
+  if (isPunct(st, "|")) st.i += 1;
+  const types: TypeNode[] = [parseArrayType(st)];
+  while (!st.failed && isPunct(st, "|")) {
+    st.i += 1;
+    types.push(parseArrayType(st));
+  }
+  if (types.length === 1) {
+    const only = types[0];
+    if (only !== undefined) return only;
+  }
+  return { kind: "TUnion", types: types, pos: pos };
+}
+
+function parseArrayType(st: ParseState): TypeNode {
+  let t = parsePrimaryType(st);
+  while (!st.failed && isPunct(st, "[") && !cur(st).nlBefore) {
+    const pos = cur(st).pos;
+    st.i += 1;
+    expectPunct(st, "]");
+    t = { kind: "TArray", elem: t, pos: pos };
+  }
+  return t;
+}
+
+function parsePrimaryType(st: ParseState): TypeNode {
+  const t = cur(st);
+  if (t.kind === "punct" && t.text === "(") {
+    st.i += 1;
+    const inner = parseType(st);
+    expectPunct(st, ")");
+    return inner;
+  }
+  if (t.kind === "ident") {
+    const n = t.text;
+    if (
+      n === "number" || n === "string" || n === "boolean" || n === "undefined" || n === "void" ||
+      n === "unknown" || n === "any"
+    ) {
+      st.i += 1;
+      return { kind: "TPrim", name: n, pos: t.pos };
+    }
+  }
+  err(st, t.pos, "unsupported type: " + describe(t));
+  return { kind: "TPrim", name: "unknown", pos: t.pos };
+}
+
+// ---- Expressions ----
+
+interface BinInfo {
+  prec: number;
+  supported: boolean;
+}
+
+function binaryInfo(t: Token): BinInfo | undefined {
+  if (t.kind === "ident") {
+    if (t.text === "as") return { prec: 8, supported: true };
+    if (t.text === "instanceof" || t.text === "in") return { prec: 8, supported: false };
+    return undefined;
+  }
+  if (t.kind !== "punct") return undefined;
+  const p = t.text;
+  if (p === "||") return { prec: 2, supported: true };
+  if (p === "&&") return { prec: 3, supported: true };
+  if (p === "|") return { prec: 4, supported: false };
+  if (p === "^") return { prec: 5, supported: false };
+  if (p === "&") return { prec: 6, supported: false };
+  if (p === "===" || p === "!==") return { prec: 7, supported: true };
+  if (p === "==" || p === "!=") return { prec: 7, supported: false };
+  if (p === "<" || p === ">" || p === "<=" || p === ">=") return { prec: 8, supported: true };
+  if (p === "<<" || p === ">>" || p === ">>>") return { prec: 9, supported: false };
+  if (p === "+" || p === "-") return { prec: 10, supported: true };
+  if (p === "*" || p === "/" || p === "%") return { prec: 11, supported: true };
+  if (p === "**") return { prec: 12, supported: false };
+  return undefined;
+}
+
+function toBinaryOp(p: string): BinaryOp | undefined {
+  if (p === "+") return "+";
+  if (p === "-") return "-";
+  if (p === "*") return "*";
+  if (p === "/") return "/";
+  if (p === "%") return "%";
+  if (p === "<") return "<";
+  if (p === "<=") return "<=";
+  if (p === ">") return ">";
+  if (p === ">=") return ">=";
+  if (p === "===") return "===";
+  if (p === "!==") return "!==";
+  if (p === "&&") return "&&";
+  if (p === "||") return "||";
+  return undefined;
+}
+
+function toAssignOp(p: string): AssignOp | undefined {
+  if (p === "=") return "=";
+  if (p === "+=") return "+=";
+  if (p === "-=") return "-=";
+  if (p === "*=") return "*=";
+  if (p === "/=") return "/=";
+  if (p === "%=") return "%=";
+  return undefined;
+}
+
+const UNSUPPORTED_ASSIGN: string[] = ["**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "&&=", "||=", "??="];
+
+function parseExpr(st: ParseState): Expr {
+  if (isPunct(st, ",")) {
+    err(st, cur(st).pos, "expected an expression");
+  }
+  const e = parseAssign(st);
+  if (!st.failed && isPunct(st, ",")) {
+    err(st, cur(st).pos, "the comma operator is not supported");
+  }
+  return e;
+}
+
+function isAssignTarget(e: Expr): boolean {
+  return e.kind === "Ident" || e.kind === "Member" || e.kind === "Index";
+}
+
+function parseAssign(st: ParseState): Expr {
+  const t = cur(st);
+  if (t.kind === "punct" && t.text === "(" && isArrowAhead(st)) {
+    err(st, t.pos, "arrow functions are not supported");
+  }
+  const left = parseCoalesce(st);
+  if (st.failed) return left;
+  const op = cur(st);
+  if (op.kind === "punct") {
+    if (UNSUPPORTED_ASSIGN.includes(op.text)) {
+      err(st, op.pos, "unsupported assignment operator: " + op.text);
+      return left;
+    }
+    const aop = toAssignOp(op.text);
+    if (aop !== undefined) {
+      if (!isAssignTarget(left)) {
+        err(st, op.pos, "invalid assignment target");
+        return left;
+      }
+      st.i += 1;
+      const value = parseAssign(st);
+      return { kind: "Assign", op: aop, target: left, value: value, pos: op.pos };
+    }
+    if (op.text === "?") {
+      err(st, op.pos, "the conditional operator ?: is not supported");
+    } else if (op.text === "=>") {
+      err(st, op.pos, "arrow functions are not supported");
+    }
+  }
+  return left;
+}
+
+// Checks whether the `)` matching the current `(` is followed by `=>`
+function isArrowAhead(st: ParseState): boolean {
+  let depth = 0;
+  let j = st.i;
+  while (j < st.toks.length) {
+    const t = st.toks[j];
+    if (t === undefined || t.kind === "eof") return false;
+    if (t.kind === "punct" && (t.text === "(" || t.text === "[" || t.text === "{")) depth += 1;
+    if (t.kind === "punct" && (t.text === ")" || t.text === "]" || t.text === "}")) {
+      depth -= 1;
+      if (depth === 0) {
+        const n = st.toks[j + 1];
+        return n !== undefined && n.kind === "punct" && n.text === "=>";
+      }
+    }
+    j += 1;
+  }
+  return false;
+}
+
+function isLogical(e: Expr): boolean {
+  return e.kind === "Binary" && (e.op === "&&" || e.op === "||");
+}
+
+// ShortCircuitExpression: `??` cannot be mixed with `&&` or `||` without parentheses
+function parseCoalesce(st: ParseState): Expr {
+  let left = parseBinary(st, 2);
+  if (st.failed || !isPunct(st, "??")) return left;
+  if (isLogical(left)) {
+    err(st, cur(st).pos, "'??' cannot be mixed with '&&' or '||' without parentheses");
+    return left;
+  }
+  while (!st.failed && isPunct(st, "??")) {
+    const pos = cur(st).pos;
+    st.i += 1;
+    const right = parseBinary(st, 4);
+    left = { kind: "Binary", op: "??", left: left, right: right, pos: pos };
+  }
+  if (!st.failed && (isPunct(st, "&&") || isPunct(st, "||"))) {
+    err(st, cur(st).pos, "'??' cannot be mixed with '&&' or '||' without parentheses");
+  }
+  return left;
+}
+
+function parseBinary(st: ParseState, minPrec: number): Expr {
+  let left = parseUnary(st);
+  while (!st.failed) {
+    const t = cur(st);
+    const info = binaryInfo(t);
+    if (info === undefined || info.prec < minPrec) break;
+    if (!info.supported) {
+      err(st, t.pos, "unsupported operator: " + t.text);
+      break;
+    }
+    if (t.kind === "ident" && t.text === "as") {
+      st.i += 1;
+      if (isKeyword(st, "const")) {
+        err(st, cur(st).pos, "'as const' is not supported");
+        break;
+      }
+      const type = parseType(st);
+      left = { kind: "As", expr: left, type: type, pos: t.pos };
+      continue;
+    }
+    const op = toBinaryOp(t.text);
+    if (op === undefined) break;
+    st.i += 1;
+    const right = parseBinary(st, info.prec + 1);
+    left = { kind: "Binary", op: op, left: left, right: right, pos: t.pos };
+  }
+  return left;
+}
+
+function parseUnary(st: ParseState): Expr {
+  const t = cur(st);
+  if (t.kind === "punct") {
+    if (t.text === "!" || t.text === "-" || t.text === "+") {
+      st.i += 1;
+      const operand = parseUnary(st);
+      if (!st.failed && isPunct(st, "**")) err(st, cur(st).pos, "unsupported operator: **");
+      const op = t.text === "!" ? "!" : t.text === "-" ? "-" : "+";
+      return { kind: "Unary", op: op, operand: operand, pos: t.pos };
+    }
+    if (t.text === "++" || t.text === "--") {
+      st.i += 1;
+      const target = parseUnary(st);
+      if (!st.failed && !isAssignTarget(target)) err(st, t.pos, t.text + " has an invalid operand");
+      return { kind: "Update", op: t.text === "++" ? "++" : "--", prefix: true, target: target, pos: t.pos };
+    }
+    if (t.text === "~") {
+      err(st, t.pos, "unsupported operator: ~");
+      return { kind: "Num", value: 0, pos: t.pos };
+    }
+  }
+  if (t.kind === "ident" && t.text === "typeof") {
+    st.i += 1;
+    const operand = parseUnary(st);
+    return { kind: "Unary", op: "typeof", operand: operand, pos: t.pos };
+  }
+  return parsePostfix(st);
+}
+
+function parsePostfix(st: ParseState): Expr {
+  const e = parseCallMember(st);
+  const t = cur(st);
+  if (!st.failed && t.kind === "punct" && (t.text === "++" || t.text === "--") && !t.nlBefore) {
+    if (!isAssignTarget(e)) {
+      err(st, t.pos, t.text + " has an invalid operand");
+      return e;
+    }
+    st.i += 1;
+    return { kind: "Update", op: t.text === "++" ? "++" : "--", prefix: false, target: e, pos: t.pos };
+  }
+  return e;
+}
+
+function parseCallMember(st: ParseState): Expr {
+  let e = parsePrimary(st);
+  while (!st.failed) {
+    const t = cur(st);
+    if (t.kind !== "punct") break;
+    if (t.text === ".") {
+      st.i += 1;
+      const n = cur(st);
+      if (n.kind !== "ident") {
+        err(st, n.pos, "expected a property name");
+        break;
+      }
+      st.i += 1;
+      e = { kind: "Member", object: e, name: n.text, pos: n.pos };
+    } else if (t.text === "[") {
+      st.i += 1;
+      const index = parseExpr(st);
+      expectPunct(st, "]");
+      e = { kind: "Index", object: e, index: index, pos: t.pos };
+    } else if (t.text === "(") {
+      st.i += 1;
+      const args: Expr[] = [];
+      while (!st.failed && !isPunct(st, ")")) {
+        if (isPunct(st, "...")) {
+          err(st, cur(st).pos, "spread syntax is not supported");
+          break;
+        }
+        args.push(parseAssign(st));
+        if (!isPunct(st, ")")) expectPunct(st, ",");
+      }
+      expectPunct(st, ")");
+      e = { kind: "Call", callee: e, args: args, pos: t.pos };
+    } else if (t.text === "?.") {
+      err(st, t.pos, "optional chaining ?. is not supported");
+      break;
+    } else if (t.text === "!" && !t.nlBefore) {
+      err(st, t.pos, "non-null assertion ! is not supported");
+      break;
+    } else {
+      break;
+    }
+  }
+  return e;
+}
+
+function parsePrimary(st: ParseState): Expr {
+  const t = cur(st);
+  if (t.kind === "num") {
+    st.i += 1;
+    return { kind: "Num", value: t.num, pos: t.pos };
+  }
+  if (t.kind === "str") {
+    st.i += 1;
+    return { kind: "Str", value: t.value, pos: t.pos };
+  }
+  if (t.kind === "ident") {
+    if (t.text === "true" || t.text === "false") {
+      st.i += 1;
+      return { kind: "Bool", value: t.text === "true", pos: t.pos };
+    }
+    if (UNSUPPORTED_EXPR_KEYWORDS.includes(t.text)) {
+      err(st, t.pos, "unsupported syntax: " + t.text);
+      return { kind: "Num", value: 0, pos: t.pos };
+    }
+    if (RESERVED.includes(t.text) && t.text !== "undefined" && t.text !== "NaN" && t.text !== "Infinity") {
+      err(st, t.pos, "expected an expression but found " + describe(t));
+      return { kind: "Num", value: 0, pos: t.pos };
+    }
+    st.i += 1;
+    return { kind: "Ident", name: t.text, pos: t.pos };
+  }
+  if (t.kind === "punct") {
+    if (t.text === "(") {
+      st.i += 1;
+      const inner = parseExpr(st);
+      expectPunct(st, ")");
+      return { kind: "Paren", expr: inner, pos: t.pos };
+    }
+    if (t.text === "[") {
+      st.i += 1;
+      const elems: Expr[] = [];
+      while (!st.failed && !isPunct(st, "]")) {
+        if (isPunct(st, ",")) {
+          err(st, cur(st).pos, "array literals with elisions are rejected because they create holes");
+          break;
+        }
+        if (isPunct(st, "...")) {
+          err(st, cur(st).pos, "spread syntax is not supported");
+          break;
+        }
+        elems.push(parseAssign(st));
+        if (!isPunct(st, "]")) expectPunct(st, ",");
+      }
+      expectPunct(st, "]");
+      return { kind: "ArrayLit", elems: elems, pos: t.pos };
+    }
+    if (t.text === "{") {
+      err(st, t.pos, "object literals are not supported");
+      return { kind: "Num", value: 0, pos: t.pos };
+    }
+  }
+  err(st, t.pos, "expected an expression but found " + describe(t));
+  return { kind: "Num", value: 0, pos: t.pos };
+}
+
+// ---- Statements ----
+
+function parseVarDecl(st: ParseState): VarDecl {
+  const kw = cur(st);
+  const decl = kw.text === "const" ? "const" : "let";
+  st.i += 1;
+  if (isPunct(st, "{") || isPunct(st, "[")) {
+    err(st, cur(st).pos, "destructuring is not supported");
+  }
+  const name = bindingName(st);
+  let type: TypeNode | undefined = undefined;
+  if (!st.failed && isPunct(st, ":")) {
+    st.i += 1;
+    type = parseType(st);
+  }
+  let init: Expr = { kind: "Num", value: 0, pos: kw.pos };
+  if (!st.failed) {
+    if (isPunct(st, "=")) {
+      st.i += 1;
+      init = parseAssign(st);
+    } else {
+      err(st, cur(st).pos, "variable declarations without an initializer are not supported");
+    }
+  }
+  if (!st.failed && isPunct(st, ",")) {
+    err(st, cur(st).pos, "declaring multiple variables in one declaration is not supported");
+  }
+  return { kind: "VarDecl", decl: decl, name: name, type: type, init: init, pos: kw.pos, end: prevEnd(st) };
+}
+
+// Body of if/while/for. JavaScript syntax forbids a declaration as the direct body.
+function parseSubStatement(st: ParseState): Stmt {
+  if (isKeyword(st, "let") || isKeyword(st, "const") || isKeyword(st, "function")) {
+    err(st, cur(st).pos, "a declaration cannot be the direct body of if/while/for; wrap it in { }");
+  }
+  return parseStatement(st, false);
+}
+
+function parseBlock(st: ParseState): Stmt[] {
+  expectPunct(st, "{");
+  const body: Stmt[] = [];
+  while (!st.failed && !isPunct(st, "}")) {
+    if (cur(st).kind === "eof") {
+      err(st, cur(st).pos, "expected '}'");
+      break;
+    }
+    body.push(parseStatement(st, false));
+  }
+  expectPunct(st, "}");
+  return body;
+}
+
+function parseFunction(st: ParseState): FuncDecl {
+  const pos = cur(st).pos;
+  st.i += 1;
+  if (isPunct(st, "*")) err(st, cur(st).pos, "generator functions are not supported");
+  const name = bindingName(st);
+  if (!st.failed && isPunct(st, "<")) err(st, cur(st).pos, "generics are not supported");
+  expectPunct(st, "(");
+  const params: Param[] = [];
+  while (!st.failed && !isPunct(st, ")")) {
+    const ppos = cur(st).pos;
+    if (isPunct(st, "...")) err(st, ppos, "rest parameters are not supported");
+    const pname = bindingName(st);
+    if (!st.failed && isPunct(st, "?")) err(st, cur(st).pos, "optional parameters are not supported");
+    if (!st.failed && !isPunct(st, ":")) {
+      err(st, cur(st).pos, "parameter '" + pname + "' needs a type annotation");
+    }
+    expectPunct(st, ":");
+    const ptype = parseType(st);
+    if (!st.failed && isPunct(st, "=")) err(st, cur(st).pos, "default parameter values are not supported");
+    params.push({ name: pname, type: ptype, pos: ppos });
+    if (!isPunct(st, ")")) expectPunct(st, ",");
+  }
+  expectPunct(st, ")");
+  if (!st.failed && !isPunct(st, ":")) {
+    err(st, cur(st).pos, "function '" + name + "' needs a return type annotation");
+  }
+  expectPunct(st, ":");
+  const ret = parseType(st);
+  const savedLoop = st.loopDepth;
+  st.loopDepth = 0;
+  st.inFunction = true;
+  const body = parseBlock(st);
+  st.inFunction = false;
+  st.loopDepth = savedLoop;
+  return { kind: "FuncDecl", name: name, params: params, ret: ret, body: body, pos: pos };
+}
+
+function parseLoopBody(st: ParseState): Stmt {
+  st.loopDepth += 1;
+  const body = parseSubStatement(st);
+  st.loopDepth -= 1;
+  return body;
+}
+
+function parseFor(st: ParseState): Stmt {
+  const pos = cur(st).pos;
+  st.i += 1;
+  if (isKeyword(st, "await")) err(st, cur(st).pos, "for await is not supported");
+  expectPunct(st, "(");
+  if (st.failed) return { kind: "Empty", pos: pos };
+  // for (const x of e)
+  if ((isKeyword(st, "const") || isKeyword(st, "let")) && next(st).kind === "ident") {
+    const after = st.toks[st.i + 2];
+    if (after !== undefined && after.kind === "ident" && (after.text === "of" || after.text === "in")) {
+      if (after.text === "in") {
+        err(st, after.pos, "for-in is not supported");
+        return { kind: "Empty", pos: pos };
+      }
+      const decl = cur(st).text === "const" ? "const" : "let";
+      st.i += 1;
+      const namePos = cur(st).pos;
+      const name = bindingName(st);
+      st.i += 1; // of
+      const iter = parseAssign(st);
+      expectPunct(st, ")");
+      const body = parseLoopBody(st);
+      return { kind: "ForOf", decl: decl, name: name, namePos: namePos, iter: iter, body: body, pos: pos };
+    }
+  }
+  let init: VarDecl | Expr | undefined = undefined;
+  if (isKeyword(st, "const") || isKeyword(st, "let")) {
+    init = parseVarDecl(st);
+  } else if (isKeyword(st, "var")) {
+    err(st, cur(st).pos, "var is not supported; use let or const");
+  } else if (!isPunct(st, ";")) {
+    init = parseExpr(st);
+    if (!st.failed && isKeyword(st, "of")) {
+      err(st, cur(st).pos, "the left side of for-of must be a const or let declaration");
+    }
+  }
+  expectPunct(st, ";");
+  let cond: Expr | undefined = undefined;
+  if (!st.failed && !isPunct(st, ";")) cond = parseExpr(st);
+  expectPunct(st, ";");
+  let update: Expr | undefined = undefined;
+  if (!st.failed && !isPunct(st, ")")) update = parseExpr(st);
+  expectPunct(st, ")");
+  const body = parseLoopBody(st);
+  return { kind: "For", init: init, cond: cond, update: update, body: body, pos: pos };
+}
+
+const UNSUPPORTED_STMT_KEYWORDS: string[] = [
+  "var",
+  "switch",
+  "do",
+  "try",
+  "throw",
+  "class",
+  "import",
+  "export",
+  "interface",
+  "type",
+  "enum",
+  "namespace",
+  "declare",
+  "with",
+  "debugger",
+  "async",
+];
+
+function parseStatement(st: ParseState, topLevel: boolean): Stmt {
+  const t = cur(st);
+  if (t.kind === "punct") {
+    if (t.text === "{") {
+      return { kind: "Block", body: parseBlock(st), pos: t.pos };
+    }
+    if (t.text === ";") {
+      st.i += 1;
+      return { kind: "Empty", pos: t.pos };
+    }
+  }
+  if (t.kind === "ident") {
+    const k = t.text;
+    // Words like `type` and `declare` are also valid identifiers, so they are treated as syntax only when followed by an identifier
+    if (UNSUPPORTED_STMT_KEYWORDS.includes(k)) {
+      const n = next(st);
+      const contextual = k === "type" || k === "namespace" || k === "declare" || k === "async" ||
+        k === "interface" || k === "enum";
+      if (!contextual || n.kind === "ident") {
+        err(st, t.pos, "unsupported syntax: " + k);
+        return { kind: "Empty", pos: t.pos };
+      }
+    }
+    if (k === "function") {
+      if (!topLevel) {
+        err(
+          st,
+          t.pos,
+          "function declarations are only allowed at the top level (closures are not supported)",
+        );
+        return { kind: "Empty", pos: t.pos };
+      }
+      return parseFunction(st);
+    }
+    if (k === "let" || k === "const") {
+      if (k === "const" && next(st).kind === "ident" && next(st).text === "enum") {
+        err(st, t.pos, "unsupported syntax: const enum");
+        return { kind: "Empty", pos: t.pos };
+      }
+      const d = parseVarDecl(st);
+      expectSemicolon(st);
+      return d;
+    }
+    if (k === "if") {
+      st.i += 1;
+      expectPunct(st, "(");
+      const cond = parseExpr(st);
+      expectPunct(st, ")");
+      const then = parseSubStatement(st);
+      let els: Stmt | undefined = undefined;
+      if (!st.failed && isKeyword(st, "else")) {
+        st.i += 1;
+        els = parseSubStatement(st);
+      }
+      return { kind: "If", cond: cond, then: then, else: els, pos: t.pos };
+    }
+    if (k === "while") {
+      st.i += 1;
+      expectPunct(st, "(");
+      const cond = parseExpr(st);
+      expectPunct(st, ")");
+      const body = parseLoopBody(st);
+      return { kind: "While", cond: cond, body: body, pos: t.pos };
+    }
+    if (k === "for") {
+      return parseFor(st);
+    }
+    if (k === "return") {
+      st.i += 1;
+      if (!st.inFunction) {
+        err(st, t.pos, "return is only allowed inside a function");
+        return { kind: "Empty", pos: t.pos };
+      }
+      if (isPunct(st, ";")) {
+        st.i += 1;
+        return { kind: "Return", value: undefined, pos: t.pos };
+      }
+      if (cur(st).nlBefore) {
+        err(
+          st,
+          cur(st).pos,
+          "a newline after 'return' is interpreted as 'return;' by automatic semicolon insertion; put the expression on the same line",
+        );
+        return { kind: "Empty", pos: t.pos };
+      }
+      const value = parseExpr(st);
+      expectSemicolon(st);
+      return { kind: "Return", value: value, pos: t.pos };
+    }
+    if (k === "break" || k === "continue") {
+      st.i += 1;
+      if (st.loopDepth === 0) {
+        err(st, t.pos, k + " is only allowed inside a loop");
+        return { kind: "Empty", pos: t.pos };
+      }
+      if (cur(st).kind === "ident" && !cur(st).nlBefore) {
+        err(st, cur(st).pos, "labels are not supported");
+        return { kind: "Empty", pos: t.pos };
+      }
+      expectSemicolon(st);
+      if (k === "break") return { kind: "Break", pos: t.pos };
+      return { kind: "Continue", pos: t.pos };
+    }
+    if (next(st).kind === "punct" && next(st).text === ":" && !RESERVED.includes(k)) {
+      err(st, t.pos, "labels are not supported");
+      return { kind: "Empty", pos: t.pos };
+    }
+  }
+  const expr = parseExpr(st);
+  expectSemicolon(st);
+  return { kind: "ExprStmt", expr: expr, pos: t.pos };
+}
+
+export function parse(src: string, diags: Diag[]): Program {
+  const toks = tokenize(src, diags);
+  const st: ParseState = {
+    toks: toks,
+    i: 0,
+    diags: diags,
+    failed: diags.length > 0,
+    loopDepth: 0,
+    inFunction: false,
+  };
+  const body: Stmt[] = [];
+  while (!st.failed && cur(st).kind !== "eof") {
+    body.push(parseStatement(st, true));
+  }
+  return { body: body };
+}

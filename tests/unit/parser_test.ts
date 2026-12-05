@@ -1,0 +1,180 @@
+import { assertEquals } from "@std/assert";
+import { parse } from "../../src/parser.ts";
+import { Expr, Stmt, TypeNode } from "../../src/ast.ts";
+import { Diag } from "../../src/diag.ts";
+
+// Converts the syntax tree to an S-expression string for comparison
+function ty(t: TypeNode): string {
+  if (t.kind === "TPrim") return t.name;
+  if (t.kind === "TArray") return ty(t.elem) + "[]";
+  return "(" + t.types.map(ty).join("|") + ")";
+}
+
+function ex(e: Expr): string {
+  switch (e.kind) {
+    case "Num":
+      return String(e.value);
+    case "Str":
+      return JSON.stringify(e.value);
+    case "Bool":
+      return String(e.value);
+    case "Ident":
+      return e.name;
+    case "Paren":
+      return "(paren " + ex(e.expr) + ")";
+    case "ArrayLit":
+      return "[" + e.elems.map(ex).join(" ") + "]";
+    case "Unary":
+      return "(" + e.op + " " + ex(e.operand) + ")";
+    case "Update":
+      return "(" + (e.prefix ? e.op + "pre" : e.op + "post") + " " + ex(e.target) + ")";
+    case "Binary":
+      return "(" + e.op + " " + ex(e.left) + " " + ex(e.right) + ")";
+    case "Assign":
+      return "(" + e.op + " " + ex(e.target) + " " + ex(e.value) + ")";
+    case "Call":
+      return "(call " + [ex(e.callee), ...e.args.map(ex)].join(" ") + ")";
+    case "Member":
+      return "(. " + ex(e.object) + " " + e.name + ")";
+    case "Index":
+      return "(idx " + ex(e.object) + " " + ex(e.index) + ")";
+    case "As":
+      return "(as " + ex(e.expr) + " " + ty(e.type) + ")";
+  }
+}
+
+function st(s: Stmt): string {
+  switch (s.kind) {
+    case "VarDecl":
+      return "(" + s.decl + " " + s.name + (s.type ? ":" + ty(s.type) : "") + " " + ex(s.init) + ")";
+    case "FuncDecl":
+      return "(function " + s.name + " (" + s.params.map((p) => p.name + ":" + ty(p.type)).join(" ") + "):" +
+        ty(s.ret) + " " + s.body.map(st).join(" ") + ")";
+    case "ExprStmt":
+      return ex(s.expr);
+    case "If":
+      return "(if " + ex(s.cond) + " " + st(s.then) + (s.else ? " " + st(s.else) : "") + ")";
+    case "While":
+      return "(while " + ex(s.cond) + " " + st(s.body) + ")";
+    case "For":
+      return "(for " + (s.init === undefined ? "_" : s.init.kind === "VarDecl" ? st(s.init) : ex(s.init)) +
+        " " +
+        (s.cond ? ex(s.cond) : "_") + " " + (s.update ? ex(s.update) : "_") + " " + st(s.body) + ")";
+    case "ForOf":
+      return "(for-of " + s.decl + " " + s.name + " " + ex(s.iter) + " " + st(s.body) + ")";
+    case "Return":
+      return s.value ? "(return " + ex(s.value) + ")" : "(return)";
+    case "Break":
+      return "(break)";
+    case "Continue":
+      return "(continue)";
+    case "Block":
+      return "{" + s.body.map(st).join(" ") + "}";
+    case "Empty":
+      return "(empty)";
+  }
+}
+
+function p(src: string): string {
+  const diags: Diag[] = [];
+  const prog = parse(src, diags);
+  if (diags.length > 0) return "ERROR: " + diags.map((d) => d.message).join("; ");
+  return prog.body.map(st).join("\n");
+}
+
+function rejects(src: string): boolean {
+  const diags: Diag[] = [];
+  parse(src, diags);
+  return diags.length > 0;
+}
+
+Deno.test("operator precedence and associativity", () => {
+  assertEquals(p("a + b * c - d;"), "(- (+ a (* b c)) d)");
+  assertEquals(p("a = b = c + 1;"), "(= a (= b (+ c 1)))");
+  assertEquals(p("a || b && c === d < e;"), "(|| a (&& b (=== c (< d e))))");
+  assertEquals(p("-a * !b;"), "(* (- a) (! b))");
+  assertEquals(p('typeof x === "number";'), '(=== (typeof x) "number")');
+  assertEquals(p("a ?? b ?? c;"), "(?? (?? a b) c)");
+  assertEquals(p("(a || b) ?? c;"), "(?? (paren (|| a b)) c)");
+  assertEquals(p("a ?? b === c;"), "(?? a (=== b c))");
+});
+
+Deno.test("as has relational precedence and is left-associative", () => {
+  assertEquals(p("a + b as number;"), "(as (+ a b) number)");
+  assertEquals(p("a === b as number;"), "(=== a (as b number))");
+  assertEquals(p("x as unknown as string[];"), "(as (as x unknown) string[])");
+  assertEquals(p("x as number | undefined;"), "(as x (number|undefined))");
+});
+
+Deno.test("postfix, call, index and member expressions", () => {
+  assertEquals(p("a.b(c, d)[e]++;"), "(++post (idx (call (. a b) c d) e))");
+  assertEquals(p("--x;"), "(--pre x)");
+  assertEquals(p("console.log([1, 2, 3,]);"), "(call (. console log) [1 2 3])");
+});
+
+Deno.test("statements", () => {
+  assertEquals(
+    p("function f(a: number, b: string[]): number | undefined { if (a < 1) { return 1; } else return; }"),
+    "(function f (a:number b:string[]):(number|undefined) (if (< a 1) {(return 1)} (return)))",
+  );
+  assertEquals(p("let x: number = 1; const y = x;"), "(let x:number 1)\n(const y x)");
+  assertEquals(
+    p("for (let i = 0; i < n; i += 1) { continue; } for (;;) break;"),
+    "(for (let i 0) (< i n) (+= i 1) {(continue)})\n(for _ _ _ (break))",
+  );
+  assertEquals(p("for (const v of xs) { while (v) break; }"), "(for-of const v xs {(while v (break))})");
+});
+
+Deno.test("code relying on automatic semicolon insertion is rejected", () => {
+  assertEquals(rejects("let x = 1\nlet y = 2;"), true);
+  assertEquals(rejects("function f(): number { return\n1; }"), true);
+  // JavaScript parses a\n++b as `a; ++b;`. tsac rejects it because `;` is missing after `a`
+  assertEquals(rejects("a\n++b;"), true);
+});
+
+Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
+  for (
+    const src of [
+      "[1, , 2];",
+      "[, 1];",
+      "var x = 1;",
+      "let x;",
+      "let a = 1, b = 2;",
+      "x == y;",
+      "x ** 2;",
+      "x | 1;",
+      "a ? b : c;",
+      "a ?? b || c;",
+      "a && b ?? c;",
+      "x?.y;",
+      "x!;",
+      "null;",
+      "class A {}",
+      "switch (x) {}",
+      "throw x;",
+      "try {} catch {}",
+      "function f(x): void {}",
+      "function f(x: number) {}",
+      "function f(x?: number): void {}",
+      "function f(): void { function g(): void {} }",
+      "if (a) let x = 1;",
+      "return 1;",
+      "break;",
+      "while (a) { l: x; }",
+      "f(...xs);",
+      "let {a} = b;",
+      "(x) => x;",
+      "x as const;",
+      "let undefined = 1;",
+      "1 = 2;",
+    ]
+  ) {
+    assertEquals(rejects(src), true, src);
+  }
+});
+
+Deno.test("type syntax", () => {
+  assertEquals(p("let a: (number | undefined)[][] = b;"), "(let a:(number|undefined)[][] b)");
+  assertEquals(rejects("let a: null = b;"), true);
+  assertEquals(rejects("let a: Array<number> = b;"), true);
+});

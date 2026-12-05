@@ -316,6 +316,21 @@ function expr(st: EmitState, e: TExpr): string {
     }
     case "arrlen":
       return "((double)" + expr(st, e.e) + "->len)";
+    case "index": {
+      // The array is stored in a temporary so that it is evaluated once and before the index
+      const arr = temp(st);
+      const decl = "TsArray* " + arr + " = " + expr(st, e.arr) + "; ";
+      if (e.checked) {
+        const at = "tsac_arr_checked_index(" + arr + ", " + expr(st, e.index) + ")";
+        return "({ " + decl + elemRef(arr, e.elem, at) + "; })";
+      }
+      const k = temp(st);
+      const elem = elemRef(arr, e.elem, k);
+      const value = e.elem === "val" ? elem : "tsac_box_" + repName(e.elem) + "(" + elem + ")";
+      return "({ " + decl + "int64_t " + k + " = tsac_arr_index(" + arr + ", " + expr(st, e.index) + "); " +
+        k +
+        " < 0 ? TSAC_UNDEFINED : " + value + "; })";
+    }
     case "push": {
       const s = sequence(st, [e.arr, e.value]);
       return withDecls(s.decls, pushFn(e.elem) + "(" + (s.vals[0] ?? "") + ", " + (s.vals[1] ?? "") + ")");

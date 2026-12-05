@@ -24,6 +24,9 @@ export interface VarSym {
   declPos: number;
   // For a `const` without a type annotation: the narrowing performed by its initializer
   alias: Narrowing | undefined;
+  // For a `const` whose initializer has a number literal type: the literal as a property name. tsc
+  // (getAccessedPropertyName) identifies `a[x]` with `a[0]` when x is such a constant with value 0.
+  keyName: string | undefined;
 }
 
 export interface FuncSym {
@@ -81,6 +84,11 @@ export type TExpr =
   // elemType is the element type as text, kept in the array for the checks of `as`
   | { k: "arrlit"; elem: Rep; elemType: string; elems: TExpr[] }
   | { k: "arrlen"; e: TExpr }
+  // arr[index]; arr is evaluated before index. elem is the representation of the element type.
+  // Unchecked (checked false): the result is a tagged value, undefined when arr has no element at
+  // index. Checked: the checker has proven that the element exists; the result has representation
+  // elem.
+  | { k: "index"; elem: Rep; arr: TExpr; index: TExpr; checked: boolean }
   // Array.prototype.push with one argument; the result is the new length
   | { k: "push"; elem: Rep; arr: TExpr; value: TExpr }
   | { k: "and"; l: TExpr; r: TExpr }
@@ -171,6 +179,8 @@ export function repOf(e: TExpr): Rep {
       return e.rep;
     case "cast":
       return repOf(e.e);
+    case "index":
+      return e.checked ? e.elem : "val";
     case "var":
     case "assign":
       return repOfType(e.sym.declared);
@@ -221,6 +231,8 @@ export function hasSideEffect(e: TExpr): boolean {
       return e.elems.some(hasSideEffect);
     case "charcode":
       return hasSideEffect(e.s) || hasSideEffect(e.index);
+    case "index":
+      return hasSideEffect(e.arr) || hasSideEffect(e.index);
     case "arith":
     case "cmp":
     case "and":

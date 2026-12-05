@@ -20,6 +20,7 @@
 
 import { Expr, FuncDecl, Stmt, TypeNode, VarDecl } from "./ast.ts";
 import { Diag } from "./diag.ts";
+import { numberToString } from "./sys.ts";
 import { CmpOp, FuncSym, Rep, repOfType, TExpr, TFunc, TProgram, TStmt, VarSym } from "./tir.ts";
 import {
   arrayElem,
@@ -178,11 +179,15 @@ function typeOfVar(env: Env, sym: VarSym): Type {
 }
 
 // Records the type of a variable after an assignment or declaration. A new value also discards the
-// narrowing of `x.length`.
+// narrowing of `x.length` and of elements `x[...]` (tsc: containsMatchingReference).
 function setVar(env: Env, sym: VarSym, t: Type): void {
   if (env.dead) return;
   env.vars.set(varKey(sym), t);
   env.vars.delete(lengthKey(sym));
+  const elements = varKey(sym) + "[";
+  for (const key of env.vars.keys()) {
+    if (key.startsWith(elements)) env.vars.delete(key);
+  }
 }
 
 // ---- Names ----
@@ -210,6 +215,7 @@ function newVarSym(cx: Cx, name: string, isConst: boolean, isTopLevel: boolean, 
     cname: "v_" + name + "_" + id,
     declPos: declPos,
     alias: undefined,
+    keyName: undefined,
   };
 }
 
@@ -319,7 +325,8 @@ function refSym(cx: Cx, e: Expr): VarSym | undefined {
   return b.sym;
 }
 
-// A reference that tsc narrows: a variable, or `x.length` for a string or array variable x.
+// A reference that tsc narrows: a variable, `x.length` for a string or array variable x, or an
+// element (see elementRef).
 // `constant` tells whether tsc applies aliased conditions to it (isConstantReference).
 interface Ref {
   key: string;
@@ -339,9 +346,57 @@ function narrowRef(cx: Cx, e: Expr): Ref | undefined {
     const constant = rep === "str" && isConstantSym(cx, sym);
     return { key: lengthKey(sym), sym: sym, declared: NUMBER, constant: constant };
   }
+  if (u.kind === "Index") return elementRef(cx, u);
   const sym = refSym(cx, u);
   if (sym === undefined) return undefined;
   return { key: varKey(sym), sym: sym, declared: sym.declared, constant: isConstantSym(cx, sym) };
+}
+
+// tsc (isMatchingReference, getAccessedPropertyName): `a[x]` is a reference when a is a variable or
+// an element reference and x names the property: a numeric literal or a constant with a number
+// literal type (named by the literal, so `a[i]` with `const i = 0` is `a[0]`), or a variable that
+// is never assigned (named by the variable). An element reference is never constant: tsc's
+// isConstantReference requires a readonly property.
+function elementRef(cx: Cx, e: Expr & { kind: "Index" }): Ref | undefined {
+  const name = indexName(cx, e.index);
+  if (name === undefined) return undefined;
+  const obj = refTarget(e.object);
+  let base: Ref | undefined = undefined;
+  if (obj.kind === "Index") base = elementRef(cx, obj);
+  else if (obj.kind === "Ident") {
+    const sym = refSym(cx, obj);
+    if (sym !== undefined) base = { key: varKey(sym), sym: sym, declared: sym.declared, constant: false };
+  }
+  if (base === undefined) return undefined;
+  const elem = onlyArrayElem(base.declared);
+  if (elem === undefined) return undefined;
+  return {
+    key: base.key + "[" + name + "]",
+    sym: base.sym,
+    declared: union(elem, UNDEFINED),
+    constant: false,
+  };
+}
+
+function indexName(cx: Cx, e: Expr): string | undefined {
+  if (e.kind === "Num") return numberToString(e.value);
+  if (e.kind !== "Ident") return undefined;
+  const sym = refSym(cx, e);
+  if (sym === undefined) return undefined;
+  if (sym.isConst && sym.keyName !== undefined) return sym.keyName;
+  if (isConstantSym(cx, sym)) return "#" + sym.id;
+  return undefined;
+}
+
+// The element type of the only array member of t; undefined if t has no or several array members
+function onlyArrayElem(t: Type): Type | undefined {
+  let elem: Type | undefined = undefined;
+  for (const m of t) {
+    if (m.k !== "arr") continue;
+    if (elem !== undefined) return undefined;
+    elem = m.elem;
+  }
+  return elem;
 }
 
 function eqNarrowing(ref: Ref, value: Type, isEq: boolean): Narrowing {
@@ -822,7 +877,11 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
     case "Unary": {
       if (e.op === "!") return condAsValue(cx, e, env);
       if (e.op === "typeof") {
-        const r = checkExpr(cx, e.operand, env, false);
+        // typeof uses only the run-time tag, so any element may be read for it
+        const operand = unparen(e.operand);
+        const r = operand.kind === "Index"
+          ? checkIndex(cx, operand, env, true)
+          : checkExpr(cx, e.operand, env, false);
         return { e: { k: "typeof", e: r.e }, ty: TYPEOF_RESULT, rep: "str" };
       }
       const r = checkExpr(cx, e.operand, env, false);
@@ -946,14 +1005,71 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return errorResult();
     }
     case "Index":
-      report(cx, e.pos, "element access is not supported yet");
-      return errorResult();
+      return checkIndex(cx, e, env, false);
     case "As": {
       const target = resolveType(cx, e.type);
       // As in tsc, the operand of a type assertion has the target as its contextual type
       return checkCast(cx, checkValue(cx, e.expr, env, target), target, e.pos);
     }
   }
+}
+
+// a[i] reads an element of type T | undefined (noUncheckedIndexedAccess), or the narrowed type of
+// the element reference. tsc keeps the narrowing of an element after a push, which can add the
+// element: a narrowed type is trusted only when the element exists (the type excludes undefined;
+// elements are never removed or replaced) or when it covers every element type. tagOnly: the caller
+// uses only the run-time tag of the value, so the narrowed type need not be trusted.
+function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env, tagOnly: boolean): Checked {
+  const obj = checkExpr(cx, e.object, env, false);
+  const index = checkExpr(cx, e.index, env, false);
+  if (failed(obj) || failed(index)) return errorResult();
+  const recvErr = receiverError(obj);
+  if (recvErr !== undefined) {
+    report(cx, e.pos, recvErr);
+    return errorResult();
+  }
+  if (obj.rep === "str") {
+    report(cx, e.pos, "element access on strings is not supported yet");
+    return errorResult();
+  }
+  const elem = onlyArrayElem(obj.ty);
+  if (obj.rep !== "arr" || elem === undefined) {
+    const what = obj.rep === "arr" ? "a union of array types" : "type '" + typeToString(widen(obj.ty)) + "'";
+    report(cx, e.pos, "element access on " + what + " is not supported");
+    return errorResult();
+  }
+  if (!isNumberType(index.ty)) {
+    report(cx, e.index.pos, "an index must be of type 'number' (got '" + typeToString(index.ty) + "')");
+    return errorResult();
+  }
+  const ref = narrowRef(cx, e);
+  const ty = ref === undefined ? union(elem, UNDEFINED) : typeOfKey(env, ref.key, ref.declared);
+  if (ty.length === 0) {
+    report(cx, e.pos, neverMessage("the element"));
+    return errorResult();
+  }
+  const elemRep = repOfType(elem);
+  // unknown absorbs undefined, so an element of type unknown may also not exist
+  if (hasMember(ty, "undef") || hasMember(ty, "unknown")) {
+    if (!tagOnly && !assignable(widen(elem), widen(ty))) {
+      report(
+        cx,
+        e.pos,
+        "reading an element narrowed to '" + typeToString(ty) + "' is not supported (tsc keeps this type " +
+          "even after the element is added, so it does not describe the value)",
+      );
+      return errorResult();
+    }
+    return {
+      e: { k: "index", elem: elemRep, arr: obj.e, index: index.e, checked: false },
+      ty: ty,
+      rep: "val",
+    };
+  }
+  const read: TExpr = { k: "index", elem: elemRep, arr: obj.e, index: index.e, checked: true };
+  const rep = repOfType(ty);
+  if (elemRep === "val" && rep !== "val") return { e: { k: "unbox", rep: rep, e: read }, ty: ty, rep: rep };
+  return { e: read, ty: ty, rep: elemRep };
 }
 
 function condAsValue(cx: Cx, e: Expr, env: Env): Checked {
@@ -984,9 +1100,16 @@ function typeofComparison(e: Expr & { kind: "Binary" }): { operand: Expr; name: 
   return undefined;
 }
 
+// An operand of === or !==: the comparison of a tagged value uses only its run-time tag and payload,
+// so any element may be read for it
+function checkCompared(cx: Cx, e: Expr, env: Env): Checked {
+  const u = unparen(e);
+  return u.kind === "Index" ? checkIndex(cx, u, env, true) : checkExpr(cx, e, env, false);
+}
+
 function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResult {
-  const l = checkExpr(cx, e.left, env, false);
-  const r = checkExpr(cx, e.right, env, false);
+  const l = checkCompared(cx, e.left, env);
+  const r = checkCompared(cx, e.right, env);
   const tc = typeofComparison(e);
   if (tc !== undefined) return checkTypeofEquality(cx, e, env, l, r, tc.operand, tc.name);
   rejectUnknown(cx, l.ty, e.left.pos, "comparing");
@@ -1390,6 +1513,11 @@ function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
   if (b === undefined || b.k !== "var") return env;
   const sym = b.sym;
   sym.alias = alias;
+  const lit = init.ty[0];
+  sym.keyName = s.decl === "const" && init.ty.length === 1 && lit !== undefined && lit.k === "num" &&
+      lit.lit !== undefined
+    ? numberToString(lit.lit)
+    : undefined;
   let declared: Type;
   if (annotated !== undefined) {
     declared = annotated;

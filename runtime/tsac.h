@@ -93,6 +93,12 @@ double tsac_arr_push_f64(TsArray *a, double v);
 double tsac_arr_push_bool(TsArray *a, bool v);
 double tsac_arr_push_ptr(TsArray *a, void *v);
 double tsac_arr_push_val(TsArray *a, TsValue v);
+// Position of the element that a[i] reads, or -1 when a has no such element. An array has elements
+// only at the property names ToString(i) of integers 0 <= i < len; -0 names element 0.
+int64_t tsac_arr_index(TsArray *a, double i);
+// tsac_arr_index for a read that the checker has proven to name an existing element; aborts with an
+// internal error when the element does not exist.
+uint32_t tsac_arr_checked_index(TsArray *a, double i);
 
 // Reports an uncaught exception the way Deno does and exits with code 1.
 _Noreturn void tsac_throw(const char *kind, const char *message);

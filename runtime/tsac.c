@@ -167,6 +167,13 @@ double tsac_str_char_code_at(TsString *s, double pos) {
 
 // ---- Arrays ----
 
+// Reached only if the checker let an operation on an unsupported value through
+static _Noreturn void internal_error(const char *what) {
+  out_flush();
+  fprintf(stderr, "tsac: internal error: %s\n", what);
+  abort();
+}
+
 static void *gc_alloc(size_t size, bool has_pointers) {
   void *p = has_pointers ? GC_MALLOC(size) : GC_MALLOC_ATOMIC(size);
   if (p == NULL) {
@@ -221,14 +228,22 @@ double tsac_arr_push_val(TsArray *a, TsValue v) {
   return (double)++a->len;
 }
 
+int64_t tsac_arr_index(TsArray *a, double i) {
+  // The comparisons are false for NaN
+  if (!(i >= 0 && i < (double)a->len)) return -1;
+  uint32_t k = (uint32_t)i;
+  if ((double)k != i) return -1;
+  return k;
+}
+
+uint32_t tsac_arr_checked_index(TsArray *a, double i) {
+  int64_t k = tsac_arr_index(a, i);
+  if (k < 0) internal_error("read of an element that does not exist");
+  return (uint32_t)k;
+}
+
 // ---- Tagged values ----
 
-// Reached only if the checker let an operation on an unsupported value through
-static _Noreturn void internal_error(const char *what) {
-  out_flush();
-  fprintf(stderr, "tsac: internal error: %s\n", what);
-  abort();
-}
 
 bool tsac_val_eq(TsValue a, TsValue b) {
   if (a.tag != b.tag) return false;

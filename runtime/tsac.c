@@ -186,7 +186,6 @@ TsArray *tsac_arr_new(uint32_t len, size_t elem_size, bool has_pointers) {
   return a;
 }
 
-// Makes room for one more element and returns the address of the slot at index len.
 static void *arr_slot_for_push(TsArray *a) {
   if (a->len >= TSAC_ARR_MAX_LEN) tsac_throw("RangeError", "Invalid array length");
   if (a->len == a->cap) {

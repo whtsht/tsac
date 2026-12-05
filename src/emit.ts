@@ -121,7 +121,6 @@ function withDecls(decls: string, e: string): string {
   return "({ " + decls + e + "; })";
 }
 
-// Element access in C for an array of the given element representation
 function elemRef(arr: string, elem: Rep, index: string): string {
   return "TSAC_ARR_DATA(" + arr + ", " + cType(elem) + ")[" + index + "]";
 }
@@ -315,7 +314,6 @@ function stmt(st: EmitState, s: TStmt): void {
       return;
     }
     case "forof": {
-      // The array is evaluated once; its length is read before every iteration
       const arr = temp(st);
       const index = temp(st);
       const elem = repOfType(s.sym.declared);

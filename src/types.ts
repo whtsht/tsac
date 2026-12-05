@@ -39,7 +39,6 @@ export function arrayOf(elem: Type): Type {
   return [{ k: "arr", elem: elem }];
 }
 
-// Element type of an array type, or undefined when the type is not a single array type.
 export function arrayElem(t: Type): Type | undefined {
   const only = t[0];
   if (t.length !== 1 || only === undefined || only.k !== "arr") return undefined;
@@ -61,12 +60,10 @@ function memberEquals(a: Member, b: Member): boolean {
   return false;
 }
 
-// Whether the member denotes all values of its kind (`number` or `string`).
 function isBaseMember(m: Member): boolean {
   return (m.k === "num" || m.k === "str") && m.lit === undefined;
 }
 
-// Whether the member is a number or string literal type.
 function isLiteralMember(m: Member): boolean {
   return (m.k === "num" || m.k === "str") && m.lit !== undefined;
 }
@@ -248,7 +245,6 @@ function isTruthyMember(m: Member): boolean | undefined {
   return m.lit !== 0 && m.lit === m.lit;
 }
 
-// Narrowing of a reference used as a condition.
 export function narrowByTruthiness(t: Type, assumeTrue: boolean): Type {
   const out: Member[] = [];
   for (const m of t) {

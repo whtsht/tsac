@@ -142,7 +142,6 @@ function varKey(sym: VarSym): string {
   return "" + sym.id;
 }
 
-// Key of the reference `x.length` for a string or array variable x
 function lengthKey(sym: VarSym): string {
   return sym.id + ".length";
 }
@@ -235,7 +234,6 @@ function unparen(e: Expr): Expr {
   return cur;
 }
 
-// The variable a reference expression denotes, if it can be narrowed.
 function refSym(cx: Cx, e: Expr): VarSym | undefined {
   const u = unparen(e);
   if (u.kind !== "Ident") return undefined;
@@ -265,7 +263,6 @@ function narrowRef(cx: Cx, e: Expr): Ref | undefined {
   return { key: varKey(sym), sym: sym, declared: sym.declared };
 }
 
-// Whether the expression assigns to a variable with the given name.
 function assignsTo(e: Expr, name: string): boolean {
   switch (e.kind) {
     case "Num":
@@ -325,7 +322,6 @@ function notType(t: Type): Type {
   return BOOLEAN;
 }
 
-// Resolves an assignment target to a writable variable.
 function writableVar(cx: Cx, target: Expr): VarSym | undefined {
   if (target.kind !== "Ident") {
     report(cx, target.pos, "assignment to properties or elements is not supported");
@@ -542,7 +538,6 @@ function toStr(cx: Cx, r: Checked, pos: number): TExpr {
   return { k: "tostr", e: r.e };
 }
 
-// Whether the type can be the element type of an array: number, boolean, string or an array type.
 function isElementType(t: Type): boolean {
   if (t.length === 0) return false;
   return isNumberType(t) || isBooleanType(t) || isStringType(t) || arrayElem(t) !== undefined;
@@ -674,7 +669,6 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       const l = checkExpr(cx, e.left, env, false);
       const r = checkExpr(cx, e.right, env, false);
       if (op === "<" || op === "<=" || op === ">" || op === ">=") {
-        // Both operands are numbers, or both are strings (compared by UTF-16 code units)
         const bothStr = l.rep === "str" && r.rep === "str";
         if (l.rep === "arr" || r.rep === "arr") {
           report(cx, e.pos, "relational comparison of arrays is not supported");
@@ -758,7 +752,6 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
   }
 }
 
-// Boolean operators in a value position: check as a condition, then join both outcomes.
 function condAsValue(cx: Cx, e: Expr, env: Env): Checked {
   const c = checkCond(cx, e, env);
   const joined = joinEnvs([c.t, c.f]);
@@ -801,7 +794,6 @@ function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResu
   return { e: { k: "cmp", op: op, l: l.e, r: r.e, rep: l.rep }, ty: BOOLEAN, t: t, f: f };
 }
 
-// Checks a boolean expression and returns the environments in which it is true and false.
 function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
   if (e.kind === "Paren") return checkCond(cx, e.expr, env);
   if (e.kind === "Bool") {
@@ -866,7 +858,6 @@ function checkBlock(cx: Cx, stmts: Stmt[], env: Env, out: TStmt[]): Env {
   return cur;
 }
 
-// Body of if/while/for: a block's statements are placed directly in the list.
 function checkBody(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
   if (s.kind === "Block") return checkBlock(cx, s.body, env, out);
   return checkStmt(cx, s, env, out);

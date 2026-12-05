@@ -1,5 +1,3 @@
-// Compiles TypeScript source text to C source text.
-
 import { check } from "./checker.ts";
 import { Diag } from "./diag.ts";
 import { emitC } from "./emit.ts";

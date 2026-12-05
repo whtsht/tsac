@@ -638,7 +638,6 @@ function parseFor(st: ParseState): Stmt {
   if (isKeyword(st, "await")) err(st, cur(st).pos, "for await is not supported");
   expectPunct(st, "(");
   if (st.failed) return { kind: "Empty", pos: pos };
-  // for (const x of e)
   if ((isKeyword(st, "const") || isKeyword(st, "let")) && next(st).kind === "ident") {
     const after = st.toks[st.i + 2];
     if (after !== undefined && after.kind === "ident" && (after.text === "of" || after.text === "in")) {

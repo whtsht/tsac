@@ -1682,7 +1682,8 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       if (tgt === undefined) return errorResult();
       if (!isNumberType(tgt.current)) {
         report(cx, e.pos, "An arithmetic operand must be of type 'number'.");
-      } else if (repOfType(tgt.declared) !== "f64") {
+      } else if (repOfType(tgt.declared) !== "f64" || !assignable(NUMBER, tgt.declared)) {
+        // tsc accepts ++ on a literal type such as 0 | 1, whose result need not be one of the literals
         const what = tgt.sym === undefined ? "properties" : "variables";
         report(cx, e.pos, e.op + " is only supported on " + what + " declared as 'number'");
       }
@@ -1745,7 +1746,21 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
         checkExpr(cx, e.value, env, false);
         return errorResult();
       }
-      if (e.op === "+=" && repOfType(tgt.declared) === "str") {
+      // tsc accepts compound assignments to literal types such as 0 | 1, whose results need not be one
+      // of the literals
+      const result = e.op === "+=" && repOfType(tgt.declared) === "str" ? STRING : NUMBER;
+      if (isNumberType(tgt.current) || result === STRING) {
+        if (!assignable(result, tgt.declared)) {
+          const what = tgt.sym === undefined ? "a property" : "a variable";
+          report(
+            cx,
+            e.pos,
+            "compound assignment to " + what + " of type '" + typeToString(tgt.declared) + "' is not " +
+              "supported (the result need not be one of its literal types)",
+          );
+        }
+      }
+      if (result === STRING) {
         const v = checkExpr(cx, e.value, env, false);
         afterAssign(cx, env, tgt, assignmentReduced(tgt.declared, STRING));
         return {

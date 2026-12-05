@@ -379,7 +379,8 @@ function block(st: EmitState, body: TStmt[]): void {
 function stmt(st: EmitState, s: TStmt): void {
   switch (s.k) {
     case "decl":
-      line(st, cType(repOfType(s.sym.declared)) + " " + s.sym.cname + " = " + expr(st, s.init) + ";");
+      if (s.sym.global) line(st, s.sym.cname + " = " + expr(st, s.init) + ";");
+      else line(st, cType(repOfType(s.sym.declared)) + " " + s.sym.cname + " = " + expr(st, s.init) + ";");
       return;
     case "expr":
       line(st, "(void)" + expr(st, s.e) + ";");
@@ -454,6 +455,8 @@ function signature(fn: FuncSym): string {
 
 export function emitC(prog: TProgram): string {
   const st: EmitState = { out: [], indent: 0, nextTemp: 0, strings: new Map(), stringDecls: [] };
+  // The garbage collector scans global variables, so the values they hold stay alive
+  for (const g of prog.globals) line(st, "static " + cType(repOfType(g.declared)) + " " + g.cname + ";");
   for (const f of prog.funcs) line(st, signature(f.sym) + ";");
   for (const f of prog.funcs) {
     line(st, "");

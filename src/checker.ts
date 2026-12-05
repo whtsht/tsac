@@ -82,12 +82,29 @@ interface Cx {
   dry: number;
   scope: Scope;
   loops: LoopCtx[];
-  inFunc: boolean;
+  // Name of the function whose body is being checked; undefined for the top-level code
+  func: string | undefined;
+  // For the check of top-level calls (checkTopLevelCalls): the position of each top-level
+  // variable (by VarSym.id) among the top-level declarations, the number of top-level declarations
+  // checked so far, the top-level variables each function reads, the functions each function
+  // calls, and the calls in the top-level code
+  topOrder: Map<number, number>;
+  topDone: number;
+  reads: Map<string, VarSym[]>;
+  calls: Map<string, string[]>;
+  topCalls: TopCall[];
   // Return type of the current function; undefined means void
   ret: Type | undefined;
   nextId: number;
   // Declaration positions (VarSym.declPos) of variables that are assigned after their declaration
   assigned: Map<string, boolean>;
+}
+
+// A call in the top-level code; done is Cx.topDone at the call
+interface TopCall {
+  callee: string;
+  pos: number;
+  done: number;
 }
 
 interface Checked {
@@ -216,6 +233,7 @@ function newVarSym(cx: Cx, name: string, isConst: boolean, isTopLevel: boolean, 
     declPos: declPos,
     alias: undefined,
     keyName: undefined,
+    global: false,
   };
 }
 
@@ -234,10 +252,9 @@ function predeclare(cx: Cx, scope: Scope, stmts: Stmt[], isTopLevel: boolean): v
       report(cx, s.pos, "Cannot redeclare block-scoped variable '" + s.name + "'.");
       continue;
     }
-    scope.names.set(s.name, {
-      k: "var",
-      sym: newVarSym(cx, s.name, s.decl === "const", isTopLevel, s.pos),
-    });
+    const sym = newVarSym(cx, s.name, s.decl === "const", isTopLevel, s.pos);
+    scope.names.set(s.name, { k: "var", sym: sym });
+    if (isTopLevel) cx.topOrder.set(sym.id, cx.topOrder.size);
   }
 }
 
@@ -531,8 +548,8 @@ function writableVar(cx: Cx, target: Expr): VarSym | undefined {
     report(cx, target.pos, "Block-scoped variable '" + target.name + "' used before its declaration.");
     return undefined;
   }
-  if (sym.isTopLevel && cx.inFunc) {
-    report(cx, target.pos, "referencing top-level variables from functions is not supported yet");
+  if (sym.isTopLevel && cx.func !== undefined && !sym.isConst) {
+    report(cx, target.pos, "referencing top-level 'let' variables from functions is not supported yet");
     return undefined;
   }
   if (sym.isConst) {
@@ -565,9 +582,17 @@ function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
     report(cx, pos, "Block-scoped variable '" + name + "' used before its declaration.");
     return errorResult();
   }
-  if (sym.isTopLevel && cx.inFunc) {
-    report(cx, pos, "referencing top-level variables from functions is not supported yet");
-    return errorResult();
+  if (sym.isTopLevel && cx.func !== undefined) {
+    // A const cannot be assigned, so calls cannot change its value; a let would need the narrowing
+    // of the top-level code to be discarded at calls, which tsc does not do
+    if (!sym.isConst) {
+      report(cx, pos, "referencing top-level 'let' variables from functions is not supported yet");
+      return errorResult();
+    }
+    sym.global = true;
+    const reads = cx.reads.get(cx.func);
+    if (reads === undefined) cx.reads.set(cx.func, [sym]);
+    else reads.push(sym);
   }
   const ty = typeOfVar(env, sym);
   if (ty.length === 0 && sym.declared.length > 0) {
@@ -647,6 +672,12 @@ function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
     return errorResult();
   }
   const fn = b.fn;
+  if (cx.func === undefined) cx.topCalls.push({ callee: fn.name, pos: e.pos, done: cx.topDone });
+  else {
+    const calls = cx.calls.get(cx.func);
+    if (calls === undefined) cx.calls.set(cx.func, [fn.name]);
+    else calls.push(fn.name);
+  }
   if (e.args.length !== fn.params.length) {
     report(cx, e.pos, "Expected " + fn.params.length + " arguments, but got " + e.args.length + ".");
     return errorResult();
@@ -1540,6 +1571,8 @@ function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
   }
   sym.declared = declared;
   sym.ready = true;
+  const order = cx.topOrder.get(sym.id);
+  if (order !== undefined) cx.topDone = order + 1;
   setVar(env, sym, assignmentReduced(declared, init.ty));
   out.push({ k: "decl", sym: sym, init: coerceTo(init, declared) });
   return env;
@@ -1797,7 +1830,7 @@ function checkFunctionBody(cx: Cx, top: Scope, f: FuncDecl): TFunc | undefined {
   const scope: Scope = { names: new Map(), parent: top };
   for (const p of fn.params) scope.names.set(p.name, { k: "var", sym: p });
   cx.scope = scope;
-  cx.inFunc = true;
+  cx.func = f.name;
   cx.ret = fn.ret;
   predeclare(cx, scope, f.body, false);
   const body: TStmt[] = [];
@@ -1825,7 +1858,7 @@ function checkFunctionBody(cx: Cx, top: Scope, f: FuncDecl): TFunc | undefined {
     }
   }
   cx.scope = top;
-  cx.inFunc = false;
+  cx.func = undefined;
   cx.ret = undefined;
   return { sym: fn, body: body };
 }
@@ -1844,7 +1877,12 @@ function checkProgram(stmts: Stmt[], diags: Diag[], assigned: Map<string, boolea
     dry: dry,
     scope: top,
     loops: [],
-    inFunc: false,
+    func: undefined,
+    topOrder: new Map(),
+    topDone: 0,
+    reads: new Map(),
+    calls: new Map(),
+    topCalls: [],
     ret: undefined,
     nextId: 0,
     assigned: assigned,
@@ -1862,5 +1900,51 @@ function checkProgram(stmts: Stmt[], diags: Diag[], assigned: Map<string, boolea
     const f = checkFunctionBody(cx, top, s);
     if (f !== undefined) funcs.push(f);
   }
-  return { funcs: funcs, main: main };
+  checkTopLevelCalls(cx);
+  const globals: VarSym[] = [];
+  for (const b of top.names.values()) {
+    if (b.k === "var" && b.sym.global) globals.push(b.sym);
+  }
+  return { funcs: funcs, main: main, globals: globals };
+}
+
+// tsc does not report a call from the top-level code to a function that reads a top-level const
+// whose declaration has not run yet; JavaScript then throws a ReferenceError (TDZ). tsac rejects
+// the call instead: every top-level variable that the callee reads, directly or through the
+// functions it calls, must be declared before the call. Top-level declarations are not inside
+// loops or conditions, so a call after a declaration in the source runs after it.
+function checkTopLevelCalls(cx: Cx): void {
+  const reported = new Map<number, boolean>();
+  for (const c of cx.topCalls) {
+    if (reported.has(c.pos)) continue;
+    const v = readBeforeDeclaration(cx, c);
+    if (v === undefined) continue;
+    reported.set(c.pos, true);
+    report(
+      cx,
+      c.pos,
+      "'" + c.callee + "' can read '" + v.name + "' before its declaration has run (JavaScript throws a " +
+        "ReferenceError); tsac requires the declaration to come before the call",
+    );
+  }
+}
+
+function readBeforeDeclaration(cx: Cx, c: TopCall): VarSym | undefined {
+  const seen = new Map<string, boolean>();
+  seen.set(c.callee, true);
+  const work = [c.callee];
+  for (let i = 0; i < work.length; i++) {
+    const f = work[i];
+    if (f === undefined) break;
+    for (const v of cx.reads.get(f) ?? []) {
+      const order = cx.topOrder.get(v.id);
+      if (order !== undefined && order >= c.done) return v;
+    }
+    for (const g of cx.calls.get(f) ?? []) {
+      if (seen.has(g)) continue;
+      seen.set(g, true);
+      work.push(g);
+    }
+  }
+  return undefined;
 }

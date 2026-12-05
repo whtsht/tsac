@@ -2,9 +2,12 @@
 #include "tsac.h"
 
 #include <gc.h>
+#include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 // ---- Output buffer for stdout ----
@@ -344,6 +347,58 @@ _Noreturn void tsac_throw(const char *kind, const char *message) {
   exit(1);
 }
 
+// ---- Stack overflow ----
+// V8 throws "RangeError: Maximum call stack size exceeded" when the stack is exhausted. A stack
+// overflow in the native program is a SIGSEGV at an address below the stack; the handler runs on an
+// alternate signal stack and reports the same uncaught exception. The handler ends the process
+// because nothing can catch the exception (try/catch is not supported). The maximum depth differs
+// from V8's, which depends on V8's frame sizes.
+
+// Address near the start of the main thread's stack, and the lowest address the stack may grow to
+// (NULL when the stack size is unlimited)
+static uintptr_t stack_top;
+static uintptr_t stack_bottom;
+static char alt_stack[65536];
+
+static void on_segv(int sig, siginfo_t *info, void *context) {
+  (void)sig;
+  (void)context;
+  uintptr_t addr = (uintptr_t)info->si_addr;
+  // The guard area below the stack is at most a few pages; 1 MiB of margin covers large frames
+  if (addr < stack_top && (stack_bottom == 0 || addr + (1u << 20) >= stack_bottom)) {
+    // Only async-signal-safe functions: out_flush and the message use write(2)
+    out_flush();
+    static const char msg[] = "error: Uncaught RangeError: Maximum call stack size exceeded\n";
+    ssize_t n = write(2, msg, sizeof msg - 1);
+    (void)n;
+    _exit(1);
+  }
+  // Any other fault is a bug in tsac: the default action reports it when the instruction runs again
+  signal(SIGSEGV, SIG_DFL);
+}
+
+static void install_stack_overflow_handler(void) {
+  char here;
+  stack_top = (uintptr_t)&here;
+  struct rlimit rl;
+  if (getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur < stack_top) {
+    stack_bottom = stack_top - (uintptr_t)rl.rlim_cur;
+  }
+  stack_t ss;
+  ss.ss_sp = alt_stack;
+  ss.ss_size = sizeof alt_stack;
+  ss.ss_flags = 0;
+  struct sigaction sa;
+  memset(&sa, 0, sizeof sa);
+  sa.sa_sigaction = on_segv;
+  sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+  sigemptyset(&sa.sa_mask);
+  if (sigaltstack(&ss, NULL) != 0 || sigaction(SIGSEGV, &sa, NULL) != 0) {
+    fputs("tsac: cannot install the stack overflow handler\n", stderr);
+    exit(2);
+  }
+}
+
 // ---- console.log ----
 
 void tsac_log_begin(void) {}
@@ -428,6 +483,8 @@ int main(void) {
   GC_INIT();
   // Collector warnings (e.g. about large allocations) would add output a JavaScript program does not produce
   GC_set_warn_proc(GC_ignore_warn_proc);
+  // After GC_INIT, which may install SIGSEGV handlers of its own while it probes memory
+  install_stack_overflow_handler();
   tsac_main();
   out_flush();
   return 0;

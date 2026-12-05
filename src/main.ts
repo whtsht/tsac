@@ -8,6 +8,9 @@ import { args, dirOfModule, exit, printErr, readTextFile, runCommand, writeTextF
 
 // Flags required for JavaScript number semantics: -ffp-contract=off forbids fused multiply-add,
 // which would round differently from separate IEEE 754 operations.
+// -fno-optimize-sibling-calls keeps a stack frame for every call, as V8 does (it does not eliminate
+// tail calls); otherwise unbounded recursion in a tail call would loop forever instead of throwing a
+// RangeError when the stack is exhausted.
 // -Werror=sequence-point makes the build fail when the C compiler detects an expression whose
 // evaluation order is undefined; such output would be a bug in the emitter.
 const CFLAGS: string[] = [
@@ -15,6 +18,7 @@ const CFLAGS: string[] = [
   "-O2",
   "-ffp-contract=off",
   "-fno-fast-math",
+  "-fno-optimize-sibling-calls",
   "-Werror=sequence-point",
 ];
 

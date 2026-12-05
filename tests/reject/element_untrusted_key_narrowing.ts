@@ -1,6 +1,6 @@
-// error: reading an element narrowed to 'number' is not supported here
+// error: reading a property narrowed to '0' is not supported here
 // tsc: accept
-// i has tsc's type 0 but the value 1, so tsc records the typeof check of a[1] for a[0]
+// i would have tsc's type 0 but the value 1, so tsc would record the typeof check of a[1] for a[0]
 interface Box {
   n: number;
 }

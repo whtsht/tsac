@@ -109,6 +109,49 @@ function literalComment(v: string): string {
   return out + '"';
 }
 
+// A C string literal holding the UTF-8 encoding of v. Characters other than printable ASCII are
+// written as octal escapes; '?' is escaped so that no trigraph forms. A lone surrogate is encoded as
+// U+FFFD.
+function cString(v: string): string {
+  let out = '"';
+  let i = 0;
+  while (i < v.length) {
+    let c = v.charCodeAt(i);
+    i += 1;
+    if (c === 34 || c === 92 || c === 63) {
+      out += "\\" + v.slice(i - 1, i);
+      continue;
+    }
+    if (c >= 32 && c < 127) {
+      out += v.slice(i - 1, i);
+      continue;
+    }
+    if (c >= 0xd800 && c < 0xdc00 && i < v.length) {
+      const d = v.charCodeAt(i);
+      if (d >= 0xdc00 && d < 0xe000) {
+        c = 0x10000 + (c - 0xd800) * 1024 + (d - 0xdc00);
+        i += 1;
+      }
+    }
+    if (c >= 0xd800 && c < 0xe000) c = 0xfffd;
+    const bytes: number[] = [];
+    if (c < 0x80) bytes.push(c);
+    else if (c < 0x800) bytes.push(0xc0 + Math.floor(c / 64), 0x80 + c % 64);
+    else if (c < 0x10000) {
+      bytes.push(0xe0 + Math.floor(c / 4096), 0x80 + Math.floor(c / 64) % 64, 0x80 + c % 64);
+    } else {
+      bytes.push(
+        0xf0 + Math.floor(c / 262144),
+        0x80 + Math.floor(c / 4096) % 64,
+        0x80 + Math.floor(c / 64) % 64,
+        0x80 + c % 64,
+      );
+    }
+    for (const b of bytes) out += "\\" + Math.floor(b / 64) + Math.floor(b / 8) % 8 + b % 8;
+  }
+  return out + '"';
+}
+
 function hex4(c: number): string {
   const digits = "0123456789abcdef";
   let out = "";
@@ -186,14 +229,16 @@ function layoutNumber(st: EmitState, layout: Layout): number {
 }
 
 // Address of property `name` of the object in the C variable obj, whose static type has the given
-// layout: direct when the object has that layout, otherwise looked up in the object's shape
-function fieldAddr(st: EmitState, obj: string, layout: Layout, name: string, rep: Rep): string {
-  const n = layoutNumber(st, layout);
+// layout: direct when the object has that layout, otherwise looked up in the object's shape. Without
+// a layout (a union of object types) the property is always looked up.
+function fieldAddr(st: EmitState, obj: string, layout: Layout | undefined, name: string, rep: Rep): string {
   const ct = cType(rep);
+  const lookup = "(" + ct + "*)((char*)" + obj + " + tsac_shape_offset(" + obj + "->shape, " +
+    propName(st, name) + "))";
+  if (layout === undefined) return lookup;
+  const n = layoutNumber(st, layout);
   return "(" + obj + "->shape == &tsac_shape_" + n + " ? &((TsObj_" + n + "*)" + obj + ")->" +
-    fieldName(name) +
-    " : (" + ct + "*)((char*)" + obj + " + tsac_shape_offset(" + obj + "->shape, " + propName(st, name) +
-    ")))";
+    fieldName(name) + " : " + lookup + ")";
 }
 
 // An assignment target as a C lvalue. For a property, `pre` declares temporaries that evaluate the
@@ -390,8 +435,8 @@ function expr(st: EmitState, e: TExpr): string {
     case "cast": {
       let mask = 0;
       for (const t of e.tags) mask += Math.pow(2, t);
-      const arrType = e.arrType === undefined ? "NULL" : '"' + e.arrType + '"';
-      const target = '"' + e.target + '"';
+      const arrType = e.arrType === undefined ? "NULL" : cString(e.arrType);
+      const target = cString(e.target);
       if (repOf(e.e) === "arr") {
         return "tsac_check_arr(" + expr(st, e.e) + ", " + arrType + ", " + target + ")";
       }
@@ -414,7 +459,7 @@ function expr(st: EmitState, e: TExpr): string {
       // Elements are stored by separate statements, so they are evaluated in order
       const t = temp(st);
       let code = "({ TsArray* " + t + " = tsac_arr_new(" + e.elems.length + ", sizeof(" + cType(e.elem) +
-        "), " + (hasPointers(e.elem) ? "true" : "false") + ', "' + e.elemType + '"); ';
+        "), " + (hasPointers(e.elem) ? "true" : "false") + ", " + cString(e.elemType) + "); ";
       let i = 0;
       for (const x of e.elems) {
         code += elemRef(t, e.elem, "" + i) + " = " + expr(st, x) + "; ";
@@ -583,7 +628,43 @@ function stmt(st: EmitState, s: TStmt): void {
       block(st, s.body);
       line(st, "}");
       return;
+    case "switch":
+      switchStmt(st, s);
+      return;
   }
+}
+
+// The number of the clause that control enters is computed first, so that the case expressions are
+// compared in clause order whatever the position of the default clause; a C switch on that number
+// keeps the fallthrough and break behavior. With no matching clause the number is -1.
+function switchStmt(st: EmitState, s: TStmt & { k: "switch" }): void {
+  const sel = temp(st);
+  let dflt = -1;
+  for (let i = 0; i < s.tests.length; i++) {
+    if (s.tests[i] === undefined) dflt = i;
+  }
+  line(st, "{");
+  st.indent += 1;
+  line(st, cType(repOfType(s.sym.declared)) + " " + s.sym.cname + " = " + expr(st, s.init) + ";");
+  line(st, "int " + sel + " = " + dflt + ";");
+  let first = true;
+  for (let i = 0; i < s.tests.length; i++) {
+    const test = s.tests[i];
+    if (test === undefined) continue;
+    line(st, (first ? "if (" : "else if (") + expr(st, test) + ") " + sel + " = " + i + ";");
+    first = false;
+  }
+  line(st, "switch (" + sel + ") {");
+  if (s.exhaustive) line(st, "default: tsac_unreachable();");
+  for (let i = 0; i < s.bodies.length; i++) {
+    // The braces give every label a statement, also when the body is empty
+    line(st, "case " + i + ": {");
+    block(st, s.bodies[i] ?? []);
+    line(st, "}");
+  }
+  line(st, "}");
+  st.indent -= 1;
+  line(st, "}");
 }
 
 function signature(fn: FuncSym): string {

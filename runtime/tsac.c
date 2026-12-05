@@ -177,6 +177,8 @@ static _Noreturn void internal_error(const char *what) {
   abort();
 }
 
+_Noreturn void tsac_unreachable(void) { internal_error("no case of an exhaustive switch matched"); }
+
 static void *gc_alloc(size_t size, bool has_pointers) {
   void *p = has_pointers ? GC_MALLOC(size) : GC_MALLOC_ATOMIC(size);
   if (p == NULL) {

@@ -130,6 +130,9 @@ uint32_t tsac_arr_checked_index(TsArray *a, double i);
 
 // Reports an uncaught exception the way Deno does and exits with code 1.
 _Noreturn void tsac_throw(const char *kind, const char *message);
+// Reached when no case of a switch that the checker has proven exhaustive matches; aborts with an
+// internal error.
+_Noreturn void tsac_unreachable(void);
 
 // console.log: tsac_log_begin, then one call per argument separated by tsac_log_sep, then tsac_log_end
 void tsac_log_begin(void);

@@ -1,6 +1,7 @@
-// error: tsc names the element by the literal type of the index
+// error: reading 'length' narrowed to '1' is not supported here
 // tsc: accept
-// tsc keeps `a.length: 1` after the push, so `i` has type 1 while its value is 2; a[i] is not a[1]
+// tsc keeps `a.length: 1` after the push, so `i` would have type 1 while its value is 2, and tsc
+// would name a[i] as a[1]
 const a: number[] = [5];
 if (a.length === 1) {
   a.push(6);

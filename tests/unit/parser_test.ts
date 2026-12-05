@@ -9,6 +9,8 @@ function ty(t: TypeNode): string {
   if (t.kind === "TArray") return ty(t.elem) + "[]";
   if (t.kind === "TRef") return t.name;
   if (t.kind === "TObject") return "{" + t.props.map((p) => p.name + ":" + ty(p.type)).join(" ") + "}";
+  if (t.kind === "TStr") return JSON.stringify(t.value);
+  if (t.kind === "TNum" || t.kind === "TBool") return String(t.value);
   return "(" + t.types.map(ty).join("|") + ")";
 }
 
@@ -78,6 +80,13 @@ function st(s: Stmt): string {
       return "(" + (s.isInterface ? "interface" : "type") + " " + s.name + " " + ty(s.type) + ")";
     case "Empty":
       return "(empty)";
+    case "Switch":
+      return "(switch " + ex(s.disc) +
+        s.clauses.map((c) =>
+          " (" + (c.test ? "case " + ex(c.test) : "default") + c.body.map((b) => " " + st(b)).join("") + ")"
+        )
+          .join("") +
+        ")";
   }
 }
 
@@ -129,6 +138,10 @@ Deno.test("statements", () => {
     "(for (let i 0) (< i n) (+= i 1) {(continue)})\n(for _ _ _ (break))",
   );
   assertEquals(p("for (const v of xs) { while (v) break; }"), "(for-of const v xs {(while v (break))})");
+  assertEquals(
+    p("switch (x.k) { case 'a': case -1: f(); break; default: { let y = 1; } } switch (x) {}"),
+    '(switch (. x k) (case "a") (case (- 1) (call f) (break)) (default {(let y 1)}))\n(switch x)',
+  );
 });
 
 Deno.test("code relying on automatic semicolon insertion is rejected", () => {
@@ -167,7 +180,10 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "x!;",
       "null;",
       "class A {}",
-      "switch (x) {}",
+      "switch (x) { case 1: let y = 1; }",
+      "switch (x) { default: break; default: }",
+      "switch (x) { x; }",
+      "switch (x) { case 1: continue; }",
       "throw x;",
       "try {} catch {}",
       "function f(x): void {}",
@@ -211,4 +227,5 @@ Deno.test("type syntax", () => {
   assertEquals(p("let a: (number | undefined)[][] = b;"), "(let a:(number|undefined)[][] b)");
   assertEquals(rejects("let a: null = b;"), true);
   assertEquals(rejects("let a: Array<number> = b;"), true);
+  assertEquals(p('type K = "a" | 1 | -2 | true;'), '(type K ("a"|1|-2|true))');
 });

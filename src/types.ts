@@ -126,14 +126,193 @@ export function assignableCovariant(s: Type, t: Type): boolean {
 // levels.
 export type Narrowing =
   | { k: "none" }
-  | { k: "eq"; key: string; declared: Type; value: Type; isEq: boolean }
-  | { k: "truthy"; key: string; declared: Type }
+  // The reference with this key and declared type is narrowed by `how` when the condition holds
+  | { k: "ref"; key: string; declared: Type; how: Narrow }
   | { k: "not"; n: Narrowing }
   | { k: "and"; l: Narrowing; r: Narrowing }
   | { k: "or"; l: Narrowing; r: Narrowing }
   | { k: "both"; a: Narrowing; b: Narrowing }
-  | { k: "typeof"; key: string; declared: Type; name: string; isEq: boolean }
   | { k: "alias"; n: Narrowing };
+
+// How one reference is narrowed (tsc's narrowType for one reference and one outcome):
+// "eq": `ref === value` (isEq) or `ref !== value`; "typeof": `typeof ref === name` or its negation;
+// "truthy": the reference is truthy or falsy; "clause": the reference is the discriminant of a switch
+// and control enters the clauses start..end-1 from the switch (see narrowBySwitch); "disc": the
+// reference is an object whose property `prop`, a discriminant, is narrowed by `how`.
+// For "eq", `sound` is a type that contains the compared value; tsc's type `value` can be narrower
+// (see soundNarrow).
+export type Narrow =
+  | { k: "eq"; value: Type; isEq: boolean; sound: Type }
+  | { k: "typeof"; name: string; isEq: boolean }
+  | { k: "truthy"; truthy: boolean }
+  | { k: "clause"; types: Type[]; start: number; end: number }
+  | { k: "disc"; prop: string; how: Narrow };
+
+// The narrowing for the other outcome of the same condition. A switch clause has no other outcome; its
+// narrowing is never negated.
+export function negateNarrow(n: Narrow): Narrow {
+  switch (n.k) {
+    case "eq":
+      return { k: "eq", value: n.value, isEq: !n.isEq, sound: n.sound };
+    case "typeof":
+      return { k: "typeof", name: n.name, isEq: !n.isEq };
+    case "truthy":
+      return { k: "truthy", truthy: !n.truthy };
+    case "clause":
+      return n;
+    case "disc":
+      return { k: "disc", prop: n.prop, how: negateNarrow(n.how) };
+  }
+}
+
+// The narrowing by the types that contain the compared values. An operand of `===` is read for its
+// tag only, so its type can be tsc's narrowed type, which the checker otherwise accepts only where it
+// contains the value. Narrowing by such a type can remove the member the value belongs to: `x !== y`
+// removes the unit type of y from x, `x === y` keeps the members of x comparable to y, and comparing
+// a discriminant selects members by the literal.
+export function soundNarrow(n: Narrow): Narrow {
+  switch (n.k) {
+    case "eq":
+      return { k: "eq", value: n.sound, isEq: n.isEq, sound: n.sound };
+    case "disc":
+      return { k: "disc", prop: n.prop, how: soundNarrow(n.how) };
+    default:
+      return n;
+  }
+}
+
+export function applyNarrow(t: Type, n: Narrow): Type {
+  switch (n.k) {
+    case "eq":
+      return narrowByEquality(t, n.value, n.isEq);
+    case "typeof":
+      return narrowByTypeof(t, n.name, n.isEq);
+    case "truthy":
+      return narrowByTruthiness(t, n.truthy);
+    case "clause":
+      return narrowBySwitch(t, n.types, n.start, n.end);
+    case "disc":
+      return narrowByDiscriminant(t, n.prop, n.how);
+  }
+}
+
+// The union of the types of property `name` in every member of t (tsc's getTypeOfPropertyOfType on a
+// union); undefined when a member is not an object type or lacks the property
+export function propertyType(t: Type, name: string): Type | undefined {
+  let out: Type = [];
+  for (const m of t) {
+    if (m.k !== "obj") return undefined;
+    const p = findProp(m.obj, name);
+    if (p === undefined) return undefined;
+    out = union(out, p.type);
+  }
+  return out;
+}
+
+// tsc's isLiteralType: boolean, a unit type, or a union of unit types
+export function isLiteralTypeTsc(t: Type): boolean {
+  if (t.length === 0) return false;
+  for (const m of t) {
+    if (!isUnitMember(m)) return false;
+  }
+  return true;
+}
+
+function isUnitMember(m: Member): boolean {
+  return m.k === "bool" || m.k === "undef" || isLiteralMember(m);
+}
+
+// tsc's isDiscriminantProperty for the declared type t of a reference: t is a union, and among its
+// object members that have the property (members without it make the property partial, which tsc
+// allows here), the property types are not all identical and at least one is a literal type
+export function isDiscriminantProperty(t: Type, name: string): boolean {
+  if (t.length < 2) return false;
+  let first: Type | undefined = undefined;
+  let uniform = true;
+  let literal = false;
+  for (const m of t) {
+    if (m.k !== "obj") continue;
+    const p = findProp(m.obj, name);
+    if (p === undefined) continue;
+    if (first === undefined) first = p.type;
+    else if (!typeEquals(first, p.type)) uniform = false;
+    if (isLiteralTypeTsc(p.type)) literal = true;
+  }
+  return !uniform && literal;
+}
+
+// tsc's narrowTypeByDiscriminant: the property type of the whole union is narrowed, and the members
+// whose own property type is comparable to the result are kept. When some member lacks the property,
+// tsc finds no property type and does not narrow.
+function narrowByDiscriminant(t: Type, prop: string, how: Narrow): Type {
+  const whole = propertyType(t, prop);
+  if (whole === undefined) return t;
+  const narrowed = applyNarrow(whole, how);
+  const out: Member[] = [];
+  for (const m of t) {
+    if (m.k !== "obj") continue;
+    const p = findProp(m.obj, prop);
+    if (p === undefined || p.type.length === 0 || narrowed.length === 0) continue;
+    if (typesComparable(narrowed, p.type)) out.push(m);
+  }
+  return out;
+}
+
+// tsc's areTypesComparable for the members tsac supports
+export function typesComparable(a: Type, b: Type): boolean {
+  for (const x of a) {
+    for (const y of b) {
+      if (membersComparable(x, y)) return true;
+    }
+  }
+  return false;
+}
+
+// tsc's narrowTypeBySwitchOnDiscriminant. `types` are the types of the case expressions in clause
+// order, with never for the default clause; control enters the clauses start..end-1 directly from the
+// switch (start === end: no case matches and there is no default clause).
+export function narrowBySwitch(t: Type, types: Type[], start: number, end: number): Type {
+  const clauseTypes = types.slice(start, end);
+  let hasDefault = start === end;
+  let disc: Type = [];
+  for (const c of clauseTypes) {
+    if (c.length === 0) hasDefault = true;
+    disc = union(disc, c);
+  }
+  const caseType = disc.length === 0 ? [] : narrowByEquality(t, disc, true);
+  if (!hasDefault) return caseType;
+  // Unit members that are the type of some case expression are removed
+  const defaultType: Member[] = [];
+  for (const m of t) {
+    let matched = false;
+    if (isUnitMember(m)) {
+      for (const c of types) {
+        const only = c[0];
+        if (c.length === 1 && only !== undefined && memberEquals(only, m)) matched = true;
+      }
+    }
+    if (!matched) defaultType.push(m);
+  }
+  return union(caseType, defaultType);
+}
+
+// tsc's isExhaustiveSwitchStatement: the discriminant has a literal type, every case expression has a
+// unit type, and every member of the discriminant's type is the type of a case expression
+export function isExhaustiveSwitch(t: Type, types: Type[]): boolean {
+  if (!isLiteralTypeTsc(t) || types.length === 0) return false;
+  for (const c of types) {
+    if (c.length > 1 || (c.length === 1 && !isLiteralTypeTsc(c))) return false;
+  }
+  for (const m of t) {
+    let found = false;
+    for (const c of types) {
+      const only = c[0];
+      if (only !== undefined && memberEquals(only, m)) found = true;
+    }
+    if (!found) return false;
+  }
+  return true;
+}
 
 export const NUMBER: Type = [{ k: "num", lit: undefined }];
 export const BOOLEAN: Type = [{ k: "bool", lit: false }, { k: "bool", lit: true }];

@@ -7,11 +7,13 @@
 // Iterations used to compute a loop fixed point run in "dry" mode: their diagnostics are discarded
 // and only the final pass reports errors and produces IR.
 //
-// Besides variables, tsc narrows property references such as `a.length`. An assignment to `a`
-// discards that narrowing, but a call such as `a.push(1)` does not, although it changes the length.
-// tsac reproduces this so that it rejects the comparisons tsc rejects. A narrowed `length` type can
-// therefore be wrong about the run-time value; such types only affect which programs are rejected,
-// never the generated code.
+// Besides variables, tsc narrows property references such as `a.length` and `o.p`. An assignment to
+// `a` discards that narrowing, but a call such as `a.push(1)` does not, although it changes the
+// length. tsac reproduces this so that it rejects the comparisons tsc rejects, and keeps a second set
+// of narrowings that describe the values (Env.sound). A read is accepted only where tsc's narrowed
+// type contains every value of the sound type, so the type of every accepted expression contains its
+// value. This includes literal types: a discriminant's literal selects an object's member, and an
+// exhaustive switch makes the code after it unreachable.
 //
 // tsc also narrows through a `const` whose initializer is a condition (`const c = x === 1; if (c)`
 // narrows x), but only references it considers constant: `const` variables, and parameters and `let`
@@ -24,6 +26,7 @@ import { numberToString } from "./sys.ts";
 import {
   CmpOp,
   FuncSym,
+  hasSideEffect,
   Layout,
   LValue,
   Rep,
@@ -35,6 +38,7 @@ import {
   VarSym,
 } from "./tir.ts";
 import {
+  applyNarrow,
   arrayElem,
   arrayOf,
   assignable,
@@ -49,18 +53,23 @@ import {
   findProp,
   hasMember,
   isBooleanType,
+  isDiscriminantProperty,
+  isExhaustiveSwitch,
+  isLiteralTypeTsc,
   isNumberType,
   Member,
-  narrowByEquality,
+  Narrow,
   narrowByTruthiness,
-  narrowByTypeof,
   Narrowing,
+  negateNarrow,
+  normalize,
   NUMBER,
   numLit,
   objToString,
   ObjType,
-  onlyObject,
+  propertyType,
   removeUndefined,
+  soundNarrow,
   STRING,
   strLit,
   truthyPart,
@@ -68,6 +77,7 @@ import {
   typeEquals,
   TYPEOF_RESULT,
   typeofImplied,
+  typesComparable,
   typeToString,
   UNDEFINED,
   union,
@@ -95,9 +105,12 @@ interface Env {
   sound: Map<string, Type>;
 }
 
+// A loop or a switch statement: the environments at its break statements and, for a loop, at its
+// continue statements
 interface LoopCtx {
   breaks: Env[];
   conts: Env[];
+  isSwitch: boolean;
 }
 
 interface Cx {
@@ -256,14 +269,54 @@ function typeOfVar(env: Env, sym: VarSym): Type {
   return typeOfKey(env, varKey(sym), sym.declared);
 }
 
-// The part of a reference that identifies its narrowings
-type RefKey = Pick<Ref, "key" | "declared" | "distrust">;
+// tsc's narrowed type of a variable when it contains the variable's value (see soundNarrow); otherwise
+// reports and returns undefined
+function trustedVarType(cx: Cx, env: Env, sym: VarSym, pos: number): Type | undefined {
+  const ty = typeOfVar(env, sym);
+  if (describes(ty, soundType(env, { key: varKey(sym), declared: sym.declared, distrust: undefined }))) {
+    return ty;
+  }
+  report(cx, pos, untrustedNarrowing("a variable", ty, undefined, UNTRUSTED_VALUE));
+  return undefined;
+}
+
+const UNTRUSTED_VALUE = "tsc narrowed it by comparing it with a value whose type need not contain the " +
+  "value";
+
+// The part of a reference that identifies its narrowings (see Ref)
+interface RefKey {
+  key: string;
+  declared: Type;
+  distrust: string | undefined;
+}
+
+// The members of a that are assignable to b and the members of b that are assignable to a. The
+// declared type of a property reference depends on the narrowed type of its object, so it can be
+// narrower than the declared type a narrowing was computed from; tsc computes the narrowing from the
+// current declared type.
+function intersect(a: Type, b: Type): Type {
+  const out: Member[] = [];
+  for (const m of a) {
+    if (assignable([m], b)) out.push(m);
+  }
+  for (const m of b) {
+    if (assignable([m], a)) out.push(m);
+  }
+  return normalize(out);
+}
+
+// tsc's narrowed type of a reference
+function refType(env: Env, ref: RefKey): Type {
+  if (env.dead) return ref.declared;
+  const t = env.vars.get(ref.key);
+  return t === undefined ? ref.declared : intersect(t, ref.declared);
+}
 
 // The type of a reference that describes its value (see Env.sound)
 function soundType(env: Env, ref: RefKey): Type {
   if (env.dead || ref.distrust !== undefined) return ref.declared;
   const t = env.sound.get(ref.key);
-  return t === undefined ? ref.declared : t;
+  return t === undefined ? ref.declared : intersect(t, ref.declared);
 }
 
 function deleteBelow(map: Map<string, Type>, key: string): void {
@@ -288,14 +341,47 @@ function setVar(env: Env, sym: VarSym, t: Type): void {
   setKey(env, varKey(sym), t, true);
 }
 
-// Narrows a reference: its type in vars becomes f of the current one, and so does its sound type when
-// `sound` is true. When `sound` is false the sound type is kept, as the narrowing need not describe
-// the value.
-function narrowKey(env: Env, ref: RefKey, f: (t: Type) => Type, sound: boolean): void {
+// Narrows a reference: its type in vars is narrowed by `how`, and so is its sound type when `sound` is
+// true. When `sound` is false the sound type is kept, as the narrowing need not describe the value.
+function narrowKey(env: Env, ref: RefKey, how: Narrow, sound: boolean): void {
   if (env.dead) return;
   const cur = soundType(env, ref);
-  env.vars.set(ref.key, f(typeOfKey(env, ref.key, ref.declared)));
-  if (sound && ref.distrust === undefined) env.sound.set(ref.key, f(cur));
+  env.vars.set(ref.key, applyNarrow(refType(env, ref), how));
+  if (sound && ref.distrust === undefined) env.sound.set(ref.key, applyNarrow(cur, soundNarrow(how)));
+}
+
+// Narrows a reference and, when it is a discriminant property `b.p`, also its object b (tsc's
+// getDiscriminantPropertyAccess). `settled`: no call and no write to a property has been checked since
+// the reference was read, so the narrowing describes the values of property references.
+function narrowIn(env: Env, ref: Ref, how: Narrow, settled: boolean): void {
+  narrowKey(env, ref, how, settled || !isPropertyKey(ref.key));
+  const base = discriminantBase(ref);
+  if (base !== undefined && ref.prop !== undefined) {
+    narrowKey(env, base, { k: "disc", prop: ref.prop, how: how }, settled || !isPropertyKey(base.key));
+  }
+}
+
+// The object of a property reference whose property is a discriminant of the object's declared type.
+// Narrowing the object keeps the members whose property can hold the compared value; each object
+// keeps the property types of the member it was created as, so this narrowing describes the object
+// even after its property changes.
+function discriminantBase(ref: Ref): Ref | undefined {
+  if (ref.base === undefined || ref.prop === undefined) return undefined;
+  return isDiscriminantProperty(ref.base.declared, ref.prop) ? ref.base : undefined;
+}
+
+// The narrowing tsc applies again where a constant aliasing the condition is used: that of the
+// constant references among the reference and its discriminated object
+function refNarrowing(ref: Ref, how: Narrow): Narrowing {
+  let n: Narrowing = ref.constant
+    ? { k: "ref", key: ref.key, declared: ref.declared, how: how }
+    : NO_NARROWING;
+  const base = discriminantBase(ref);
+  if (base !== undefined && base.constant && ref.prop !== undefined) {
+    const disc: Narrow = { k: "disc", prop: ref.prop, how: how };
+    n = bothNarrowing(n, { k: "ref", key: base.key, declared: base.declared, how: disc });
+  }
+  return n;
 }
 
 // Property references, the keys that contain a property access (variables and the elements of
@@ -523,6 +609,9 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
     report(cx, t.pos, "type '" + t.name + "' is not supported yet");
     return NUMBER;
   }
+  if (t.kind === "TStr") return strLit(t.value);
+  if (t.kind === "TNum") return numLit(t.value);
+  if (t.kind === "TBool") return boolLit(t.value);
   let out: Type = NEVER;
   for (const m of t.types) out = union(out, resolveTypeNode(cx, m));
   return out;
@@ -617,22 +706,27 @@ function refSym(cx: Cx, e: Expr): VarSym | undefined {
 // `distrust` is set when the key may name another location than the one the reference reaches, so
 // that the narrowings recorded under the key need not describe it; it gives the reason. It extends to
 // the references below.
+// For a property reference `b.p`, base is the reference b and prop is p. Its declared type is the
+// type of p in tsc's narrowed type of b. A property is read only after its object is read, and that
+// read is accepted only when tsc's type of the object contains its sound type (describes).
 interface Ref {
   key: string;
   sym: VarSym;
   declared: Type;
   constant: boolean;
   distrust: string | undefined;
+  base: Ref | undefined;
+  prop: string | undefined;
 }
 
 const UNTRUSTED_INDEX =
   "tsc names the element by the literal type of the index, which comes from a narrowed " +
   "type that need not be the index's value";
 
-function narrowRef(cx: Cx, e: Expr): Ref | undefined {
+function narrowRef(cx: Cx, e: Expr, env: Env): Ref | undefined {
   const u = refTarget(e);
-  if (u.kind === "Member") return memberRef(cx, u);
-  if (u.kind === "Index") return elementRef(cx, u);
+  if (u.kind === "Member") return memberRef(cx, u, env);
+  if (u.kind === "Index") return elementRef(cx, u, env);
   const sym = refSym(cx, u);
   if (sym === undefined) return undefined;
   return {
@@ -641,16 +735,18 @@ function narrowRef(cx: Cx, e: Expr): Ref | undefined {
     declared: sym.declared,
     constant: isConstantSym(cx, sym),
     distrust: undefined,
+    base: undefined,
+    prop: undefined,
   };
 }
 
 // tsc (isMatchingReference): `o.p` is a reference when o is a variable, an element reference or a
 // property reference. A property reference is never constant: tsc's isConstantReference requires a
 // readonly property, and Array's `length` is not readonly.
-function memberRef(cx: Cx, e: Expr & { kind: "Member" }): Ref | undefined {
-  const base = narrowRef(cx, e.object);
+function memberRef(cx: Cx, e: Expr & { kind: "Member" }, env: Env): Ref | undefined {
+  const base = narrowRef(cx, e.object, env);
   if (base === undefined) return undefined;
-  const t = removeUndefined(base.declared);
+  const t = removeUndefined(refType(env, base));
   const rep = repOfType(t);
   if (e.name === "length" && (rep === "str" || rep === "arr")) {
     return {
@@ -659,18 +755,20 @@ function memberRef(cx: Cx, e: Expr & { kind: "Member" }): Ref | undefined {
       declared: NUMBER,
       constant: rep === "str" && base.constant,
       distrust: base.distrust,
+      base: base,
+      prop: undefined,
     };
   }
-  const o = onlyObject(t);
-  if (o === undefined || t.length !== 1) return undefined;
-  const p = findProp(o, e.name);
-  if (p === undefined) return undefined;
+  const declared = propertyType(t, e.name);
+  if (declared === undefined || t.length === 0) return undefined;
   return {
     key: base.key + "." + e.name,
     sym: base.sym,
-    declared: p.type,
+    declared: declared,
     constant: false,
     distrust: base.distrust,
+    base: base,
+    prop: e.name,
   };
 }
 
@@ -679,10 +777,10 @@ function memberRef(cx: Cx, e: Expr & { kind: "Member" }): Ref | undefined {
 // literal type (named by the literal, so `a[i]` with `const i = 0` is `a[0]`), or a variable that
 // is never assigned (named by the variable). An element reference is never constant: tsc's
 // isConstantReference requires a readonly property.
-function elementRef(cx: Cx, e: Expr & { kind: "Index" }): Ref | undefined {
+function elementRef(cx: Cx, e: Expr & { kind: "Index" }, env: Env): Ref | undefined {
   const name = indexName(cx, e.index);
   if (name === undefined) return undefined;
-  const base = narrowRef(cx, e.object);
+  const base = narrowRef(cx, e.object, env);
   if (base === undefined) return undefined;
   const elem = onlyArrayElem(base.declared);
   if (elem === undefined) return undefined;
@@ -692,6 +790,8 @@ function elementRef(cx: Cx, e: Expr & { kind: "Index" }): Ref | undefined {
     declared: union(elem, UNDEFINED),
     constant: false,
     distrust: base.distrust !== undefined ? base.distrust : name.trusted ? undefined : UNTRUSTED_INDEX,
+    base: base,
+    prop: undefined,
   };
 }
 
@@ -716,11 +816,6 @@ function onlyArrayElem(t: Type): Type | undefined {
   return elem;
 }
 
-function eqNarrowing(ref: Ref, value: Type, isEq: boolean): Narrowing {
-  if (!ref.constant) return NO_NARROWING;
-  return { k: "eq", key: ref.key, declared: ref.declared, value: value, isEq: isEq };
-}
-
 function bothNarrowing(a: Narrowing, b: Narrowing): Narrowing {
   if (a.k === "none") return b;
   if (b.k === "none") return a;
@@ -738,15 +833,9 @@ function applyNarrowing(n: Narrowing, env: Env, assumeTrue: boolean, level: numb
   switch (n.k) {
     case "none":
       return cloneEnv(env);
-    case "eq": {
+    case "ref": {
       const out = cloneEnv(env);
-      const isEq = assumeTrue ? n.isEq : !n.isEq;
-      narrowKey(out, aliasRef(n), (t) => narrowByEquality(t, n.value, isEq), true);
-      return out;
-    }
-    case "truthy": {
-      const out = cloneEnv(env);
-      narrowKey(out, aliasRef(n), (t) => narrowByTruthiness(t, assumeTrue), true);
+      narrowKey(out, aliasRef(n), assumeTrue ? n.how : negateNarrow(n.how), true);
       return out;
     }
     case "not":
@@ -763,12 +852,6 @@ function applyNarrowing(n: Narrowing, env: Env, assumeTrue: boolean, level: numb
     }
     case "both":
       return applyNarrowing(n.b, applyNarrowing(n.a, env, assumeTrue, level), assumeTrue, level);
-    case "typeof": {
-      const out = cloneEnv(env);
-      const isEq = assumeTrue ? n.isEq : !n.isEq;
-      narrowKey(out, aliasRef(n), (t) => narrowByTypeof(t, n.name, isEq), true);
-      return out;
-    }
     case "alias":
       if (level >= ALIAS_LEVELS) return cloneEnv(env);
       return applyNarrowing(n.n, env, assumeTrue, level + 1);
@@ -902,21 +985,33 @@ function checkTarget(cx: Cx, target: Expr, env: Env): Target | undefined {
     }
     const found = propertyOf(cx, obj, target);
     if (found === undefined) return undefined;
-    const ref = narrowRef(cx, target);
+    if (!found.uniform) {
+      report(
+        cx,
+        target.pos,
+        "assignment to property '" + target.name + "' of type '" + typeToString(obj.ty) + "' is not " +
+          "supported: its type differs among the members, so a write could make an object's property " +
+          "disagree with the member it was created as",
+      );
+      return undefined;
+    }
+    const ref = narrowRef(cx, target, env);
     return {
-      lv: { k: "prop", obj: obj.e, layout: layoutOf(found.o), name: target.name, rep: repOfType(found.type) },
+      lv: { k: "prop", obj: obj.e, layout: found.layout, name: target.name, rep: found.rep },
       declared: found.type,
-      current: ref === undefined ? found.type : typeOfKey(env, ref.key, ref.declared),
+      current: ref === undefined ? found.type : refType(env, ref),
       sym: undefined,
       ref: ref,
     };
   }
   const sym = writableVar(cx, target);
   if (sym === undefined) return undefined;
+  const current = trustedVarType(cx, env, sym, target.pos);
+  if (current === undefined) return undefined;
   return {
     lv: { k: "var", sym: sym },
     declared: sym.declared,
-    current: typeOfVar(env, sym),
+    current: current,
     sym: sym,
     ref: undefined,
   };
@@ -928,45 +1023,73 @@ function afterAssign(cx: Cx, env: Env, target: Target, t: Type): void {
   else if (target.ref !== undefined) setKey(env, target.ref.key, t, target.ref.distrust === undefined);
 }
 
-// The object type and the property type for `obj.name`, where obj is not a string or an array
-function propertyOf(
-  cx: Cx,
-  obj: Checked,
-  e: Expr & { kind: "Member" },
-): { o: ObjType; type: Type } | undefined {
+// Property `name` of obj, whose type is not a string or an array: the layout to access it through
+// (undefined for a union of object types), the union of its types in the members, its representation,
+// which every member must share, and whether its type is identical in every member
+interface FoundProp {
+  layout: Layout | undefined;
+  type: Type;
+  rep: Rep;
+  uniform: boolean;
+}
+
+function propertyOf(cx: Cx, obj: Checked, e: Expr & { kind: "Member" }): FoundProp | undefined {
   const recvErr = receiverError(obj);
   if (recvErr !== undefined) {
     report(cx, e.pos, recvErr);
     return undefined;
   }
-  const o = onlyObject(obj.ty);
-  if (o === undefined || obj.ty.length !== 1) {
-    let allObjects = obj.ty.length > 0;
-    for (const m of obj.ty) {
-      if (m.k !== "obj") allObjects = false;
+  const objs: ObjType[] = [];
+  for (const m of obj.ty) {
+    if (m.k === "obj") objs.push(m.obj);
+  }
+  if (objs.length === 0 || objs.length !== obj.ty.length) {
+    report(
+      cx,
+      e.pos,
+      "property '" + e.name + "' is not supported on type '" + typeToString(widen(obj.ty)) + "'",
+    );
+    return undefined;
+  }
+  let type: Type = NEVER;
+  let first: Type | undefined = undefined;
+  let uniform = true;
+  let rep: Rep | undefined = undefined;
+  for (const o of objs) {
+    const p = findProp(o, e.name);
+    if (p === undefined) {
+      const owner = objs.length === 1 ? objToString(o) : typeToString(obj.ty);
+      report(cx, e.pos, "Property '" + e.name + "' does not exist on type '" + owner + "'.");
+      return undefined;
     }
-    if (allObjects) report(cx, e.pos, "property access on a union of object types is not supported yet");
-    else {
+    const r = repOfType(p.type);
+    if (rep !== undefined && rep !== r) {
       report(
         cx,
         e.pos,
-        "property '" + e.name + "' is not supported on type '" + typeToString(widen(obj.ty)) + "'",
+        "property '" + e.name + "' of type '" + typeToString(obj.ty) + "' is not supported: its types in " +
+          "the members have different C representations",
       );
+      return undefined;
     }
-    return undefined;
+    rep = r;
+    if (first === undefined) first = p.type;
+    else if (!typeEquals(first, p.type)) uniform = false;
+    type = union(type, p.type);
   }
-  const p = findProp(o, e.name);
-  if (p === undefined) {
-    report(cx, e.pos, "Property '" + e.name + "' does not exist on type '" + objToString(o) + "'.");
-    return undefined;
-  }
-  return { o: o, type: p.type };
+  const only = objs.length === 1 ? objs[0] : undefined;
+  return {
+    layout: only === undefined ? undefined : layoutOf(only),
+    type: type,
+    rep: rep === undefined ? "f64" : rep,
+    uniform: uniform,
+  };
 }
 
 // obj.name. tsc keeps the narrowing of `o.p` after calls and after writes through other references
 // to the object, which can change the property; the read relies on the sound type instead (see
-// Env.sound). It is accepted when tsc's type differs from the sound type only in literal precision,
-// or when the caller uses only the run-time tag (tagOnly).
+// Env.sound). It is accepted when tsc's type contains the sound type, or when the caller uses only the
+// run-time tag (tagOnly).
 function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env, tagOnly: boolean): Checked {
   const obj = checkExpr(cx, e.object, env, false);
   if (failed(obj)) return errorResult();
@@ -976,10 +1099,14 @@ function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env, tagOnly: bo
       report(cx, e.pos, recvErr);
       return errorResult();
     }
-    const ref = narrowRef(cx, e);
-    const ty = ref === undefined ? NUMBER : typeOfKey(env, ref.key, ref.declared);
+    const ref = narrowRef(cx, e, env);
+    const ty = ref === undefined ? NUMBER : refType(env, ref);
     if (ty.length === 0) {
       report(cx, e.pos, neverMessage("'length'"));
+      return errorResult();
+    }
+    if (!tagOnly && ref !== undefined && !describes(ty, soundType(env, ref))) {
+      report(cx, e.pos, untrustedNarrowing("'length'", ty, ref, UNTRUSTED_LENGTH));
       return errorResult();
     }
     const node: TExpr = obj.rep === "str" ? { k: "strlen", e: obj.e } : { k: "arrlen", e: obj.e };
@@ -987,17 +1114,17 @@ function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env, tagOnly: bo
   }
   const found = propertyOf(cx, obj, e);
   if (found === undefined) return errorResult();
-  const ref = narrowRef(cx, e);
-  const ty = ref === undefined ? found.type : typeOfKey(env, ref.key, ref.declared);
+  const ref = narrowRef(cx, e, env);
+  const ty = ref === undefined ? found.type : refType(env, ref);
   if (ty.length === 0) {
     report(cx, e.pos, neverMessage("'" + e.name + "'"));
     return errorResult();
   }
   const sound = ref === undefined ? found.type : soundType(env, ref);
-  const declRep = repOfType(found.type);
-  const read: TExpr = { k: "prop", obj: obj.e, layout: layoutOf(found.o), name: e.name, rep: declRep };
+  const declRep = found.rep;
+  const read: TExpr = { k: "prop", obj: obj.e, layout: found.layout, name: e.name, rep: declRep };
   if (tagOnly) return { e: read, ty: ty, rep: declRep };
-  if (!sameWidened(sound, ty)) {
+  if (!describes(ty, sound)) {
     report(cx, e.pos, untrustedNarrowing("a property", ty, ref, UNTRUSTED_NARROWING));
     return errorResult();
   }
@@ -1007,11 +1134,15 @@ function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env, tagOnly: bo
   return { e: read, ty: ty, rep: declRep };
 }
 
-// tsc's narrowed type of a reference may be used in place of its sound type when both have the same
-// members up to literal precision; then they also have the same representation
-function sameWidened(sound: Type, ty: Type): boolean {
-  return assignable(widen(sound), widen(ty)) && assignable(widen(ty), widen(sound));
+// tsc's narrowed type of a reference may be used in place of its sound type when it contains every
+// value of the sound type. Literal precision matters: a discriminant's literal selects an object's
+// member, and a switch whose case values cover a literal type makes the code after it unreachable.
+function describes(ty: Type, sound: Type): boolean {
+  return assignable(sound, ty);
 }
+
+const UNTRUSTED_LENGTH = "tsc keeps the narrowing of 'length' after calls to push, which change it, " +
+  "after calls to user-defined functions, and after writes to properties named 'length'";
 
 const UNTRUSTED_NARROWING = "tsc keeps the narrowing where it need not describe the value: a call to a " +
   "user-defined function or a write to a property with the same name may have changed the value, or " +
@@ -1056,7 +1187,8 @@ function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
     if (reads === undefined) cx.reads.set(cx.func, [sym]);
     else reads.push(sym);
   }
-  const ty = typeOfVar(env, sym);
+  const ty = trustedVarType(cx, env, sym, pos);
+  if (ty === undefined) return errorResult();
   if (ty.length === 0 && sym.declared.length > 0) {
     report(cx, pos, neverMessage("'" + name + "'"));
     return errorResult();
@@ -1243,7 +1375,8 @@ function checkMethodCall(
           typeToString(elem) + "'." + invarianceNote(r.ty, elem),
       );
     }
-    // The narrowing of `x.length` is kept, as in tsc
+    // tsc keeps the narrowing of `x.length`; only the sound one is discarded
+    invalidateProperty(cx, env, "length");
     return {
       e: { k: "push", elem: repOfType(elem), arr: obj.e, value: coerceTo(r, elem) },
       ty: NUMBER,
@@ -1339,7 +1472,8 @@ function checkArrayLit(
   };
 }
 
-// An object literal takes its type from the expected type when that has one object member; tsc then
+// An object literal takes its type from the expected type when that has one object member, or when
+// the literal values of its discriminant properties select one of several object members; tsc then
 // reports properties the type does not have (excess property check) and missing properties. Without
 // an expected object type, the literal has a new type with the widened types of its values.
 function checkObjectLit(
@@ -1350,18 +1484,17 @@ function checkObjectLit(
 ): Checked {
   let ctx: ObjType | undefined = undefined;
   if (expected !== undefined) {
-    let count = 0;
+    const objs: ObjType[] = [];
     for (const m of expected) {
-      if (m.k === "obj") {
-        ctx = m.obj;
-        count += 1;
-      }
+      if (m.k === "obj") objs.push(m.obj);
     }
-    if (count > 1) {
+    ctx = objs.length === 1 ? objs[0] : objs.length > 1 ? selectMember(cx, e, expected, objs) : undefined;
+    if (objs.length > 1 && ctx === undefined) {
       report(
         cx,
         e.pos,
-        "an object literal whose expected type is a union of object types is not supported yet",
+        "an object literal whose expected type '" + typeToString(expected) + "' has several object members " +
+          "must select one of them by literal values of discriminant properties",
       );
       return errorResult();
     }
@@ -1453,6 +1586,44 @@ function checkObjectLit(
     ty: [{ k: "obj", obj: obj }],
     rep: "obj",
   };
+}
+
+// The object member of `expected` that the literal values of the literal's discriminant properties
+// select; undefined unless exactly one member remains. The values are judged by their syntax, before
+// they are checked against a member's property types.
+function selectMember(
+  cx: Cx,
+  e: Expr & { kind: "ObjectLit" },
+  expected: Type,
+  objs: ObjType[],
+): ObjType | undefined {
+  let cands = objs;
+  for (const p of e.props) {
+    if (!isDiscriminantProperty(expected, p.name)) continue;
+    const lit = literalType(cx, p.value);
+    if (lit === undefined) continue;
+    const next: ObjType[] = [];
+    for (const o of cands) {
+      const q = findProp(o, p.name);
+      if (q !== undefined && assignable(lit, q.type)) next.push(o);
+    }
+    cands = next;
+  }
+  return cands.length === 1 ? cands[0] : undefined;
+}
+
+// The type of a literal: a string, a number with an optional minus sign, a boolean or undefined
+function literalType(cx: Cx, e: Expr): Type | undefined {
+  const u = unparen(e);
+  if (u.kind === "Str") return strLit(u.value);
+  if (u.kind === "Num") return numLit(u.value);
+  if (u.kind === "Bool") return boolLit(u.value);
+  if (u.kind === "Unary" && u.op === "-") {
+    const n = unparen(u.operand);
+    if (n.kind === "Num") return numLit(-n.value);
+  }
+  if (u.kind === "Ident" && u.name === "undefined" && lookup(cx, u.name) === undefined) return UNDEFINED;
+  return undefined;
 }
 
 function operatorError(cx: Cx, pos: number, op: string, l: Type, r: Type): void {
@@ -1638,17 +1809,18 @@ function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env, tagOnly: bool
     report(cx, e.index.pos, "an index must be of type 'number' (got '" + typeToString(index.ty) + "')");
     return errorResult();
   }
-  const ref = narrowRef(cx, e);
-  const ty = ref === undefined ? union(elem, UNDEFINED) : typeOfKey(env, ref.key, ref.declared);
+  const ref = narrowRef(cx, e, env);
+  const ty = ref === undefined ? union(elem, UNDEFINED) : refType(env, ref);
   if (ty.length === 0) {
     report(cx, e.pos, neverMessage("the element"));
     return errorResult();
   }
   const elemRep = repOfType(elem);
   const sound = ref === undefined ? ty : soundType(env, ref);
-  // unknown absorbs undefined, so an element of type unknown may also not exist
+  // unknown absorbs undefined, so an element of type unknown may also not exist. A push can add the
+  // element with any value of the element type, which the sound narrowing does not follow.
   if (hasMember(sound, "undef") || hasMember(sound, "unknown")) {
-    if (!tagOnly && !assignable(widen(union(elem, UNDEFINED)), widen(ty))) {
+    if (!tagOnly && !describes(ty, union(elem, UNDEFINED))) {
       const reason = hasMember(ty, "undef") || hasMember(ty, "unknown")
         ? "tsc keeps this type even after the element is added, so it does not describe the value"
         : UNTRUSTED_NARROWING;
@@ -1662,7 +1834,7 @@ function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env, tagOnly: bool
     };
   }
   const read: TExpr = { k: "index", elem: elemRep, arr: obj.e, index: index.e, checked: true };
-  if (!tagOnly && !sameWidened(sound, ty)) {
+  if (!tagOnly && !describes(ty, sound)) {
     report(cx, e.pos, untrustedNarrowing("an element", ty, ref, UNTRUSTED_NARROWING));
     return errorResult();
   }
@@ -1706,10 +1878,19 @@ function checkCompared(cx: Cx, e: Expr, env: Env): Checked {
   return checkExpr(cx, e, env, false);
 }
 
+// A type that contains the value of an operand of `===`, which is read for its tag only
+// (checkCompared): the sound type of a reference (see soundNarrow)
+function operandSound(cx: Cx, e: Expr, env: Env, r: Checked): Type {
+  const ref = narrowRef(cx, e, env);
+  return ref === undefined ? r.ty : soundType(env, ref);
+}
+
 function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResult {
   const l = checkCompared(cx, e.left, env);
+  const leftSoundType = operandSound(cx, e.left, env, l);
   const mark = cx.invalidations;
   const r = checkCompared(cx, e.right, env);
+  const rightSoundType = operandSound(cx, e.right, env, r);
   // The left operand is read before the right one is evaluated: if that evaluation can change a
   // property, the comparison need not describe the property's value afterwards
   const leftSound = cx.invalidations === mark;
@@ -1731,18 +1912,19 @@ function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResu
   const t = cloneEnv(env);
   const f = cloneEnv(env);
   let n = NO_NARROWING;
-  const lr = narrowRef(cx, e.left);
+  const lr = narrowRef(cx, e.left, env);
   if (lr !== undefined && !assignsTo(e.right, lr.sym.name)) {
-    const sound = leftSound || !isPropertyKey(lr.key);
-    narrowKey(t, lr, (ty) => narrowByEquality(ty, r.ty, isEq), sound);
-    narrowKey(f, lr, (ty) => narrowByEquality(ty, r.ty, !isEq), sound);
-    n = eqNarrowing(lr, r.ty, isEq);
+    const sound = rightSoundType;
+    narrowIn(t, lr, { k: "eq", value: r.ty, isEq: isEq, sound: sound }, leftSound);
+    narrowIn(f, lr, { k: "eq", value: r.ty, isEq: !isEq, sound: sound }, leftSound);
+    n = refNarrowing(lr, { k: "eq", value: r.ty, isEq: isEq, sound: sound });
   }
-  const rr = narrowRef(cx, e.right);
+  const rr = narrowRef(cx, e.right, env);
   if (rr !== undefined) {
-    narrowKey(t, rr, (ty) => narrowByEquality(ty, l.ty, isEq), true);
-    narrowKey(f, rr, (ty) => narrowByEquality(ty, l.ty, !isEq), true);
-    n = bothNarrowing(n, eqNarrowing(rr, l.ty, isEq));
+    const sound = leftSoundType;
+    narrowIn(t, rr, { k: "eq", value: l.ty, isEq: isEq, sound: sound }, true);
+    narrowIn(f, rr, { k: "eq", value: l.ty, isEq: !isEq, sound: sound }, true);
+    n = bothNarrowing(n, refNarrowing(rr, { k: "eq", value: l.ty, isEq: isEq, sound: sound }));
   }
   return { e: equalityExpr(isEq ? "===" : "!==", l, r), ty: BOOLEAN, rep: "bool", t: t, f: f, n: n };
 }
@@ -1768,7 +1950,7 @@ function checkTypeofEquality(
   const t = cloneEnv(env);
   const f = cloneEnv(env);
   let n = NO_NARROWING;
-  const ref = narrowRef(cx, operand);
+  const ref = narrowRef(cx, operand, env);
   if (ref !== undefined && hasMember(ref.declared, "unknown") && typeofImplied(name) === undefined) {
     report(
       cx,
@@ -1777,9 +1959,9 @@ function checkTypeofEquality(
         "(tsc narrows it to a type tsac cannot represent)",
     );
   } else if (ref !== undefined) {
-    narrowKey(t, ref, (ty) => narrowByTypeof(ty, name, isEq), true);
-    narrowKey(f, ref, (ty) => narrowByTypeof(ty, name, !isEq), true);
-    if (ref.constant) n = { k: "typeof", key: ref.key, declared: ref.declared, name: name, isEq: isEq };
+    narrowIn(t, ref, { k: "typeof", name: name, isEq: isEq }, true);
+    narrowIn(f, ref, { k: "typeof", name: name, isEq: !isEq }, true);
+    n = refNarrowing(ref, { k: "typeof", name: name, isEq: isEq });
   }
   // The typeof expression is the left or the right operand; the other one is the string literal
   const target = l.e.k === "typeof" ? l.e.e : r.e.k === "typeof" ? r.e.e : l.e;
@@ -1931,10 +2113,10 @@ function coalesceLeft(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CoalesceP
   rejectUnknown(cx, l.ty, e.left.pos, "'??' on");
   const nonNull = cloneEnv(env);
   const nullish = cloneEnv(env);
-  const ref = narrowRef(cx, e.left);
+  const ref = narrowRef(cx, e.left, env);
   if (ref !== undefined) {
-    narrowKey(nonNull, ref, (ty) => narrowByEquality(ty, UNDEFINED, false), true);
-    narrowKey(nullish, ref, (ty) => narrowByEquality(ty, UNDEFINED, true), true);
+    narrowIn(nonNull, ref, { k: "eq", value: UNDEFINED, isEq: false, sound: UNDEFINED }, true);
+    narrowIn(nullish, ref, { k: "eq", value: UNDEFINED, isEq: true, sound: UNDEFINED }, true);
   }
   return { l: l, nonNull: nonNull, nullish: nullish };
 }
@@ -2067,11 +2249,11 @@ function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
   let t = cloneEnv(env);
   let f = cloneEnv(env);
   let n = NO_NARROWING;
-  const ref = narrowRef(cx, e);
+  const ref = narrowRef(cx, e, env);
   if (ref !== undefined) {
-    narrowKey(t, ref, (ty) => narrowByTruthiness(ty, true), true);
-    narrowKey(f, ref, (ty) => narrowByTruthiness(ty, false), true);
-    if (ref.constant) n = { k: "truthy", key: ref.key, declared: ref.declared };
+    narrowIn(t, ref, { k: "truthy", truthy: true }, true);
+    narrowIn(f, ref, { k: "truthy", truthy: false }, true);
+    n = refNarrowing(ref, { k: "truthy", truthy: true });
   }
   const u = unparen(e);
   const alias = u.kind === "Ident" && ref !== undefined ? ref.sym.alias : undefined;
@@ -2205,7 +2387,7 @@ function loopPass(
     t = c.t;
     exit = c.f;
   }
-  const ctx: LoopCtx = { breaks: [], conts: [] };
+  const ctx: LoopCtx = { breaks: [], conts: [], isSwitch: false };
   cx.loops.push(ctx);
   const bodyOut: TStmt[] = [];
   const end = checkBody(cx, body, t, bodyOut);
@@ -2325,14 +2507,25 @@ function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
     }
     case "Break":
     case "Continue": {
-      const ctx = cx.loops[cx.loops.length - 1];
-      if (ctx !== undefined) {
-        if (s.kind === "Break") ctx.breaks.push(cloneEnv(env));
-        else ctx.conts.push(cloneEnv(env));
+      // break leaves the innermost loop or switch, continue the innermost loop (the parser checks that
+      // there is one)
+      for (let i = cx.loops.length - 1; i >= 0; i--) {
+        const ctx = cx.loops[i];
+        if (ctx === undefined) break;
+        if (s.kind === "Break") {
+          ctx.breaks.push(cloneEnv(env));
+          break;
+        }
+        if (!ctx.isSwitch) {
+          ctx.conts.push(cloneEnv(env));
+          break;
+        }
       }
       out.push(s.kind === "Break" ? { k: "break" } : { k: "continue" });
       return deadEnv();
     }
+    case "Switch":
+      return checkSwitch(cx, s, env, out);
     case "Block": {
       const body: TStmt[] = [];
       const after = checkBlock(cx, s.body, env, body);
@@ -2342,6 +2535,111 @@ function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
     case "Empty":
       return env;
   }
+}
+
+// tsc narrows the discriminant reference in each clause (narrowTypeBySwitchOnDiscriminant) and, when
+// it is a discriminant property, also its object. A clause with an empty body forms a group with the
+// next clause: control enters the body of a group from the switch, when one of the group's cases
+// matches, or by falling through from the previous group (tsc's bindCaseBlock). Without a default
+// clause, control also leaves the switch when no case matches, unless the case values cover the
+// discriminant's type (isExhaustiveSwitchStatement).
+function checkSwitch(cx: Cx, s: Stmt & { kind: "Switch" }, env: Env, out: TStmt[]): Env {
+  const disc0 = unparen(s.disc);
+  if (disc0.kind === "Unary" && disc0.op === "typeof") {
+    report(
+      cx,
+      s.disc.pos,
+      "switch on 'typeof' is not supported (tsc narrows the operand by the case values)",
+    );
+  } else if (disc0.kind === "Bool" && disc0.value) {
+    report(cx, s.disc.pos, "'switch (true)' is not supported (tsc narrows by the conditions of the cases)");
+  }
+  const d = checkExpr(cx, s.disc, env, false);
+  rejectUnknown(cx, d.ty, s.disc.pos, "switching on");
+  const ref = narrowRef(cx, s.disc, env);
+  const sym = newVarSym(cx, "switch", true, false, s.pos);
+  sym.declared = d.ty;
+  sym.ready = true;
+  const discRead: Checked = { e: { k: "var", sym: sym }, ty: d.ty, rep: repOfType(d.ty) };
+  const discLiteral = isLiteralTypeTsc(d.ty);
+  const types: Type[] = [];
+  const tests: (TExpr | undefined)[] = [];
+  let hasDefault = false;
+  for (const c of s.clauses) {
+    if (c.test === undefined) {
+      hasDefault = true;
+      // tsc's getSwitchClauseTypes gives never for the default clause
+      types.push(NEVER);
+      tests.push(undefined);
+      continue;
+    }
+    // The case expressions have no side effects, so the environment does not change
+    const r = checkExpr(cx, c.test, cloneEnv(env), false);
+    if (hasSideEffect(r.e)) report(cx, c.test.pos, "case expressions with side effects are not supported");
+    // tsc (checkSwitchStatement) compares literal types as they are and other types after widening
+    const bothLiteral = discLiteral && isLiteralTypeTsc(r.ty);
+    const caseT = bothLiteral ? r.ty : widen(r.ty);
+    const discT = bothLiteral ? d.ty : widen(d.ty);
+    if (!caseComparable(caseT, discT)) {
+      report(
+        cx,
+        c.test.pos,
+        "Type '" + typeToString(caseT) + "' is not comparable to type '" + typeToString(discT) + "'.",
+      );
+    } else if (hasMember(d.ty, "arr") && hasMember(r.ty, "arr")) {
+      report(cx, c.test.pos, "comparing arrays is not supported");
+    }
+    types.push(r.ty);
+    tests.push(equalityExpr("===", discRead, r));
+  }
+  const exhaustive = !hasDefault && isExhaustiveSwitch(d.ty, types);
+  const ctx: LoopCtx = { breaks: [], conts: [], isSwitch: true };
+  cx.loops.push(ctx);
+  const bodies: TStmt[][] = [];
+  let fall = deadEnv();
+  let i = 0;
+  while (i < s.clauses.length) {
+    const start = i;
+    let clause = s.clauses[i];
+    while (clause !== undefined && clause.body.length === 0 && i + 1 < s.clauses.length) {
+      bodies.push([]);
+      i += 1;
+      clause = s.clauses[i];
+    }
+    if (clause === undefined) break;
+    const entry = cloneEnv(env);
+    if (ref !== undefined) {
+      narrowIn(entry, ref, { k: "clause", types: types, start: start, end: i + 1 }, true);
+    }
+    const body: TStmt[] = [];
+    fall = checkBlock(cx, clause.body, joinEnvs([entry, fall]), body);
+    bodies.push(body);
+    i += 1;
+  }
+  cx.loops.pop();
+  const exits = [fall].concat(ctx.breaks);
+  if (!hasDefault && !exhaustive) {
+    const none = cloneEnv(env);
+    if (ref !== undefined) narrowIn(none, ref, { k: "clause", types: types, start: 0, end: 0 }, true);
+    exits.push(none);
+  }
+  out.push({
+    k: "switch",
+    sym: sym,
+    init: coerceTo(d, d.ty),
+    tests: tests,
+    bodies: bodies,
+    exhaustive: exhaustive,
+  });
+  return joinEnvs(exits);
+}
+
+// tsc reports TS2678 unless the discriminant's type is comparable to the case's type, which holds when
+// the case's type is undefined (isTypeEqualityComparableTo), or the case's type is comparable to the
+// discriminant's type; never is comparable to every type
+function caseComparable(caseT: Type, discT: Type): boolean {
+  if (caseT.length === 0 || discT.length === 0 || typeEquals(caseT, UNDEFINED)) return true;
+  return typesComparable(discT, caseT);
 }
 
 function checkForOf(cx: Cx, s: Stmt & { kind: "ForOf" }, env: Env, out: TStmt[]): Env {
@@ -2415,6 +2713,11 @@ function stmtHasReturn(s: Stmt): boolean {
       return stmtHasReturn(s.body);
     case "Block":
       return hasReturn(s.body);
+    case "Switch":
+      for (const c of s.clauses) {
+        if (hasReturn(c.body)) return true;
+      }
+      return false;
     default:
       return false;
   }

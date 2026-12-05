@@ -10,7 +10,11 @@ export type TypeNode =
   | { kind: "TUnion"; types: TypeNode[]; pos: number }
   // A reference to an interface or a type alias
   | { kind: "TRef"; name: string; pos: number }
-  | { kind: "TObject"; props: PropSig[]; pos: number };
+  | { kind: "TObject"; props: PropSig[]; pos: number }
+  // Literal types: `"a"`, `1`, `-1`, `true`
+  | { kind: "TStr"; value: string; pos: number }
+  | { kind: "TNum"; value: number; pos: number }
+  | { kind: "TBool"; value: boolean; pos: number };
 
 // A property of an object type literal or an interface
 export interface PropSig {
@@ -124,7 +128,15 @@ export type Stmt =
   | { kind: "Break"; pos: number }
   | { kind: "Continue"; pos: number }
   | { kind: "Block"; body: Stmt[]; pos: number }
+  | { kind: "Switch"; disc: Expr; clauses: SwitchClause[]; pos: number }
   | { kind: "Empty"; pos: number };
+
+// `case test:` or, when test is undefined, `default:`
+export interface SwitchClause {
+  test: Expr | undefined;
+  body: Stmt[];
+  pos: number;
+}
 
 export interface Program {
   body: Stmt[];

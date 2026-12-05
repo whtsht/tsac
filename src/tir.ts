@@ -25,10 +25,11 @@ export interface Field {
 
 // The location written by an assignment. A property is accessed through `layout`, the layout of the
 // object's static type: the access is direct when the object has this layout, and otherwise looks
-// the property up in the object's shape. rep is the representation of the property.
+// the property up in the object's shape. When the static type is a union of object types, layout is
+// undefined and the property is always looked up. rep is the representation of the property.
 export type LValue =
   | { k: "var"; sym: VarSym }
-  | { k: "prop"; obj: TExpr; layout: Layout; name: string; rep: Rep };
+  | { k: "prop"; obj: TExpr; layout: Layout | undefined; name: string; rep: Rep };
 
 export interface VarSym {
   id: number;
@@ -121,7 +122,7 @@ export type TExpr =
   // with the given positions
   | { k: "objlit"; layout: Layout; inits: { field: number; value: TExpr }[] }
   // Property read; see LValue for layout
-  | { k: "prop"; obj: TExpr; layout: Layout; name: string; rep: Rep }
+  | { k: "prop"; obj: TExpr; layout: Layout | undefined; name: string; rep: Rep }
   | { k: "and"; l: TExpr; r: TExpr }
   | { k: "or"; l: TExpr; r: TExpr }
   | { k: "call"; fn: FuncSym; args: TExpr[] }
@@ -140,7 +141,19 @@ export type TStmt =
   | { k: "return"; e: TExpr | undefined }
   | { k: "break" }
   | { k: "continue" }
-  | { k: "block"; body: TStmt[] };
+  | { k: "block"; body: TStmt[] }
+  // switch: init, the discriminant, is stored in sym; tests are the comparisons of sym with the case
+  // expressions (undefined for the default clause), which have no side effects. Control enters the
+  // body of the first clause whose test holds, or else of the default clause, and falls through to
+  // the following bodies until a break. exhaustive: the checker has proven that some test holds.
+  | {
+    k: "switch";
+    sym: VarSym;
+    init: TExpr;
+    tests: (TExpr | undefined)[];
+    bodies: TStmt[][];
+    exhaustive: boolean;
+  };
 
 export interface TFunc {
   sym: FuncSym;

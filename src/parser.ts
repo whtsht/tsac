@@ -13,6 +13,7 @@ import {
   PropInit,
   PropSig,
   Stmt,
+  SwitchClause,
   TypeDecl,
   TypeNode,
   VarDecl,
@@ -26,6 +27,8 @@ interface ParseState {
   diags: Diag[];
   failed: boolean;
   loopDepth: number;
+  // Number of enclosing switch statements in the current function (break may leave them)
+  switchDepth: number;
   inFunction: boolean;
 }
 
@@ -209,6 +212,23 @@ function parsePrimaryType(st: ParseState): TypeNode {
     return inner;
   }
   if (t.kind === "punct" && t.text === "{") return parseObjectType(st);
+  if (t.kind === "str") {
+    st.i += 1;
+    return { kind: "TStr", value: t.value, pos: t.pos };
+  }
+  if (t.kind === "num") {
+    st.i += 1;
+    return { kind: "TNum", value: t.num, pos: t.pos };
+  }
+  if (t.kind === "punct" && t.text === "-" && next(st).kind === "num") {
+    const n = next(st);
+    st.i += 2;
+    return { kind: "TNum", value: -n.num, pos: t.pos };
+  }
+  if (t.kind === "ident" && (t.text === "true" || t.text === "false")) {
+    st.i += 1;
+    return { kind: "TBool", value: t.text === "true", pos: t.pos };
+  }
   if (t.kind === "ident") {
     const n = t.text;
     if (
@@ -706,11 +726,14 @@ function parseFunction(st: ParseState): FuncDecl {
   expectPunct(st, ":");
   const ret = parseType(st);
   const savedLoop = st.loopDepth;
+  const savedSwitch = st.switchDepth;
   st.loopDepth = 0;
+  st.switchDepth = 0;
   st.inFunction = true;
   const body = parseBlock(st);
   st.inFunction = false;
   st.loopDepth = savedLoop;
+  st.switchDepth = savedSwitch;
   return { kind: "FuncDecl", name: name, params: params, ret: ret, body: body, pos: pos };
 }
 
@@ -767,9 +790,59 @@ function parseFor(st: ParseState): Stmt {
   return { kind: "For", init: init, cond: cond, update: update, body: body, pos: pos };
 }
 
+function parseSwitch(st: ParseState): Stmt {
+  const pos = cur(st).pos;
+  st.i += 1;
+  expectPunct(st, "(");
+  const disc = parseExpr(st);
+  expectPunct(st, ")");
+  expectPunct(st, "{");
+  const clauses: SwitchClause[] = [];
+  let hasDefault = false;
+  st.switchDepth += 1;
+  while (!st.failed && !isPunct(st, "}")) {
+    const c = cur(st);
+    let test: Expr | undefined = undefined;
+    if (isKeyword(st, "case")) {
+      st.i += 1;
+      test = parseExpr(st);
+    } else if (isKeyword(st, "default")) {
+      if (hasDefault) {
+        err(st, c.pos, "A 'default' clause cannot appear more than once in a 'switch' statement.");
+      }
+      hasDefault = true;
+      st.i += 1;
+    } else {
+      err(st, c.pos, "expected 'case' or 'default', found " + describe(c));
+      break;
+    }
+    expectPunct(st, ":");
+    const body: Stmt[] = [];
+    while (!st.failed && !isPunct(st, "}") && !isKeyword(st, "case") && !isKeyword(st, "default")) {
+      if (cur(st).kind === "eof") {
+        err(st, cur(st).pos, "expected '}'");
+        break;
+      }
+      // The clauses of a switch share one scope, so a declaration in one clause is visible in the
+      // following clauses, where reading it before its initialization throws a ReferenceError
+      if (isKeyword(st, "let") || isKeyword(st, "const")) {
+        err(
+          st,
+          cur(st).pos,
+          "declarations directly in a case clause are not supported; wrap the clause body in { }",
+        );
+      }
+      body.push(parseStatement(st, false));
+    }
+    clauses.push({ test: test, body: body, pos: c.pos });
+  }
+  st.switchDepth -= 1;
+  expectPunct(st, "}");
+  return { kind: "Switch", disc: disc, clauses: clauses, pos: pos };
+}
+
 const UNSUPPORTED_STMT_KEYWORDS: string[] = [
   "var",
-  "switch",
   "do",
   "try",
   "throw",
@@ -857,6 +930,9 @@ function parseStatement(st: ParseState, topLevel: boolean): Stmt {
     if (k === "for") {
       return parseFor(st);
     }
+    if (k === "switch") {
+      return parseSwitch(st);
+    }
     if (k === "return") {
       st.i += 1;
       if (!st.inFunction) {
@@ -881,7 +957,11 @@ function parseStatement(st: ParseState, topLevel: boolean): Stmt {
     }
     if (k === "break" || k === "continue") {
       st.i += 1;
-      if (st.loopDepth === 0) {
+      if (k === "break" && st.loopDepth === 0 && st.switchDepth === 0) {
+        err(st, t.pos, "break is only allowed inside a loop or a switch");
+        return { kind: "Empty", pos: t.pos };
+      }
+      if (k === "continue" && st.loopDepth === 0) {
         err(st, t.pos, k + " is only allowed inside a loop");
         return { kind: "Empty", pos: t.pos };
       }
@@ -934,6 +1014,7 @@ export function parse(src: string, diags: Diag[]): Program {
     diags: diags,
     failed: diags.length > 0,
     loopDepth: 0,
+    switchDepth: 0,
     inFunction: false,
   };
   const body: Stmt[] = [];

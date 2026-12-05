@@ -1,4 +1,4 @@
-// error: an object literal whose expected type is a union of object types is not supported yet
+// error: must select one of them by literal values of discriminant properties
 // tsc: accept
 type A = { a: number };
 type B = { b: string };

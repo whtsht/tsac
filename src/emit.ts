@@ -6,6 +6,7 @@
 //
 // String literals become static TsString objects; equal literals share one object.
 // Array elements are stored unboxed: a number[] holds doubles, a string[] holds TsString pointers.
+// Values of union types are TsValue structs (a tag and a payload).
 
 import { numberToString } from "./sys.ts";
 import { FuncSym, hasSideEffect, Rep, repOf, repOfType, TExpr, TProgram, TStmt } from "./tir.ts";
@@ -24,7 +25,25 @@ function cType(rep: Rep): string {
   if (rep === "bool") return "bool";
   if (rep === "str") return "TsString*";
   if (rep === "arr") return "TsArray*";
+  if (rep === "val") return "TsValue";
   return "void";
+}
+
+// Suffix of the runtime functions specialized for a representation (tsac_box_num etc.)
+function repName(rep: Rep): string {
+  if (rep === "f64") return "num";
+  if (rep === "bool") return "bool";
+  if (rep === "str") return "str";
+  if (rep === "arr") return "arr";
+  return "val";
+}
+
+// Member of TsValue's payload union holding a value of the representation
+function payload(rep: Rep): string {
+  if (rep === "f64") return "num";
+  if (rep === "bool") return "boolean";
+  if (rep === "str") return "str";
+  return "arr";
 }
 
 // Comment text showing a string literal; characters other than printable ASCII are escaped.
@@ -87,7 +106,7 @@ function temp(st: EmitState): string {
 }
 
 function isConstant(e: TExpr): boolean {
-  return e.k === "num" || e.k === "bool" || e.k === "str";
+  return e.k === "num" || e.k === "bool" || e.k === "str" || e.k === "undef";
 }
 
 // Evaluates operands in order. Returns C declarations of temporaries and the operand expressions
@@ -128,6 +147,7 @@ function elemRef(arr: string, elem: Rep, index: string): string {
 function pushFn(elem: Rep): string {
   if (elem === "f64") return "tsac_arr_push_f64";
   if (elem === "bool") return "tsac_arr_push_bool";
+  if (elem === "val") return "tsac_arr_push_val";
   return "tsac_arr_push_ptr";
 }
 
@@ -144,6 +164,8 @@ function expr(st: EmitState, e: TExpr): string {
       return e.v ? "true" : "false";
     case "str":
       return stringLiteral(st, e.v);
+    case "undef":
+      return "TSAC_UNDEFINED";
     case "var":
       return e.sym.cname;
     case "assign": {
@@ -195,13 +217,31 @@ function expr(st: EmitState, e: TExpr): string {
         if (e.op === "!==") return withDecls(s.decls, "(!tsac_str_eq(" + l + ", " + r + "))");
         return withDecls(s.decls, "(tsac_str_compare(" + l + ", " + r + ") " + e.op + " 0)");
       }
+      if (e.rep === "val") {
+        if (e.op === "===") return withDecls(s.decls, "tsac_val_eq(" + l + ", " + r + ")");
+        return withDecls(s.decls, "(!tsac_val_eq(" + l + ", " + r + "))");
+      }
       const op = e.op === "===" ? "==" : e.op === "!==" ? "!=" : e.op;
       return withDecls(s.decls, "(" + l + " " + op + " " + r + ")");
     }
-    case "tostr": {
-      const fn = repOf(e.e) === "bool" ? "tsac_str_from_bool" : "tsac_str_from_num";
-      return fn + "(" + expr(st, e.e) + ")";
+    case "isundef": {
+      if (repOf(e.e) === "val") return "(" + expr(st, e.e) + ".tag == TSAC_TAG_UNDEFINED)";
+      // A value of another representation is never undefined
+      if (!hasSideEffect(e.e)) return "false";
+      return "((void)" + expr(st, e.e) + ", false)";
     }
+    case "box":
+      return "tsac_box_" + repName(repOf(e.e)) + "(" + expr(st, e.e) + ")";
+    case "unbox":
+      return expr(st, e.e) + ".u." + payload(e.rep);
+    case "coalesce": {
+      const t = temp(st);
+      const other = e.rep === "val" ? t : t + ".u." + payload(e.rep);
+      return "({ TsValue " + t + " = " + expr(st, e.l) + "; " + t + ".tag == TSAC_TAG_UNDEFINED ? " +
+        expr(st, e.r) + " : " + other + "; })";
+    }
+    case "tostr":
+      return "tsac_str_from_" + repName(repOf(e.e)) + "(" + expr(st, e.e) + ")";
     case "concat": {
       const s = sequence(st, [e.l, e.r]);
       return withDecls(s.decls, "tsac_str_concat(" + (s.vals[0] ?? "") + ", " + (s.vals[1] ?? "") + ")");
@@ -218,7 +258,7 @@ function expr(st: EmitState, e: TExpr): string {
     case "arrlit": {
       // Elements are stored by separate statements, so they are evaluated in order
       const t = temp(st);
-      const hasPointers = e.elem === "str" || e.elem === "arr";
+      const hasPointers = e.elem === "str" || e.elem === "arr" || e.elem === "val";
       let code = "({ TsArray* " + t + " = tsac_arr_new(" + e.elems.length + ", sizeof(" + cType(e.elem) +
         "), " +
         (hasPointers ? "true" : "false") + "); ";
@@ -258,9 +298,7 @@ function expr(st: EmitState, e: TExpr): string {
       let i = 0;
       for (const a of e.args) {
         if (i > 0) code += "tsac_log_sep(); ";
-        const rep = repOf(a);
-        const fn = rep === "bool" ? "tsac_log_bool" : rep === "str" ? "tsac_log_str" : "tsac_log_num";
-        code += fn + "(" + (vals[i] ?? "") + "); ";
+        code += "tsac_log_" + repName(repOf(a)) + "(" + (vals[i] ?? "") + "); ";
         i += 1;
       }
       return code + "tsac_log_end(); })";

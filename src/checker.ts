@@ -20,7 +20,7 @@
 
 import { Expr, FuncDecl, Stmt, TypeNode, VarDecl } from "./ast.ts";
 import { Diag } from "./diag.ts";
-import { FuncSym, Rep, repOfType, TExpr, TFunc, TProgram, TStmt, VarSym } from "./tir.ts";
+import { CmpOp, FuncSym, Rep, repOfType, TExpr, TFunc, TProgram, TStmt, VarSym } from "./tir.ts";
 import {
   arrayElem,
   arrayOf,
@@ -32,20 +32,22 @@ import {
   canBeTruthy,
   equalityComparable,
   falsyPart,
+  hasMember,
   isBooleanType,
   isNumberType,
-  isStringType,
   narrowByEquality,
   narrowByTruthiness,
   Narrowing,
   NUMBER,
   numLit,
+  removeUndefined,
   STRING,
   strLit,
   truthyPart,
   Type,
   typeEquals,
   typeToString,
+  UNDEFINED,
   union,
   widen,
 } from "./types.ts";
@@ -234,6 +236,7 @@ function resolveType(cx: Cx, t: TypeNode): Type {
     if (t.name === "number") return NUMBER;
     if (t.name === "boolean") return BOOLEAN;
     if (t.name === "string") return STRING;
+    if (t.name === "undefined") return UNDEFINED;
     if (t.name === "void") {
       report(cx, t.pos, "'void' is only allowed as a return type");
       return NUMBER;
@@ -241,14 +244,43 @@ function resolveType(cx: Cx, t: TypeNode): Type {
     report(cx, t.pos, "type '" + t.name + "' is not supported yet");
     return NUMBER;
   }
-  report(cx, t.pos, "union types are not supported yet");
-  return NUMBER;
+  let out: Type = NEVER;
+  for (const m of t.types) out = union(out, resolveType(cx, m));
+  return out;
 }
 
 // ---- Expressions ----
 
 function errorResult(): Checked {
   return { e: { k: "num", v: 0 }, ty: NEVER, rep: "f64" };
+}
+
+// Converts a checked value to the representation of the location it is stored in. Unboxing is only
+// requested where the static type guarantees the tag. Other mismatches occur only together with a
+// reported type error.
+function coerce(r: Checked, rep: Rep): TExpr {
+  if (r.rep === rep || rep === "void" || r.rep === "void") return r.e;
+  if (rep === "val") return { k: "box", e: r.e };
+  if (r.rep === "val") return { k: "unbox", rep: rep, e: r.e };
+  return r.e;
+}
+
+function coerceTo(r: Checked, t: Type): TExpr {
+  return coerce(r, repOfType(t));
+}
+
+// Whether the expression failed to check (its error is already reported)
+function failed(r: Checked): boolean {
+  return r.ty.length === 0 && r.e.k === "num";
+}
+
+// Message for a property access or method call on `r` that tsc rejects before looking at the
+// property: the value can be undefined, or its type is `never`.
+function receiverError(r: Checked, name: string): string | undefined {
+  if (failed(r)) return undefined;
+  if (r.ty.length === 0) return "Property '" + name + "' does not exist on type 'never'.";
+  if (hasMember(r.ty, "undef")) return "Object is possibly 'undefined'.";
+  return undefined;
 }
 
 function unparen(e: Expr): Expr {
@@ -441,7 +473,8 @@ function writableVar(cx: Cx, target: Expr): VarSym | undefined {
 function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
   const b = lookup(cx, name);
   if (b === undefined) {
-    if (name === "undefined" || name === "NaN" || name === "Infinity") {
+    if (name === "undefined") return { e: { k: "undef" }, ty: UNDEFINED, rep: "val" };
+    if (name === "NaN" || name === "Infinity") {
       report(cx, pos, "'" + name + "' is not supported yet");
     } else if (name === "console" || name === "Math") {
       report(cx, pos, "'" + name + "' can only be used to call its supported methods");
@@ -463,7 +496,14 @@ function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
     report(cx, pos, "referencing top-level variables from functions is not supported yet");
     return errorResult();
   }
-  return { e: { k: "var", sym: sym }, ty: typeOfVar(env, sym), rep: repOfType(sym.declared) };
+  const ty = typeOfVar(env, sym);
+  const declRep = repOfType(sym.declared);
+  const rep = repOfType(ty);
+  // A tagged variable whose narrowed type has a single representation is read unboxed
+  if (declRep === "val" && rep !== "val" && ty.length > 0) {
+    return { e: { k: "unbox", rep: rep, e: { k: "var", sym: sym } }, ty: ty, rep: rep };
+  }
+  return { e: { k: "var", sym: sym }, ty: ty, rep: declRep };
 }
 
 function isBuiltinObject(cx: Cx, e: Expr, name: string): boolean {
@@ -477,14 +517,14 @@ function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
     let i = 0;
     for (const a of e.args) {
       const r = checkExpr(cx, a, env, false);
-      if (!isNumberType(r.ty) && !isBooleanType(r.ty) && !isStringType(r.ty)) {
+      if (!isPrimitiveType(r.ty)) {
         report(
           cx,
           a.pos,
           "console.log arguments must be of a primitive type (got '" + typeToString(r.ty) + "')",
         );
       }
-      if (i === 0 && e.args.length > 1 && r.rep === "str" && !isFormatFree(r.ty)) {
+      if (i === 0 && e.args.length > 1 && hasMember(r.ty, "str") && !isFormatFree(r.ty)) {
         report(
           cx,
           a.pos,
@@ -547,7 +587,7 @@ function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
           typeToString(p.declared) + "'.",
       );
     }
-    args.push(r.e);
+    args.push(p === undefined ? r.e : coerceTo(r, p.declared));
     i += 1;
   }
   return {
@@ -555,6 +595,13 @@ function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
     ty: fn.ret === undefined ? NEVER : fn.ret,
     rep: repOfType(fn.ret),
   };
+}
+
+function isPrimitiveType(t: Type): boolean {
+  for (const m of t) {
+    if (m.k === "arr") return false;
+  }
+  return true;
 }
 
 // Whether console.log leaves a first argument of this type unchanged when other arguments follow:
@@ -573,6 +620,11 @@ function checkMethodCall(
   env: Env,
 ): Checked {
   const obj = checkExpr(cx, callee.object, env, false);
+  const recvErr = receiverError(obj, callee.name);
+  if (recvErr !== undefined) {
+    report(cx, callee.pos, recvErr);
+    return errorResult();
+  }
   if (obj.rep === "str" && callee.name === "charCodeAt") {
     if (e.args.length !== 1) {
       report(cx, e.pos, "Expected 1 arguments, but got " + e.args.length + ".");
@@ -608,7 +660,11 @@ function checkMethodCall(
       );
     }
     // The narrowing of `x.length` is kept, as in tsc
-    return { e: { k: "push", elem: repOfType(elem), arr: obj.e, value: r.e }, ty: NUMBER, rep: "f64" };
+    return {
+      e: { k: "push", elem: repOfType(elem), arr: obj.e, value: coerceTo(r, elem) },
+      ty: NUMBER,
+      rep: "f64",
+    };
   }
   report(
     cx,
@@ -620,13 +676,22 @@ function checkMethodCall(
 
 function toStr(cx: Cx, r: Checked, pos: number): TExpr {
   if (r.rep === "str") return r.e;
-  if (r.rep === "arr") report(cx, pos, "converting an array to a string is not supported");
+  if (hasMember(r.ty, "arr")) report(cx, pos, "converting an array to a string is not supported");
   return { k: "tostr", e: r.e };
 }
 
-function isElementType(t: Type): boolean {
-  if (t.length === 0) return false;
-  return isNumberType(t) || isBooleanType(t) || isStringType(t) || arrayElem(t) !== undefined;
+// Element type for an array literal whose contextual type is `expected`. tsc takes the element
+// types of the array members of a union; tsac uses the element type only when there is one array
+// member.
+function contextualElem(expected: Type | undefined): Type | undefined {
+  if (expected === undefined) return undefined;
+  let elem: Type | undefined = undefined;
+  for (const m of expected) {
+    if (m.k !== "arr") continue;
+    if (elem !== undefined) return undefined;
+    elem = m.elem;
+  }
+  return elem;
 }
 
 // Checks an expression whose value goes to a location of type `expected` (a declaration with a type
@@ -635,6 +700,7 @@ function isElementType(t: Type): boolean {
 function checkValue(cx: Cx, e: Expr, env: Env, expected: Type | undefined): Checked {
   const u = unparen(e);
   if (u.kind === "ArrayLit") return checkArrayLit(cx, u, env, expected);
+  if (u.kind === "Binary" && u.op === "??") return checkCoalesce(cx, u, env, expected);
   return checkExpr(cx, e, env, false);
 }
 
@@ -644,8 +710,8 @@ function checkArrayLit(
   env: Env,
   expected: Type | undefined,
 ): Checked {
-  const ctxElem = expected === undefined ? undefined : arrayElem(expected);
-  const elems: TExpr[] = [];
+  const ctxElem = contextualElem(expected);
+  const elems: Checked[] = [];
   let acc: Type = NEVER;
   for (const x of e.elems) {
     const r = checkValue(cx, x, env, ctxElem);
@@ -657,7 +723,7 @@ function checkArrayLit(
       );
     }
     acc = union(acc, r.ty);
-    elems.push(r.e);
+    elems.push(r);
   }
   let elem: Type;
   if (ctxElem !== undefined) {
@@ -675,17 +741,10 @@ function checkArrayLit(
     if (acc.length === 0) return errorResult();
     // As in tsc, the element type of an array literal is the widened union of the element types
     elem = widen(acc);
-    if (!isElementType(elem)) {
-      report(
-        cx,
-        e.pos,
-        "array elements must all have the same type (got '" + typeToString(elem) +
-          "'); union types are not supported yet",
-      );
-      return errorResult();
-    }
   }
-  return { e: { k: "arrlit", elem: repOfType(elem), elems: elems }, ty: arrayOf(elem), rep: "arr" };
+  const out: TExpr[] = [];
+  for (const x of elems) out.push(coerceTo(x, elem));
+  return { e: { k: "arrlit", elem: repOfType(elem), elems: out }, ty: arrayOf(elem), rep: "arr" };
 }
 
 function operatorError(cx: Cx, pos: number, op: string, l: Type, r: Type): void {
@@ -741,6 +800,8 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       if (sym === undefined) return errorResult();
       if (!isNumberType(typeOfVar(env, sym))) {
         report(cx, e.pos, "An arithmetic operand must be of type 'number'.");
+      } else if (repOfType(sym.declared) !== "f64") {
+        report(cx, e.pos, e.op + " is only supported on variables declared as 'number'");
       }
       setVar(env, sym, assignmentReduced(sym.declared, NUMBER));
       return { e: { k: "update", sym: sym, op: e.op, prefix: e.prefix }, ty: NUMBER, rep: "f64" };
@@ -748,10 +809,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
     case "Binary": {
       const op = e.op;
       if (op === "&&" || op === "||" || op === "===" || op === "!==") return condAsValue(cx, e, env);
-      if (op === "??") {
-        report(cx, e.pos, "'??' is not supported yet");
-        return errorResult();
-      }
+      if (op === "??") return checkCoalesce(cx, e, env, undefined);
       const l = checkExpr(cx, e.left, env, false);
       const r = checkExpr(cx, e.right, env, false);
       if (op === "<" || op === "<=" || op === ">" || op === ">=") {
@@ -792,7 +850,16 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
           );
         }
         setVar(env, sym, assignmentReduced(sym.declared, v.ty));
-        return { e: { k: "assign", sym: sym, value: v.e }, ty: v.ty, rep: repOfType(sym.declared) };
+        return {
+          e: { k: "assign", sym: sym, value: coerceTo(v, sym.declared) },
+          ty: v.ty,
+          rep: repOfType(sym.declared),
+        };
+      }
+      if (repOfType(sym.declared) === "val") {
+        report(cx, e.pos, "compound assignment to a variable of a union type is not supported");
+        checkExpr(cx, e.value, env, false);
+        return errorResult();
       }
       if (e.op === "+=" && repOfType(sym.declared) === "str") {
         const v = checkExpr(cx, e.value, env, false);
@@ -816,6 +883,11 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return checkCall(cx, e, env);
     case "Member": {
       const obj = checkExpr(cx, e.object, env, false);
+      const recvErr = receiverError(obj, e.name);
+      if (recvErr !== undefined) {
+        report(cx, e.pos, recvErr);
+        return errorResult();
+      }
       if ((obj.rep === "str" || obj.rep === "arr") && e.name === "length") {
         const ref = narrowRef(cx, e);
         const ty = ref === undefined ? NUMBER : typeOfKey(env, ref.key, ref.declared);
@@ -862,9 +934,7 @@ function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResu
       "This comparison appears to be unintentional because the types '" + typeToString(l.ty) + "' and '" +
         typeToString(r.ty) + "' have no overlap.",
     );
-  } else if (l.rep !== r.rep) {
-    report(cx, e.pos, "comparing values of different types is not supported");
-  } else if (l.rep === "arr") {
+  } else if (hasMember(l.ty, "arr") && hasMember(r.ty, "arr")) {
     report(cx, e.pos, "comparing arrays is not supported");
   }
   const isEq = e.op === "===";
@@ -885,8 +955,99 @@ function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResu
     f.vars.set(rr.key, narrowByEquality(cur, l.ty, !isEq));
     n = bothNarrowing(n, eqNarrowing(rr, l.ty, isEq));
   }
-  const op = isEq ? "===" : "!==";
-  return { e: { k: "cmp", op: op, l: l.e, r: r.e, rep: l.rep }, ty: BOOLEAN, rep: "bool", t: t, f: f, n: n };
+  return { e: equalityExpr(isEq ? "===" : "!==", l, r), ty: BOOLEAN, rep: "bool", t: t, f: f, n: n };
+}
+
+function equalityExpr(op: CmpOp, l: Checked, r: Checked): TExpr {
+  let test: TExpr;
+  if (r.e.k === "undef") test = { k: "isundef", e: l.e };
+  else if (l.e.k === "undef") test = { k: "isundef", e: r.e };
+  else if (l.rep === r.rep) return { k: "cmp", op: op, l: l.e, r: r.e, rep: l.rep };
+  else return { k: "cmp", op: op, l: coerce(l, "val"), r: coerce(r, "val"), rep: "val" };
+  return op === "===" ? test : { k: "not", e: test };
+}
+
+// Error tsc reports for `??` from the syntax of the left operand alone: TS2869 when the left
+// operand can never be nullish, TS2871 when it is always nullish (getSyntacticNullishnessSemantics)
+function nullishSyntaxError(e: Expr): string | undefined {
+  let u = e;
+  while (u.kind === "Paren" || u.kind === "As") u = u.expr;
+  switch (u.kind) {
+    case "Call":
+    case "Member":
+    case "Index":
+      return undefined;
+    case "Ident":
+      return u.name === "undefined" ? "This expression is always nullish." : undefined;
+    case "Binary":
+      if (u.op === "??" || u.op === "||" || u.op === "&&") return undefined;
+      break;
+    case "Assign":
+      // The value of an assignment is its right operand
+      if (u.op === "=") return nullishSyntaxError(u.value);
+      break;
+  }
+  return "Right operand of ?? is unreachable because the left operand is never nullish.";
+}
+
+interface CoalesceParts {
+  l: Checked;
+  // Environment after the left operand when it is not undefined
+  nonNull: Env;
+  // Environment after the left operand when it is undefined (the right operand is evaluated in it)
+  nullish: Env;
+}
+
+// Left operand of `l ?? r`. tsc narrows the left operand to undefined while checking the right
+// operand, and to its other members on the path that skips the right operand.
+function coalesceLeft(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CoalesceParts {
+  const err = nullishSyntaxError(e.left);
+  if (err !== undefined) report(cx, e.left.pos, err);
+  const l = checkExpr(cx, e.left, env, false);
+  const nonNull = cloneEnv(env);
+  const nullish = cloneEnv(env);
+  const ref = narrowRef(cx, e.left);
+  if (ref !== undefined) {
+    const cur = typeOfKey(env, ref.key, ref.declared);
+    nonNull.vars.set(ref.key, narrowByEquality(cur, UNDEFINED, false));
+    nullish.vars.set(ref.key, narrowByEquality(cur, UNDEFINED, true));
+  }
+  return { l: l, nonNull: nonNull, nullish: nullish };
+}
+
+function coalesceResult(l: Checked, r: Checked): Checked {
+  if (!hasMember(l.ty, "undef")) return l;
+  const ty = union(removeUndefined(l.ty), r.ty);
+  const rep = repOfType(ty);
+  return { e: { k: "coalesce", l: l.e, r: coerce(r, rep), rep: rep }, ty: ty, rep: rep };
+}
+
+function checkCoalesce(cx: Cx, e: Expr & { kind: "Binary" }, env: Env, expected: Type | undefined): Checked {
+  const p = coalesceLeft(cx, e, env);
+  // As in tsc, the contextual type of the right operand is that of the whole expression or else the
+  // type of the left operand
+  const ctx = expected === undefined ? removeUndefined(p.l.ty) : expected;
+  const r = checkValue(cx, e.right, p.nullish, ctx);
+  const joined = joinEnvs([p.nonNull, p.nullish]);
+  env.dead = joined.dead || env.dead;
+  env.vars = joined.vars;
+  return coalesceResult(p.l, r);
+}
+
+// `l ?? r` as a condition: the right operand is checked as a condition, and the path that skips it
+// reaches both branches without narrowing. tsc does not inline `??` through aliases.
+function checkCoalesceCond(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResult {
+  const p = coalesceLeft(cx, e, env);
+  const b = checkCond(cx, e.right, p.nullish);
+  const r = coalesceResult(p.l, { e: b.e, ty: b.ty, rep: b.rep });
+  return {
+    e: r.e,
+    ty: r.ty,
+    rep: r.rep,
+    t: joinEnvs([p.nonNull, b.t]),
+    f: joinEnvs([p.nonNull, b.f]),
+    n: NO_NARROWING,
+  };
 }
 
 // `x = value` as a condition: the references in the value are narrowed as in a condition, then x is
@@ -906,7 +1067,7 @@ function checkAssignCond(cx: Cx, e: Expr & { kind: "Assign" }, env: Env): CondRe
   setVar(c.t, sym, narrowByTruthiness(reduced, true));
   setVar(c.f, sym, narrowByTruthiness(reduced, false));
   return {
-    e: { k: "assign", sym: sym, value: c.e },
+    e: { k: "assign", sym: sym, value: coerceTo({ e: c.e, ty: c.ty, rep: c.rep }, sym.declared) },
     ty: c.ty,
     rep: repOfType(sym.declared),
     t: c.t,
@@ -970,6 +1131,7 @@ function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
     };
   }
   if (e.kind === "Binary" && (e.op === "===" || e.op === "!==")) return checkEquality(cx, e, env);
+  if (e.kind === "Binary" && e.op === "??") return checkCoalesceCond(cx, e, env);
   if (
     e.kind === "Assign" && e.op === "=" && e.target.kind === "Ident" && unparen(e.value).kind !== "ArrayLit"
   ) {
@@ -1028,7 +1190,9 @@ function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
   const annotated = s.type === undefined ? undefined : resolveType(cx, s.type);
   let init: Checked;
   let alias: Narrowing | undefined = undefined;
-  if (s.decl === "const" && annotated === undefined) {
+  const init0 = unparen(s.init);
+  // tsc does not inline `??` through aliases, and its right operand needs a contextual type
+  if (s.decl === "const" && annotated === undefined && !(init0.kind === "Binary" && init0.op === "??")) {
     const c = condValue(cx, s.init, env);
     init = { e: c.e, ty: c.ty, rep: c.rep };
     if (c.n.k !== "none") alias = c.n;
@@ -1050,11 +1214,18 @@ function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
     }
   } else {
     declared = s.decl === "const" ? init.ty : widen(init.ty);
+    if (s.decl === "let" && unparen(s.init).kind === "Ident" && typeEquals(init.ty, UNDEFINED)) {
+      report(
+        cx,
+        s.init.pos,
+        "a 'let' variable initialized with undefined needs a type annotation (tsc gives it an evolving type)",
+      );
+    }
   }
   sym.declared = declared;
   sym.ready = true;
   setVar(env, sym, assignmentReduced(declared, init.ty));
-  out.push({ k: "decl", sym: sym, init: init.e });
+  out.push({ k: "decl", sym: sym, init: coerceTo(init, declared) });
   return env;
 }
 
@@ -1183,11 +1354,15 @@ function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
           report(cx, s.value.pos, "Type '" + typeToString(r.ty) + "' is not assignable to type 'void'.");
         }
       } else if (s.value === undefined) {
-        report(
-          cx,
-          s.pos,
-          "A function whose declared type is '" + typeToString(cx.ret) + "' must return a value.",
-        );
+        if (hasMember(cx.ret, "undef")) {
+          value = { k: "undef" };
+        } else {
+          report(
+            cx,
+            s.pos,
+            "A function whose declared type is '" + typeToString(cx.ret) + "' must return a value.",
+          );
+        }
       } else {
         const r = checkValue(cx, s.value, env, cx.ret);
         if (!assignable(r.ty, cx.ret)) {
@@ -1197,7 +1372,7 @@ function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
             "Type '" + typeToString(r.ty) + "' is not assignable to type '" + typeToString(cx.ret) + "'.",
           );
         }
-        value = r.e;
+        value = coerceTo(r, cx.ret);
       }
       out.push({ k: "return", e: value });
       return deadEnv();
@@ -1231,8 +1406,10 @@ function checkForOf(cx: Cx, s: Stmt & { kind: "ForOf" }, env: Env, out: TStmt[])
   scope.names.set(s.name, { k: "var", sym: sym });
   const iter = checkExpr(cx, s.iter, env, false);
   const elem = arrayElem(iter.ty);
-  if (elem === undefined && iter.ty.length > 0) {
-    if (iter.rep === "str") {
+  if (elem === undefined && !failed(iter)) {
+    if (hasMember(iter.ty, "undef")) {
+      report(cx, s.iter.pos, "Object is possibly 'undefined'.");
+    } else if (iter.rep === "str") {
       report(cx, s.iter.pos, "for-of over strings is not supported");
     } else {
       report(
@@ -1287,7 +1464,15 @@ function checkFunctionBody(cx: Cx, top: Scope, f: FuncDecl): TFunc | undefined {
   let env = newEnv();
   for (const s of f.body) env = checkStmt(cx, s, env, body);
   if (!env.dead && fn.ret !== undefined) {
-    report(cx, f.pos, "Function lacks ending return statement and return type does not include 'undefined'.");
+    if (hasMember(fn.ret, "undef")) {
+      body.push({ k: "return", e: { k: "undef" } });
+    } else {
+      report(
+        cx,
+        f.pos,
+        "Function lacks ending return statement and return type does not include 'undefined'.",
+      );
+    }
   }
   cx.scope = top;
   cx.inFunc = false;

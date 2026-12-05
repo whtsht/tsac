@@ -46,12 +46,43 @@ typedef struct TsArray {
 // "RangeError: Invalid array length" when the array already has 2^27 elements.
 #define TSAC_ARR_MAX_LEN 134217728u
 
+// Value of a type whose members have different representations (a union such as
+// `number | undefined`). The tag tells which payload member is valid; for TSAC_TAG_UNDEFINED none is.
+typedef struct TsValue {
+  uint32_t tag;
+  union {
+    double num;
+    bool boolean;
+    TsString *str;
+    TsArray *arr;
+  } u;
+} TsValue;
+
+#define TSAC_TAG_UNDEFINED 0u
+#define TSAC_TAG_NUMBER 1u
+#define TSAC_TAG_BOOLEAN 2u
+#define TSAC_TAG_STRING 3u
+#define TSAC_TAG_ARRAY 4u
+
+#define TSAC_UNDEFINED ((TsValue){TSAC_TAG_UNDEFINED, {.num = 0}})
+
+static inline TsValue tsac_box_num(double v) { return (TsValue){TSAC_TAG_NUMBER, {.num = v}}; }
+static inline TsValue tsac_box_bool(bool v) { return (TsValue){TSAC_TAG_BOOLEAN, {.boolean = v}}; }
+static inline TsValue tsac_box_str(TsString *v) { return (TsValue){TSAC_TAG_STRING, {.str = v}}; }
+static inline TsValue tsac_box_arr(TsArray *v) { return (TsValue){TSAC_TAG_ARRAY, {.arr = v}}; }
+
+// Strict equality (IsStrictlyEqual): numbers by value, strings by contents, arrays by identity
+bool tsac_val_eq(TsValue a, TsValue b);
+// ToString of a value that is not an array
+TsString *tsac_str_from_val(TsValue v);
+
 // Creates an array of len elements; the caller stores the elements.
 TsArray *tsac_arr_new(uint32_t len, size_t elem_size, bool has_pointers);
 // Array.prototype.push with one argument. Returns the new length.
 double tsac_arr_push_f64(TsArray *a, double v);
 double tsac_arr_push_bool(TsArray *a, bool v);
 double tsac_arr_push_ptr(TsArray *a, void *v);
+double tsac_arr_push_val(TsArray *a, TsValue v);
 
 // Reports an uncaught exception the way Deno does and exits with code 1.
 _Noreturn void tsac_throw(const char *kind, const char *message);
@@ -62,6 +93,8 @@ void tsac_log_sep(void);
 void tsac_log_num(double v);
 void tsac_log_bool(bool v);
 void tsac_log_str(TsString *s);
+// A value that is not an array
+void tsac_log_val(TsValue v);
 void tsac_log_end(void);
 
 // Formats a number like Number::toString (ECMAScript 6.1.6.1.20). Returns the length written.

@@ -1,12 +1,13 @@
 // Typed intermediate representation produced by the checker and consumed by the C emitter.
 // Every implicit conversion is explicit in this tree, so the emitter does not consult types.
 
-import { Narrowing, Type } from "./types.ts";
+import { Member, Narrowing, Type } from "./types.ts";
 
 // C representation of a value. "str" is a pointer to an immutable UTF-16 string (TsString *).
 // "arr" is a pointer to a mutable array (TsArray *) whose elements are stored unboxed in the
-// representation of the element type.
-export type Rep = "f64" | "bool" | "str" | "arr" | "void";
+// representation of the element type. "val" is a tagged value (TsValue), used for types whose
+// members have different representations, such as `number | undefined`.
+export type Rep = "f64" | "bool" | "str" | "arr" | "val" | "void";
 
 export interface VarSym {
   id: number;
@@ -40,6 +41,7 @@ export type TExpr =
   | { k: "num"; v: number }
   | { k: "bool"; v: boolean }
   | { k: "str"; v: string }
+  | { k: "undef" }
   | { k: "var"; sym: VarSym }
   | { k: "assign"; sym: VarSym; value: TExpr }
   // Compound assignment `x op= value`: x is read before value is evaluated
@@ -50,9 +52,19 @@ export type TExpr =
   | { k: "neg"; e: TExpr }
   | { k: "not"; e: TExpr }
   | { k: "arith"; op: ArithOp; l: TExpr; r: TExpr }
-  // Operands have the same representation (f64, bool or str)
+  // Operands have the same representation (f64, bool, str or val); val operands are compared
+  // with strict equality only
   | { k: "cmp"; op: CmpOp; l: TExpr; r: TExpr; rep: Rep }
-  // Conversion of a number or boolean to a string (ToString)
+  // e === undefined
+  | { k: "isundef"; e: TExpr }
+  // Conversion to a tagged value
+  | { k: "box"; e: TExpr }
+  // Payload of a tagged value; the static type guarantees that the tag matches rep
+  | { k: "unbox"; rep: Rep; e: TExpr }
+  // l ?? r where l is a tagged value: r (already in representation rep) is evaluated only when l
+  // is undefined; otherwise the result is l converted to rep
+  | { k: "coalesce"; l: TExpr; r: TExpr; rep: Rep }
+  // Conversion of a number, boolean or tagged value to a string (ToString)
   | { k: "tostr"; e: TExpr }
   // String concatenation; both operands are strings
   | { k: "concat"; l: TExpr; r: TExpr }
@@ -93,14 +105,25 @@ export interface TProgram {
   main: TStmt[];
 }
 
+function repOfMember(m: Member): Rep {
+  if (m.k === "num") return "f64";
+  if (m.k === "bool") return "bool";
+  if (m.k === "str") return "str";
+  if (m.k === "arr") return "arr";
+  return "val";
+}
+
+// A union of arrays with different element types is still an array pointer. The representation of
+// `never` is irrelevant because no value has that type.
 export function repOfType(t: Type | undefined): Rep {
   if (t === undefined) return "void";
+  let rep: Rep | undefined = undefined;
   for (const m of t) {
-    if (m.k === "bool") return "bool";
-    if (m.k === "str") return "str";
-    if (m.k === "arr") return "arr";
+    const r = repOfMember(m);
+    if (rep !== undefined && rep !== r) return "val";
+    rep = r;
   }
-  return "f64";
+  return rep === undefined ? "f64" : rep;
 }
 
 export function repOf(e: TExpr): Rep {
@@ -126,9 +149,16 @@ export function repOf(e: TExpr): Rep {
     case "bool":
     case "not":
     case "cmp":
+    case "isundef":
     case "and":
     case "or":
       return "bool";
+    case "undef":
+    case "box":
+      return "val";
+    case "unbox":
+    case "coalesce":
+      return e.rep;
     case "var":
     case "assign":
       return repOfType(e.sym.declared);
@@ -149,6 +179,7 @@ export function hasSideEffect(e: TExpr): boolean {
     case "num":
     case "bool":
     case "str":
+    case "undef":
     case "var":
       return false;
     case "assign":
@@ -165,7 +196,12 @@ export function hasSideEffect(e: TExpr): boolean {
     case "tostr":
     case "strlen":
     case "arrlen":
+    case "isundef":
+    case "box":
+    case "unbox":
       return hasSideEffect(e.e);
+    case "coalesce":
+      return hasSideEffect(e.l) || hasSideEffect(e.r);
     case "arrlit":
       return e.elems.some(hasSideEffect);
     case "charcode":

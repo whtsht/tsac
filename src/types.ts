@@ -5,8 +5,8 @@
 // types (TS2367). tsac must reject every program tsc rejects, so it tracks the same information.
 // `boolean` is represented as the union `false | true`, as in tsc. String literal types hold the
 // literal's value as a host string (UTF-16 code units).
-// The element type of an array type is always a widened type (`number`, `boolean`, `string` or an
-// array type), so array types are related only by equality of element types.
+// The element type of an array type is always a widened type, and array types are related only by
+// equality of element types (tsc relates them covariantly; tsac rejects more).
 // The empty union is `never`.
 
 import { numberToString } from "./sys.ts";
@@ -15,7 +15,8 @@ export type Member =
   | { k: "num"; lit: number | undefined } // lit === undefined means all numbers
   | { k: "bool"; lit: boolean }
   | { k: "str"; lit: string | undefined } // lit === undefined means all strings
-  | { k: "arr"; elem: Type };
+  | { k: "arr"; elem: Type }
+  | { k: "undef" };
 
 export type Type = Member[];
 
@@ -51,6 +52,8 @@ export function strLit(v: string): Type {
   return [{ k: "str", lit: v }];
 }
 
+export const UNDEFINED: Type = [{ k: "undef" }];
+
 export function arrayOf(elem: Type): Type {
   return [{ k: "arr", elem: elem }];
 }
@@ -65,7 +68,8 @@ function memberOrder(m: Member): number {
   if (m.k === "bool") return m.lit ? 1 : 0;
   if (m.k === "num") return m.lit === undefined ? 2 : 3;
   if (m.k === "str") return m.lit === undefined ? 4 : 5;
-  return 6;
+  if (m.k === "arr") return 6;
+  return 7;
 }
 
 function memberEquals(a: Member, b: Member): boolean {
@@ -73,7 +77,7 @@ function memberEquals(a: Member, b: Member): boolean {
   if (a.k === "bool" && b.k === "bool") return a.lit === b.lit;
   if (a.k === "str" && b.k === "str") return a.lit === b.lit;
   if (a.k === "arr" && b.k === "arr") return typeEquals(a.elem, b.elem);
-  return false;
+  return a.k === "undef" && b.k === "undef";
 }
 
 function isBaseMember(m: Member): boolean {
@@ -155,12 +159,29 @@ export function isStringType(t: Type): boolean {
   return true;
 }
 
+export function hasMember(t: Type, k: Member["k"]): boolean {
+  for (const m of t) {
+    if (m.k === k) return true;
+  }
+  return false;
+}
+
+// tsc's getNonNullableType
+export function removeUndefined(t: Type): Type {
+  const out: Member[] = [];
+  for (const m of t) {
+    if (m.k !== "undef") out.push(m);
+  }
+  return out;
+}
+
 function memberAssignable(m: Member, t: Type): boolean {
   for (const x of t) {
     if (m.k === "num" && x.k === "num" && (x.lit === undefined || x.lit === m.lit)) return true;
     if (m.k === "bool" && x.k === "bool" && x.lit === m.lit) return true;
     if (m.k === "str" && x.k === "str" && (x.lit === undefined || x.lit === m.lit)) return true;
     if (m.k === "arr" && x.k === "arr" && typeEquals(m.elem, x.elem)) return true;
+    if (m.k === "undef" && x.k === "undef") return true;
   }
   return false;
 }
@@ -178,7 +199,7 @@ export function widen(t: Type): Type {
   for (const m of t) {
     if (m.k === "num") out.push({ k: "num", lit: undefined });
     else if (m.k === "str") out.push({ k: "str", lit: undefined });
-    else if (m.k === "arr") out.push(m);
+    else if (m.k === "arr" || m.k === "undef") out.push(m);
     else {
       out.push({ k: "bool", lit: false });
       out.push({ k: "bool", lit: true });
@@ -192,12 +213,14 @@ function membersComparable(a: Member, b: Member): boolean {
   if (a.k === "bool" && b.k === "bool") return a.lit === b.lit;
   if (a.k === "str" && b.k === "str") return a.lit === undefined || b.lit === undefined || a.lit === b.lit;
   if (a.k === "arr" && b.k === "arr") return typeEquals(a.elem, b.elem);
-  return false;
+  return a.k === "undef" && b.k === "undef";
 }
 
 // Whether tsc accepts `a === b` (TS2367 is reported when the types have no overlap).
+// Any type can be compared with `undefined` itself.
 export function equalityComparable(a: Type, b: Type): boolean {
   if (a.length === 0 || b.length === 0) return true;
+  if (typeEquals(a, UNDEFINED) || typeEquals(b, UNDEFINED)) return true;
   for (const x of a) {
     for (const y of b) {
       if (membersComparable(x, y)) return true;
@@ -209,7 +232,7 @@ export function equalityComparable(a: Type, b: Type): boolean {
 function isUnit(t: Type): boolean {
   const only = t[0];
   if (t.length !== 1 || only === undefined) return false;
-  return only.k === "bool" || isLiteralMember(only);
+  return only.k === "bool" || only.k === "undef" || isLiteralMember(only);
 }
 
 // Narrowing of a reference of type `t` by `ref === value` (assumeTrue) or its negation.
@@ -254,6 +277,7 @@ export function narrowByEquality(t: Type, value: Type, assumeTrue: boolean): Typ
 }
 
 function isTruthyMember(m: Member): boolean | undefined {
+  if (m.k === "undef") return false;
   if (m.k === "bool") return m.lit;
   if (m.k === "str") return m.lit === undefined ? undefined : m.lit.length > 0;
   if (m.k === "arr") return true;
@@ -295,6 +319,7 @@ export function truthyPart(t: Type): Type {
 // Type of a variable right after an assignment (tsc's getAssignmentReducedType):
 // members of the declared type that the assigned value may inhabit.
 export function assignmentReduced(declared: Type, assigned: Type): Type {
+  if (assigned.length === 0) return assigned;
   const out: Member[] = [];
   for (const d of declared) {
     let keep = false;
@@ -303,7 +328,7 @@ export function assignmentReduced(declared: Type, assigned: Type): Type {
     }
     if (keep) out.push(d);
   }
-  if (out.length === 0) return assigned;
+  if (!assignable(assigned, out)) return declared;
   return out;
 }
 
@@ -330,6 +355,7 @@ export function typeToString(t: Type): string {
     const elem = typeToString(m.elem);
     parts.push(elem.includes(" | ") ? "(" + elem + ")[]" : elem + "[]");
   }
+  if (hasMember(t, "undef")) parts.push("undefined");
   return parts.join(" | ");
 }
 

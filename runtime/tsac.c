@@ -215,6 +215,53 @@ double tsac_arr_push_ptr(TsArray *a, void *v) {
   return (double)++a->len;
 }
 
+double tsac_arr_push_val(TsArray *a, TsValue v) {
+  *(TsValue *)arr_slot_for_push(a) = v;
+  return (double)++a->len;
+}
+
+// ---- Tagged values ----
+
+// Reached only if the checker let an operation on an unsupported value through
+static _Noreturn void internal_error(const char *what) {
+  out_flush();
+  fprintf(stderr, "tsac: internal error: %s\n", what);
+  abort();
+}
+
+bool tsac_val_eq(TsValue a, TsValue b) {
+  if (a.tag != b.tag) return false;
+  switch (a.tag) {
+  case TSAC_TAG_UNDEFINED:
+    return true;
+  case TSAC_TAG_NUMBER:
+    return a.u.num == b.u.num;
+  case TSAC_TAG_BOOLEAN:
+    return a.u.boolean == b.u.boolean;
+  case TSAC_TAG_STRING:
+    return tsac_str_eq(a.u.str, b.u.str);
+  default:
+    return a.u.arr == b.u.arr;
+  }
+}
+
+static TsString str_undefined = {9, {'u', 'n', 'd', 'e', 'f', 'i', 'n', 'e', 'd'}};
+
+TsString *tsac_str_from_val(TsValue v) {
+  switch (v.tag) {
+  case TSAC_TAG_UNDEFINED:
+    return &str_undefined;
+  case TSAC_TAG_NUMBER:
+    return tsac_str_from_num(v.u.num);
+  case TSAC_TAG_BOOLEAN:
+    return tsac_str_from_bool(v.u.boolean);
+  case TSAC_TAG_STRING:
+    return v.u.str;
+  default:
+    internal_error("string conversion of an array");
+  }
+}
+
 // ---- Uncaught exceptions ----
 
 _Noreturn void tsac_throw(const char *kind, const char *message) {
@@ -278,6 +325,25 @@ void tsac_log_str(TsString *s) {
     }
   }
   out_bytes(buf, n);
+}
+
+void tsac_log_val(TsValue v) {
+  switch (v.tag) {
+  case TSAC_TAG_UNDEFINED:
+    out_bytes("undefined", 9);
+    return;
+  case TSAC_TAG_NUMBER:
+    tsac_log_num(v.u.num);
+    return;
+  case TSAC_TAG_BOOLEAN:
+    tsac_log_bool(v.u.boolean);
+    return;
+  case TSAC_TAG_STRING:
+    tsac_log_str(v.u.str);
+    return;
+  default:
+    internal_error("console.log of an array");
+  }
 }
 
 void tsac_log_end(void) { out_bytes("\n", 1); }

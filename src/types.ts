@@ -7,7 +7,7 @@
 // literal's value as a host string (UTF-16 code units).
 // The element type of an array type is always a widened type, and array types are related only by
 // equality of element types (tsc relates them covariantly; tsac rejects more).
-// The empty union is `never`.
+// The empty union is `never`. `unknown` absorbs every other member; `any` is treated as `unknown`.
 
 import { numberToString } from "./sys.ts";
 
@@ -16,7 +16,8 @@ export type Member =
   | { k: "bool"; lit: boolean }
   | { k: "str"; lit: string | undefined } // lit === undefined means all strings
   | { k: "arr"; elem: Type }
-  | { k: "undef" };
+  | { k: "undef" }
+  | { k: "unknown" };
 
 export type Type = Member[];
 
@@ -34,6 +35,7 @@ export type Narrowing =
   | { k: "and"; l: Narrowing; r: Narrowing }
   | { k: "or"; l: Narrowing; r: Narrowing }
   | { k: "both"; a: Narrowing; b: Narrowing }
+  | { k: "typeof"; key: string; declared: Type; name: string; isEq: boolean }
   | { k: "alias"; n: Narrowing };
 
 export const NUMBER: Type = [{ k: "num", lit: undefined }];
@@ -53,6 +55,19 @@ export function strLit(v: string): Type {
 }
 
 export const UNDEFINED: Type = [{ k: "undef" }];
+export const UNKNOWN: Type = [{ k: "unknown" }];
+
+// Type of a `typeof` expression
+export const TYPEOF_RESULT: Type = [
+  { k: "str", lit: "string" },
+  { k: "str", lit: "number" },
+  { k: "str", lit: "bigint" },
+  { k: "str", lit: "boolean" },
+  { k: "str", lit: "symbol" },
+  { k: "str", lit: "undefined" },
+  { k: "str", lit: "object" },
+  { k: "str", lit: "function" },
+];
 
 export function arrayOf(elem: Type): Type {
   return [{ k: "arr", elem: elem }];
@@ -69,7 +84,8 @@ function memberOrder(m: Member): number {
   if (m.k === "num") return m.lit === undefined ? 2 : 3;
   if (m.k === "str") return m.lit === undefined ? 4 : 5;
   if (m.k === "arr") return 6;
-  return 7;
+  if (m.k === "undef") return 7;
+  return 8;
 }
 
 function memberEquals(a: Member, b: Member): boolean {
@@ -77,7 +93,7 @@ function memberEquals(a: Member, b: Member): boolean {
   if (a.k === "bool" && b.k === "bool") return a.lit === b.lit;
   if (a.k === "str" && b.k === "str") return a.lit === b.lit;
   if (a.k === "arr" && b.k === "arr") return typeEquals(a.elem, b.elem);
-  return a.k === "undef" && b.k === "undef";
+  return a.k === b.k && (a.k === "undef" || a.k === "unknown");
 }
 
 function isBaseMember(m: Member): boolean {
@@ -89,6 +105,9 @@ function isLiteralMember(m: Member): boolean {
 }
 
 export function normalize(ms: Member[]): Type {
+  for (const m of ms) {
+    if (m.k === "unknown") return UNKNOWN;
+  }
   const out: Member[] = [];
   let hasAllNum = false;
   let hasAllStr = false;
@@ -177,6 +196,7 @@ export function removeUndefined(t: Type): Type {
 
 function memberAssignable(m: Member, t: Type): boolean {
   for (const x of t) {
+    if (x.k === "unknown") return true;
     if (m.k === "num" && x.k === "num" && (x.lit === undefined || x.lit === m.lit)) return true;
     if (m.k === "bool" && x.k === "bool" && x.lit === m.lit) return true;
     if (m.k === "str" && x.k === "str" && (x.lit === undefined || x.lit === m.lit)) return true;
@@ -199,7 +219,7 @@ export function widen(t: Type): Type {
   for (const m of t) {
     if (m.k === "num") out.push({ k: "num", lit: undefined });
     else if (m.k === "str") out.push({ k: "str", lit: undefined });
-    else if (m.k === "arr" || m.k === "undef") out.push(m);
+    else if (m.k === "arr" || m.k === "undef" || m.k === "unknown") out.push(m);
     else {
       out.push({ k: "bool", lit: false });
       out.push({ k: "bool", lit: true });
@@ -209,6 +229,7 @@ export function widen(t: Type): Type {
 }
 
 function membersComparable(a: Member, b: Member): boolean {
+  if (a.k === "unknown" || b.k === "unknown") return true;
   if (a.k === "num" && b.k === "num") return a.lit === undefined || b.lit === undefined || a.lit === b.lit;
   if (a.k === "bool" && b.k === "bool") return a.lit === b.lit;
   if (a.k === "str" && b.k === "str") return a.lit === undefined || b.lit === undefined || a.lit === b.lit;
@@ -280,6 +301,7 @@ export function narrowByEquality(t: Type, value: Type, assumeTrue: boolean): Typ
 
 function isTruthyMember(m: Member): boolean | undefined {
   if (m.k === "undef") return false;
+  if (m.k === "unknown") return undefined;
   if (m.k === "bool") return m.lit;
   if (m.k === "str") return m.lit === undefined ? undefined : m.lit.length > 0;
   if (m.k === "arr") return true;
@@ -294,6 +316,44 @@ export function narrowByTruthiness(t: Type, assumeTrue: boolean): Type {
     if (truthy === undefined || truthy === assumeTrue) out.push(m);
   }
   return out;
+}
+
+// Result of `typeof` for a value of the member (arrays are objects)
+export function typeofName(m: Member): string {
+  if (m.k === "num") return "number";
+  if (m.k === "bool") return "boolean";
+  if (m.k === "str") return "string";
+  if (m.k === "undef") return "undefined";
+  return "object";
+}
+
+// The type that `typeof x === name` implies for x: unknown, when name is the name of a primitive type
+// tsac represents. undefined for other names.
+export function typeofImplied(name: string): Type | undefined {
+  if (name === "number") return NUMBER;
+  if (name === "boolean") return BOOLEAN;
+  if (name === "string") return STRING;
+  if (name === "undefined") return UNDEFINED;
+  return undefined;
+}
+
+// Narrowing of a reference of type `t` by `typeof ref === name` (assumeTrue) or its negation
+// (tsc's narrowTypeByTypeof). unknown is replaced by the implied type in the true branch and kept
+// in the false branch; the caller rejects names without an implied type when t contains unknown.
+export function narrowByTypeof(t: Type, name: string, assumeTrue: boolean): Type {
+  const out: Member[] = [];
+  for (const m of t) {
+    if (m.k === "unknown") {
+      const implied = typeofImplied(name);
+      if (!assumeTrue) out.push(m);
+      else if (implied !== undefined) {
+        for (const x of implied) out.push(x);
+      }
+    } else if ((typeofName(m) === name) === assumeTrue) {
+      out.push(m);
+    }
+  }
+  return normalize(out);
 }
 
 export function canBeTruthy(t: Type): boolean {
@@ -336,6 +396,7 @@ export function assignmentReduced(declared: Type, assigned: Type): Type {
 
 export function typeToString(t: Type): string {
   if (t.length === 0) return "never";
+  if (hasMember(t, "unknown")) return "unknown";
   const parts: string[] = [];
   let hasFalse = false;
   let hasTrue = false;

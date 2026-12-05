@@ -64,14 +64,22 @@ export type TExpr =
   // l ?? r where l is a tagged value: r (already in representation rep) is evaluated only when l
   // is undefined; otherwise the result is l converted to rep
   | { k: "coalesce"; l: TExpr; r: TExpr; rep: Rep }
+  | { k: "typeof"; e: TExpr }
+  // typeof e === name
+  | { k: "typeis"; e: TExpr; name: string }
+  // Run-time check of `e as T`: e (a tagged value or an array) must have one of the tags in `tags`
+  // and, when arrType is given, be an array with that element type. Otherwise a TypeError is thrown.
+  // The result is e unchanged.
+  | { k: "cast"; e: TExpr; tags: number[]; arrType: string | undefined; target: string }
   // Conversion of a number, boolean or tagged value to a string (ToString)
   | { k: "tostr"; e: TExpr }
   // String concatenation; both operands are strings
   | { k: "concat"; l: TExpr; r: TExpr }
   | { k: "strlen"; e: TExpr }
   | { k: "charcode"; s: TExpr; index: TExpr }
-  // Array literal; elements are evaluated in order. elem is the representation of the element type.
-  | { k: "arrlit"; elem: Rep; elems: TExpr[] }
+  // Array literal; elements are evaluated in order. elem is the representation of the element type;
+  // elemType is the element type as text, kept in the array for the checks of `as`
+  | { k: "arrlit"; elem: Rep; elemType: string; elems: TExpr[] }
   | { k: "arrlen"; e: TExpr }
   // Array.prototype.push with one argument; the result is the new length
   | { k: "push"; elem: Rep; arr: TExpr; value: TExpr }
@@ -145,11 +153,13 @@ export function repOf(e: TExpr): Rep {
     case "tostr":
     case "concat":
     case "append":
+    case "typeof":
       return "str";
     case "bool":
     case "not":
     case "cmp":
     case "isundef":
+    case "typeis":
     case "and":
     case "or":
       return "bool";
@@ -159,6 +169,8 @@ export function repOf(e: TExpr): Rep {
     case "unbox":
     case "coalesce":
       return e.rep;
+    case "cast":
+      return repOf(e.e);
     case "var":
     case "assign":
       return repOfType(e.sym.declared);
@@ -190,6 +202,7 @@ export function hasSideEffect(e: TExpr): boolean {
     case "call":
     case "log":
     case "push":
+    case "cast":
       return true;
     case "neg":
     case "not":
@@ -199,6 +212,8 @@ export function hasSideEffect(e: TExpr): boolean {
     case "isundef":
     case "box":
     case "unbox":
+    case "typeof":
+    case "typeis":
       return hasSideEffect(e.e);
     case "coalesce":
       return hasSideEffect(e.l) || hasSideEffect(e.r);

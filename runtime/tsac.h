@@ -38,6 +38,9 @@ typedef struct TsArray {
   // Whether elements are pointers that the garbage collector must scan
   bool has_pointers;
   void *data;
+  // Element type as text (a static string, e.g. "number" or "string | undefined"); arrays have
+  // invariant element types, so `as` compares it for equality
+  const char *elem_type;
 } TsArray;
 
 #define TSAC_ARR_DATA(a, T) ((T *)(a)->data)
@@ -75,9 +78,16 @@ static inline TsValue tsac_box_arr(TsArray *v) { return (TsValue){TSAC_TAG_ARRAY
 bool tsac_val_eq(TsValue a, TsValue b);
 // ToString of a value that is not an array
 TsString *tsac_str_from_val(TsValue v);
+// The typeof operator
+TsString *tsac_typeof(TsValue v);
+// Checks of `as` (the only operation whose behavior differs from JavaScript): the value must have
+// a tag whose bit (1 << tag) is set in tags and, if arr_type is not NULL and the value is an array,
+// that element type. Otherwise a TypeError naming the target type is thrown. Returns the value.
+TsValue tsac_check_val(TsValue v, uint32_t tags, const char *arr_type, const char *target);
+TsArray *tsac_check_arr(TsArray *a, const char *arr_type, const char *target);
 
 // Creates an array of len elements; the caller stores the elements.
-TsArray *tsac_arr_new(uint32_t len, size_t elem_size, bool has_pointers);
+TsArray *tsac_arr_new(uint32_t len, size_t elem_size, bool has_pointers, const char *elem_type);
 // Array.prototype.push with one argument. Returns the new length.
 double tsac_arr_push_f64(TsArray *a, double v);
 double tsac_arr_push_bool(TsArray *a, bool v);

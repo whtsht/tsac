@@ -7,7 +7,7 @@
     "@std/assert": "jsr:@std/assert@1"
   },
   "lint": {
-    "exclude": ["tests/run/", "tests/throw/", "tests/reject/"]
+    "exclude": ["tests/run/", "tests/throw/", "tests/cast/", "tests/reject/"]
   },
   "fmt": {
     "lineWidth": 110

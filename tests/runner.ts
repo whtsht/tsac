@@ -5,6 +5,11 @@
 //   2. The file is run with Deno and the native binary built by tsac is run.
 //      Stdout, the exit code and the kind of an uncaught exception must be equal.
 //   3. For tests/throw, Deno must exit with code 1 because of an uncaught exception.
+// tests/cast/*.ts:
+//   A failed `as` check, the one place where tsac differs from JavaScript on purpose. `deno check`
+//   must accept the file and Deno must run it without an exception; the native binary must print
+//   the same stdout and then exit with code 1 because of an uncaught TypeError. The failing `as`
+//   must therefore be the last operation with an observable effect.
 // tests/reject/*.ts:
 //   tsac must reject the file. Header comments state the expectation:
 //     // error: <text that must appear in tsac's diagnostics>
@@ -46,6 +51,28 @@ function listTests(dir: string): string[] {
 async function tscAccepts(file: string): Promise<{ ok: boolean; output: string }> {
   const r = await run("deno", ["check", "--quiet", file]);
   return { ok: r.code === 0, output: r.stdout + r.stderr };
+}
+
+async function testCast(file: string): Promise<string[]> {
+  const errors: string[] = [];
+  const tsc = await tscAccepts(file);
+  if (!tsc.ok) errors.push("deno check rejects the file:\n" + tsc.output);
+  const exe = outDir + file.replace(/\//g, "_").replace(/\.ts$/, "");
+  const build = await run("deno", ["run", "-A", "src/main.ts", file, "-o", exe]);
+  if (build.code !== 0) {
+    errors.push("tsac failed:\n" + build.stderr);
+    return errors;
+  }
+  const expected = await run("deno", ["run", file]);
+  const actual = await run(exe, []);
+  if (expected.code !== 0) errors.push("Deno exited with " + expected.code + ":\n" + expected.stderr);
+  if (expected.stdout !== actual.stdout) {
+    errors.push("stdout differs\n--- deno\n" + expected.stdout + "--- tsac\n" + actual.stdout);
+  }
+  if (actual.code !== 1 || exceptionKind(actual.stderr) !== "TypeError") {
+    errors.push("tsac did not throw a TypeError (exit " + actual.code + "):\n" + actual.stderr);
+  }
+  return errors;
 }
 
 async function testRun(file: string, expectThrow: boolean): Promise<string[]> {
@@ -114,6 +141,7 @@ async function main(): Promise<void> {
   const jobs: { file: string; run: () => Promise<string[]> }[] = [];
   for (const f of listTests("tests/run")) jobs.push({ file: f, run: () => testRun(f, false) });
   for (const f of listTests("tests/throw")) jobs.push({ file: f, run: () => testRun(f, true) });
+  for (const f of listTests("tests/cast")) jobs.push({ file: f, run: () => testCast(f) });
   for (const f of listTests("tests/reject")) jobs.push({ file: f, run: () => testReject(f) });
   const results: { file: string; errors: string[] }[] = [];
   let next = 0;

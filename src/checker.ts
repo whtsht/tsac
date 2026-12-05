@@ -35,8 +35,10 @@ import {
   hasMember,
   isBooleanType,
   isNumberType,
+  Member,
   narrowByEquality,
   narrowByTruthiness,
+  narrowByTypeof,
   Narrowing,
   NUMBER,
   numLit,
@@ -46,9 +48,12 @@ import {
   truthyPart,
   Type,
   typeEquals,
+  TYPEOF_RESULT,
+  typeofImplied,
   typeToString,
   UNDEFINED,
   union,
+  UNKNOWN,
   widen,
 } from "./types.ts";
 
@@ -237,6 +242,7 @@ function resolveType(cx: Cx, t: TypeNode): Type {
     if (t.name === "boolean") return BOOLEAN;
     if (t.name === "string") return STRING;
     if (t.name === "undefined") return UNDEFINED;
+    if (t.name === "unknown" || t.name === "any") return UNKNOWN;
     if (t.name === "void") {
       report(cx, t.pos, "'void' is only allowed as a return type");
       return NUMBER;
@@ -284,6 +290,7 @@ function failed(r: Checked): boolean {
 // Message for a property access or method call on `r` that tsc rejects before looking at the
 // property because the value can be undefined
 function receiverError(r: Checked): string | undefined {
+  if (hasMember(r.ty, "unknown")) return "Object is of type 'unknown'.";
   if (hasMember(r.ty, "undef")) return "Object is possibly 'undefined'.";
   return undefined;
 }
@@ -379,6 +386,12 @@ function applyNarrowing(n: Narrowing, env: Env, assumeTrue: boolean, level: numb
     }
     case "both":
       return applyNarrowing(n.b, applyNarrowing(n.a, env, assumeTrue, level), assumeTrue, level);
+    case "typeof": {
+      const out = cloneEnv(env);
+      const isEq = assumeTrue ? n.isEq : !n.isEq;
+      if (!out.dead) out.vars.set(n.key, narrowByTypeof(typeOfKey(env, n.key, n.declared), n.name, isEq));
+      return out;
+    }
     case "alias":
       if (level >= ALIAS_LEVELS) return cloneEnv(env);
       return applyNarrowing(n.n, env, assumeTrue, level + 1);
@@ -608,9 +621,22 @@ function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
 
 function isPrimitiveType(t: Type): boolean {
   for (const m of t) {
-    if (m.k === "arr") return false;
+    if (m.k === "arr" || m.k === "unknown") return false;
   }
   return true;
+}
+
+// Whether a function with this return type may end without a value (tsc 5.1 and later)
+function acceptsUndefined(t: Type): boolean {
+  return hasMember(t, "undef") || hasMember(t, "unknown");
+}
+
+// Values of type unknown are only stored, passed, returned, inspected with typeof and converted
+// with `as`. tsc allows more (comparisons, string conversion, console.log); tsac rejects those.
+function rejectUnknown(cx: Cx, t: Type, pos: number, what: string): void {
+  if (hasMember(t, "unknown")) {
+    report(cx, pos, what + " a value of type 'unknown' is not supported (use typeof or 'as' first)");
+  }
 }
 
 // Whether console.log leaves a first argument of this type unchanged when other arguments follow:
@@ -685,6 +711,7 @@ function checkMethodCall(
 
 function toStr(cx: Cx, r: Checked, pos: number): TExpr {
   if (r.rep === "str") return r.e;
+  rejectUnknown(cx, r.ty, pos, "converting");
   if (hasMember(r.ty, "arr")) report(cx, pos, "converting an array to a string is not supported");
   return { k: "tostr", e: r.e };
 }
@@ -753,7 +780,11 @@ function checkArrayLit(
   }
   const out: TExpr[] = [];
   for (const x of elems) out.push(coerceTo(x, elem));
-  return { e: { k: "arrlit", elem: repOfType(elem), elems: out }, ty: arrayOf(elem), rep: "arr" };
+  return {
+    e: { k: "arrlit", elem: repOfType(elem), elemType: typeToString(elem), elems: out },
+    ty: arrayOf(elem),
+    rep: "arr",
+  };
 }
 
 function operatorError(cx: Cx, pos: number, op: string, l: Type, r: Type): void {
@@ -791,8 +822,8 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
     case "Unary": {
       if (e.op === "!") return condAsValue(cx, e, env);
       if (e.op === "typeof") {
-        report(cx, e.pos, "typeof is not supported yet");
-        return errorResult();
+        const r = checkExpr(cx, e.operand, env, false);
+        return { e: { k: "typeof", e: r.e }, ty: TYPEOF_RESULT, rep: "str" };
       }
       const r = checkExpr(cx, e.operand, env, false);
       if (e.op === "+") {
@@ -917,9 +948,11 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
     case "Index":
       report(cx, e.pos, "element access is not supported yet");
       return errorResult();
-    case "As":
-      report(cx, e.pos, "'as' is not supported yet");
-      return errorResult();
+    case "As": {
+      const target = resolveType(cx, e.type);
+      // As in tsc, the operand of a type assertion has the target as its contextual type
+      return checkCast(cx, checkValue(cx, e.expr, env, target), target, e.pos);
+    }
   }
 }
 
@@ -937,9 +970,27 @@ function condValue(cx: Cx, e: Expr, env: Env): CondResult {
   return c;
 }
 
+// Operand of `typeof x === "name"` or `"name" === typeof x` as tsc recognizes it for narrowing
+// (parentheses are allowed around both sides)
+function typeofComparison(e: Expr & { kind: "Binary" }): { operand: Expr; name: string } | undefined {
+  const l = unparen(e.left);
+  const r = unparen(e.right);
+  if (l.kind === "Unary" && l.op === "typeof" && r.kind === "Str") {
+    return { operand: l.operand, name: r.value };
+  }
+  if (r.kind === "Unary" && r.op === "typeof" && l.kind === "Str") {
+    return { operand: r.operand, name: l.value };
+  }
+  return undefined;
+}
+
 function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResult {
   const l = checkExpr(cx, e.left, env, false);
   const r = checkExpr(cx, e.right, env, false);
+  const tc = typeofComparison(e);
+  if (tc !== undefined) return checkTypeofEquality(cx, e, env, l, r, tc.operand, tc.name);
+  rejectUnknown(cx, l.ty, e.left.pos, "comparing");
+  rejectUnknown(cx, r.ty, e.right.pos, "comparing");
   if (!equalityComparable(l.ty, r.ty)) {
     report(
       cx,
@@ -969,6 +1020,129 @@ function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResu
     n = bothNarrowing(n, eqNarrowing(rr, l.ty, isEq));
   }
   return { e: equalityExpr(isEq ? "===" : "!==", l, r), ty: BOOLEAN, rep: "bool", t: t, f: f, n: n };
+}
+
+function checkTypeofEquality(
+  cx: Cx,
+  e: Expr & { kind: "Binary" },
+  env: Env,
+  l: Checked,
+  r: Checked,
+  operand: Expr,
+  name: string,
+): CondResult {
+  if (!equalityComparable(l.ty, r.ty)) {
+    report(
+      cx,
+      e.pos,
+      "This comparison appears to be unintentional because the types '" + typeToString(l.ty) + "' and '" +
+        typeToString(r.ty) + "' have no overlap.",
+    );
+  }
+  const isEq = e.op === "===";
+  const t = cloneEnv(env);
+  const f = cloneEnv(env);
+  let n = NO_NARROWING;
+  const ref = narrowRef(cx, operand);
+  if (ref !== undefined && hasMember(ref.declared, "unknown") && typeofImplied(name) === undefined) {
+    report(
+      cx,
+      e.pos,
+      "narrowing a value of type 'unknown' by typeof '" + name + "' is not supported " +
+        "(tsc narrows it to a type tsac cannot represent)",
+    );
+  } else if (ref !== undefined) {
+    const cur = typeOfKey(env, ref.key, ref.declared);
+    t.vars.set(ref.key, narrowByTypeof(cur, name, isEq));
+    f.vars.set(ref.key, narrowByTypeof(cur, name, !isEq));
+    if (ref.constant) n = { k: "typeof", key: ref.key, declared: ref.declared, name: name, isEq: isEq };
+  }
+  // The typeof expression is the left or the right operand; the other one is the string literal
+  const target = l.e.k === "typeof" ? l.e.e : r.e.k === "typeof" ? r.e.e : l.e;
+  const test: TExpr = { k: "typeis", e: target, name: name };
+  return { e: isEq ? test : { k: "not", e: test }, ty: BOOLEAN, rep: "bool", t: t, f: f, n: n };
+}
+
+// Tags of TsValue (runtime/tsac.h) for the members of a type
+function memberTag(m: Member): number {
+  if (m.k === "undef") return 0;
+  if (m.k === "num") return 1;
+  if (m.k === "bool") return 2;
+  if (m.k === "str") return 3;
+  return 4;
+}
+
+// Whether a value of member m always belongs to type t
+function covered(m: Member, t: Type): boolean {
+  for (const x of t) {
+    if (x.k === "unknown") return true;
+    if (m.k === "arr" || x.k === "arr") {
+      if (m.k === "arr" && x.k === "arr" && typeEquals(m.elem, x.elem)) return true;
+    } else if (m.k === x.k) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// `e as target`. tsc accepts the assertion when the types overlap (TS2352 otherwise). tsac converts
+// the representation, and checks at run time that the value belongs to the target type when the
+// source type has members outside of it; a failed check throws a TypeError. This check is the one
+// place where tsac's behavior differs from JavaScript, where `as` has no effect.
+function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
+  // As in tsc, the expression has the target type even when the assertion is rejected, so that
+  // later uses are checked against it; the placeholder expression is never emitted
+  const rejected: Checked = { e: { k: "num", v: 0 }, ty: target, rep: repOfType(target) };
+  if (failed(r)) return rejected;
+  const source = widen(r.ty);
+  let overlap = hasMember(source, "unknown") || hasMember(target, "unknown");
+  let uncovered = false;
+  let uncoveredArray = false;
+  for (const m of source) {
+    if (covered(m, target)) overlap = true;
+    else {
+      uncovered = true;
+      if (m.k === "arr" || m.k === "unknown") uncoveredArray = true;
+    }
+  }
+  if (!overlap) {
+    if (hasMember(source, "arr") && hasMember(target, "arr")) {
+      report(cx, pos, "conversion between different array types is not supported");
+    } else {
+      report(
+        cx,
+        pos,
+        "Conversion of type '" + typeToString(source) + "' to type '" + typeToString(target) +
+          "' may be a mistake because neither type sufficiently overlaps with the other.",
+      );
+    }
+    return rejected;
+  }
+  let e = r.e;
+  if (uncovered) {
+    const tags: number[] = [];
+    let arrType: string | undefined = undefined;
+    let arrays = 0;
+    for (const m of target) {
+      const tag = memberTag(m);
+      if (!tags.includes(tag)) tags.push(tag);
+      if (m.k === "arr") {
+        arrays += 1;
+        arrType = typeToString(m.elem);
+      }
+    }
+    if (!uncoveredArray) arrType = undefined;
+    if (uncoveredArray && arrays > 1) {
+      report(cx, pos, "'as' to a union of several array types is not supported");
+      return rejected;
+    }
+    e = { k: "cast", e: e, tags: tags, arrType: arrType, target: typeToString(target) };
+  }
+  return {
+    e: coerce({ e: e, ty: target, rep: r.rep }, repOfType(target)),
+    ty: target,
+    rep: repOfType(target),
+  };
 }
 
 function equalityExpr(op: CmpOp, l: Checked, r: Checked): TExpr {
@@ -1017,6 +1191,7 @@ function coalesceLeft(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CoalesceP
   const err = nullishSyntaxError(e.left);
   if (err !== undefined) report(cx, e.left.pos, err);
   const l = checkExpr(cx, e.left, env, false);
+  rejectUnknown(cx, l.ty, e.left.pos, "'??' on");
   const nonNull = cloneEnv(env);
   const nullish = cloneEnv(env);
   const ref = narrowRef(cx, e.left);
@@ -1367,7 +1542,7 @@ function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
           report(cx, s.value.pos, "Type '" + typeToString(r.ty) + "' is not assignable to type 'void'.");
         }
       } else if (s.value === undefined) {
-        if (hasMember(cx.ret, "undef")) {
+        if (acceptsUndefined(cx.ret)) {
           value = { k: "undef" };
         } else {
           report(
@@ -1463,6 +1638,30 @@ function declareFunction(cx: Cx, top: Scope, f: FuncDecl): void {
   top.names.set(f.name, { k: "func", fn: { name: f.name, params: params, ret: ret, cname: "f_" + f.name } });
 }
 
+function hasReturn(stmts: Stmt[]): boolean {
+  for (const s of stmts) {
+    if (stmtHasReturn(s)) return true;
+  }
+  return false;
+}
+
+function stmtHasReturn(s: Stmt): boolean {
+  switch (s.kind) {
+    case "Return":
+      return true;
+    case "If":
+      return stmtHasReturn(s.then) || (s.else !== undefined && stmtHasReturn(s.else));
+    case "While":
+    case "For":
+    case "ForOf":
+      return stmtHasReturn(s.body);
+    case "Block":
+      return hasReturn(s.body);
+    default:
+      return false;
+  }
+}
+
 function checkFunctionBody(cx: Cx, top: Scope, f: FuncDecl): TFunc | undefined {
   const b = top.names.get(f.name);
   if (b === undefined || b.k !== "func") return undefined;
@@ -1476,9 +1675,19 @@ function checkFunctionBody(cx: Cx, top: Scope, f: FuncDecl): TFunc | undefined {
   const body: TStmt[] = [];
   let env = newEnv();
   for (const s of f.body) env = checkStmt(cx, s, env, body);
+  // tsc (checkAllCodePathsInNonVoidFunctionReturnOrThrow): a function returning exactly undefined
+  // needs no return statement; otherwise one without any return statement must not reach its end,
+  // and one with return statements may reach its end if its return type accepts undefined
   if (!env.dead && fn.ret !== undefined) {
-    if (hasMember(fn.ret, "undef")) {
+    const explicit = hasReturn(f.body);
+    if (typeEquals(fn.ret, UNDEFINED) || (explicit && acceptsUndefined(fn.ret))) {
       body.push({ k: "return", e: { k: "undef" } });
+    } else if (!explicit) {
+      report(
+        cx,
+        f.pos,
+        "A function whose declared type is neither 'undefined', 'void', nor 'any' must return a value.",
+      );
     } else {
       report(
         cx,

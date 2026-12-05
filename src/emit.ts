@@ -38,6 +38,30 @@ function repName(rep: Rep): string {
   return "val";
 }
 
+// Result of typeof for a value of a representation other than "val"
+function typeofRep(rep: Rep): string {
+  if (rep === "f64") return "number";
+  if (rep === "bool") return "boolean";
+  if (rep === "str") return "string";
+  return "object";
+}
+
+// TsValue tag tested by `typeof v === name`, or undefined when no tsac value has that typeof
+function typeofTag(name: string): string | undefined {
+  if (name === "undefined") return "TSAC_TAG_UNDEFINED";
+  if (name === "number") return "TSAC_TAG_NUMBER";
+  if (name === "boolean") return "TSAC_TAG_BOOLEAN";
+  if (name === "string") return "TSAC_TAG_STRING";
+  if (name === "object") return "TSAC_TAG_ARRAY";
+  return undefined;
+}
+
+// Evaluates e for its side effects and yields the C expression `value`
+function after(st: EmitState, e: TExpr, value: string): string {
+  if (!hasSideEffect(e)) return value;
+  return "((void)" + expr(st, e) + ", " + value + ")";
+}
+
 // Member of TsValue's payload union holding a value of the representation
 function payload(rep: Rep): string {
   if (rep === "f64") return "num";
@@ -242,6 +266,28 @@ function expr(st: EmitState, e: TExpr): string {
     }
     case "tostr":
       return "tsac_str_from_" + repName(repOf(e.e)) + "(" + expr(st, e.e) + ")";
+    case "typeof": {
+      const rep = repOf(e.e);
+      if (rep === "val") return "tsac_typeof(" + expr(st, e.e) + ")";
+      return after(st, e.e, stringLiteral(st, typeofRep(rep)));
+    }
+    case "typeis": {
+      const rep = repOf(e.e);
+      if (rep !== "val") return after(st, e.e, typeofRep(rep) === e.name ? "true" : "false");
+      const tag = typeofTag(e.name);
+      if (tag === undefined) return after(st, e.e, "false");
+      return "(" + expr(st, e.e) + ".tag == " + tag + ")";
+    }
+    case "cast": {
+      let mask = 0;
+      for (const t of e.tags) mask += Math.pow(2, t);
+      const arrType = e.arrType === undefined ? "NULL" : '"' + e.arrType + '"';
+      const target = '"' + e.target + '"';
+      if (repOf(e.e) === "arr") {
+        return "tsac_check_arr(" + expr(st, e.e) + ", " + arrType + ", " + target + ")";
+      }
+      return "tsac_check_val(" + expr(st, e.e) + ", " + mask + "u, " + arrType + ", " + target + ")";
+    }
     case "concat": {
       const s = sequence(st, [e.l, e.r]);
       return withDecls(s.decls, "tsac_str_concat(" + (s.vals[0] ?? "") + ", " + (s.vals[1] ?? "") + ")");
@@ -260,8 +306,7 @@ function expr(st: EmitState, e: TExpr): string {
       const t = temp(st);
       const hasPointers = e.elem === "str" || e.elem === "arr" || e.elem === "val";
       let code = "({ TsArray* " + t + " = tsac_arr_new(" + e.elems.length + ", sizeof(" + cType(e.elem) +
-        "), " +
-        (hasPointers ? "true" : "false") + "); ";
+        "), " + (hasPointers ? "true" : "false") + ', "' + e.elemType + '"); ';
       let i = 0;
       for (const x of e.elems) {
         code += elemRef(t, e.elem, "" + i) + " = " + expr(st, x) + "; ";

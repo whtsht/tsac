@@ -1,8 +1,8 @@
 // C emitter. Translates the typed IR into GNU C (statement expressions are used for temporaries).
 //
 // JavaScript evaluates operands left to right, while C leaves the order unspecified. When an operand
-// other than the first has a side effect, all operands are first evaluated into temporaries in
-// source order.
+// has a side effect and another operand is not a constant, all operands are first evaluated into
+// temporaries in source order.
 //
 // String literals become static TsString objects; equal literals share one object.
 
@@ -84,16 +84,22 @@ function temp(st: EmitState): string {
   return t;
 }
 
+function isConstant(e: TExpr): boolean {
+  return e.k === "num" || e.k === "bool" || e.k === "str";
+}
+
 // Evaluates operands in order. Returns C declarations of temporaries and the operand expressions
-// to use afterwards.
+// to use afterwards. Temporaries are needed when an operand has a side effect and another operand
+// is not a constant: the other operand could observe the effect (`(x = 1) + x`) or have an effect
+// of its own.
 function sequence(st: EmitState, operands: TExpr[]): { decls: string; vals: string[] } {
-  let needTemps = false;
-  let i = 1;
-  while (i < operands.length) {
-    const o = operands[i];
-    if (o !== undefined && hasSideEffect(o)) needTemps = true;
-    i += 1;
+  let effects = 0;
+  let nonConstant = 0;
+  for (const o of operands) {
+    if (hasSideEffect(o)) effects += 1;
+    if (!isConstant(o)) nonConstant += 1;
   }
+  const needTemps = effects > 0 && nonConstant >= 2;
   const vals: string[] = [];
   if (!needTemps) {
     for (const o of operands) vals.push(expr(st, o));
@@ -128,16 +134,24 @@ function expr(st: EmitState, e: TExpr): string {
       return stringLiteral(st, e.v);
     case "var":
       return e.sym.cname;
-    case "assign":
-      return "(" + e.sym.cname + " = " + expr(st, e.value) + ")";
+    case "assign": {
+      // The value is evaluated before the store; a store inside the value must not be unsequenced
+      // with the outer store (`x = (x = 5) + 1`)
+      if (!hasSideEffect(e.value)) return "(" + e.sym.cname + " = " + expr(st, e.value) + ")";
+      const t = temp(st);
+      return "({ " + cType(repOf(e.value)) + " " + t + " = " + expr(st, e.value) + "; " + e.sym.cname +
+        " = " +
+        t + "; })";
+    }
     case "compound": {
       // x op= v reads x before evaluating v
       if (!hasSideEffect(e.value)) {
         return "(" + e.sym.cname + " = " + arith(e.op, e.sym.cname, expr(st, e.value)) + ")";
       }
       const t = temp(st);
-      return "({ double " + t + " = " + e.sym.cname + "; " + e.sym.cname + " = " +
-        arith(e.op, t, expr(st, e.value)) + "; })";
+      const u = temp(st);
+      return "({ double " + t + " = " + e.sym.cname + "; double " + u + " = " + expr(st, e.value) + "; " +
+        e.sym.cname + " = " + arith(e.op, t, u) + "; })";
     }
     case "append": {
       // x += v reads x before evaluating v
@@ -145,8 +159,10 @@ function expr(st: EmitState, e: TExpr): string {
         return "(" + e.sym.cname + " = tsac_str_concat(" + e.sym.cname + ", " + expr(st, e.value) + "))";
       }
       const t = temp(st);
-      return "({ TsString* " + t + " = " + e.sym.cname + "; " + e.sym.cname + " = tsac_str_concat(" + t +
-        ", " + expr(st, e.value) + "); })";
+      const u = temp(st);
+      return "({ TsString* " + t + " = " + e.sym.cname + "; TsString* " + u + " = " + expr(st, e.value) +
+        "; " +
+        e.sym.cname + " = tsac_str_concat(" + t + ", " + u + "); })";
     }
     case "update":
       return e.prefix ? "(" + e.op + e.sym.cname + ")" : "(" + e.sym.cname + e.op + ")";

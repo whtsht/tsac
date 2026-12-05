@@ -19,3 +19,7 @@ console.log(t);
 let u = "m";
 u += show("n") + u;
 console.log(u);
+let u2 = "a";
+console.log((u2 += "b") + u2);
+let r2 = "x";
+console.log((r2 = "y") < r2, r2 === (r2 = "z"));

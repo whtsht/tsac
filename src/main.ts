@@ -8,7 +8,15 @@ import { args, dirOfModule, exit, printErr, readTextFile, runCommand, writeTextF
 
 // Flags required for JavaScript number semantics: -ffp-contract=off forbids fused multiply-add,
 // which would round differently from separate IEEE 754 operations.
-const CFLAGS: string[] = ["-std=gnu11", "-O2", "-ffp-contract=off", "-fno-fast-math"];
+// -Werror=sequence-point makes the build fail when the C compiler detects an expression whose
+// evaluation order is undefined; such output would be a bug in the emitter.
+const CFLAGS: string[] = [
+  "-std=gnu11",
+  "-O2",
+  "-ffp-contract=off",
+  "-fno-fast-math",
+  "-Werror=sequence-point",
+];
 
 function usage(): void {
   printErr("usage: tsac <input.ts> -o <output> [--emit-c]");

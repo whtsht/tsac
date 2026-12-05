@@ -2029,6 +2029,15 @@ function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
     }
     return rejected;
   }
+  if (needsLiteralCheck(r.ty, target)) {
+    report(
+      cx,
+      pos,
+      "'as' from type '" + typeToString(r.ty) + "' to type '" + typeToString(target) + "' is not supported " +
+        "(the run-time check of 'as' tests the kind of the value, not whether it is one of the literal types)",
+    );
+    return rejected;
+  }
   let e = r.e;
   if (uncovered) {
     const tags: number[] = [];
@@ -2054,6 +2063,28 @@ function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
     ty: target,
     rep: repOfType(target),
   };
+}
+
+// Whether a value of type source can be a number, string or boolean that is not in target while target
+// has members of the same kind. The run-time check of `as` compares only the kind (the tag of TsValue),
+// so the result would have a literal type that does not contain the value.
+function needsLiteralCheck(source: Type, target: Type): boolean {
+  for (const m of source) {
+    if (m.k === "unknown") {
+      if (partialKind(target, NUMBER) || partialKind(target, STRING) || partialKind(target, BOOLEAN)) {
+        return true;
+      }
+    } else if (m.k === "num" || m.k === "str" || m.k === "bool") {
+      if (hasMember(target, m.k) && !assignable([m], target)) return true;
+    }
+  }
+  return false;
+}
+
+// Whether t has members of the kind of `all` but does not contain every value of that kind
+function partialKind(t: Type, all: Type): boolean {
+  const first = all[0];
+  return first !== undefined && hasMember(t, first.k) && !assignable(all, t);
 }
 
 function mentionsObject(t: Type): boolean {

@@ -1,0 +1,407 @@
+// Expressions: dispatch on the syntax, identifiers, operators and `as`.
+
+import { Expr } from "../ast.ts";
+import { repOfType, TExpr } from "../tir.ts";
+import {
+  assignable,
+  assignmentReduced,
+  BOOLEAN,
+  boolLit,
+  hasMember,
+  isNumberType,
+  Member,
+  NUMBER,
+  numLit,
+  STRING,
+  strLit,
+  Type,
+  typeEquals,
+  TYPEOF_RESULT,
+  typeToString,
+  UNDEFINED,
+  widen,
+} from "../types.ts";
+import { afterAssign, checkIndex, checkMember, checkTarget } from "./access.ts";
+import { checkCall, rejectUnknown } from "./call.ts";
+import { checkCoalesce, checkCompared, condAsValue } from "./cond.ts";
+import {
+  Checked,
+  coerce,
+  coerceTo,
+  Cx,
+  Env,
+  errorResult,
+  failed,
+  neverMessage,
+  report,
+  requireNumber,
+  unparen,
+} from "./context.ts";
+import { trustedVarType } from "./env.ts";
+import { checkArrayLit, checkObjectLit } from "./literal.ts";
+import { lookup } from "./names.ts";
+import { invarianceNote, resolveType } from "./resolve.ts";
+
+function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
+  const b = lookup(cx, name);
+  if (b === undefined) {
+    if (name === "undefined") return { e: { k: "undef" }, ty: UNDEFINED, rep: "val" };
+    if (name === "NaN" || name === "Infinity") {
+      report(cx, pos, "'" + name + "' is not supported yet");
+    } else if (name === "console" || name === "Math") {
+      report(cx, pos, "'" + name + "' can only be used to call its supported methods");
+    } else {
+      report(cx, pos, "Cannot find name '" + name + "'.");
+    }
+    return errorResult();
+  }
+  if (b.k === "func") {
+    report(cx, pos, "functions cannot be used as values (not supported)");
+    return errorResult();
+  }
+  const sym = b.sym;
+  if (!sym.ready) {
+    report(cx, pos, "Block-scoped variable '" + name + "' used before its declaration.");
+    return errorResult();
+  }
+  if (sym.isTopLevel && cx.func !== undefined) {
+    // A const cannot be assigned, so calls cannot change its value; a let would need the narrowing
+    // of the top-level code to be discarded at calls, which tsc does not do
+    if (!sym.isConst) {
+      report(cx, pos, "referencing top-level 'let' variables from functions is not supported yet");
+      return errorResult();
+    }
+    sym.global = true;
+    const reads = cx.reads.get(cx.func);
+    if (reads === undefined) cx.reads.set(cx.func, [sym]);
+    else reads.push(sym);
+  }
+  const ty = trustedVarType(cx, env, sym, pos);
+  if (ty === undefined) return errorResult();
+  if (ty.length === 0 && sym.declared.length > 0) {
+    report(cx, pos, neverMessage("'" + name + "'"));
+    return errorResult();
+  }
+  const declRep = repOfType(sym.declared);
+  const rep = repOfType(ty);
+  // A tagged variable whose narrowed type has a single representation is read unboxed
+  if (declRep === "val" && rep !== "val" && ty.length > 0) {
+    return { e: { k: "unbox", rep: rep, e: { k: "var", sym: sym } }, ty: ty, rep: rep };
+  }
+  return { e: { k: "var", sym: sym }, ty: ty, rep: declRep };
+}
+
+function toStr(cx: Cx, r: Checked, pos: number): TExpr {
+  if (r.rep === "str") return r.e;
+  rejectUnknown(cx, r.ty, pos, "converting");
+  if (hasMember(r.ty, "arr")) report(cx, pos, "converting an array to a string is not supported");
+  if (hasMember(r.ty, "obj")) report(cx, pos, "converting an object to a string is not supported");
+  return { k: "tostr", e: r.e };
+}
+
+// Checks an expression whose value goes to a location of type `expected` (a declaration with a type
+// annotation, an assignment, an argument or a return value). An array literal takes its element
+// type from the expected type, as tsc's contextual typing does.
+export function checkValue(cx: Cx, e: Expr, env: Env, expected: Type | undefined): Checked {
+  const u = unparen(e);
+  if (u.kind === "ArrayLit") return checkArrayLit(cx, u, env, expected);
+  if (u.kind === "ObjectLit") return checkObjectLit(cx, u, env, expected);
+  if (u.kind === "Binary" && u.op === "??") return checkCoalesce(cx, u, env, expected);
+  return checkExpr(cx, e, env, false);
+}
+
+function operatorError(cx: Cx, pos: number, op: string, l: Type, r: Type): void {
+  report(
+    cx,
+    pos,
+    "Operator '" + op + "' cannot be applied to types '" + typeToString(widen(l)) + "' and '" +
+      typeToString(widen(r)) + "'.",
+  );
+}
+
+export function checkExpr(cx: Cx, e: Expr, env: Env, allowVoid: boolean): Checked {
+  const r = checkExprInner(cx, e, env);
+  if (r.rep === "void" && !allowVoid) {
+    report(cx, e.pos, "the result of a void call cannot be used as a value");
+    return errorResult();
+  }
+  return r;
+}
+
+function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
+  switch (e.kind) {
+    case "Num":
+      return { e: { k: "num", v: e.value }, ty: numLit(e.value), rep: "f64" };
+    case "Bool":
+      return { e: { k: "bool", v: e.value }, ty: boolLit(e.value), rep: "bool" };
+    case "Str":
+      return { e: { k: "str", v: e.value }, ty: strLit(e.value), rep: "str" };
+    case "Ident":
+      return checkIdent(cx, e.name, e.pos, env);
+    case "Paren":
+      return checkExpr(cx, e.expr, env, false);
+    case "ArrayLit":
+      return checkArrayLit(cx, e, env, undefined);
+    case "ObjectLit":
+      return checkObjectLit(cx, e, env, undefined);
+    case "Unary": {
+      if (e.op === "!") return condAsValue(cx, e, env);
+      if (e.op === "typeof") {
+        // typeof uses only the run-time tag, so any element or property may be read for it
+        const r = checkCompared(cx, e.operand, env);
+        return { e: { k: "typeof", e: r.e }, ty: TYPEOF_RESULT, rep: "str" };
+      }
+      const r = checkExpr(cx, e.operand, env, false);
+      if (e.op === "+") {
+        if (!isNumberType(r.ty)) report(cx, e.pos, "unary '+' is only supported on numbers");
+        return { e: r.e, ty: NUMBER, rep: "f64" };
+      }
+      requireNumber(cx, r, e.pos);
+      const operand = unparen(e.operand);
+      const ty = operand.kind === "Num" ? numLit(-operand.value) : NUMBER;
+      return { e: { k: "neg", e: r.e }, ty: ty, rep: "f64" };
+    }
+    case "Update": {
+      const tgt = checkTarget(cx, e.target, env);
+      if (tgt === undefined) return errorResult();
+      if (!isNumberType(tgt.current)) {
+        report(cx, e.pos, "An arithmetic operand must be of type 'number'.");
+      } else if (repOfType(tgt.declared) !== "f64" || !assignable(NUMBER, tgt.declared)) {
+        // tsc accepts ++ on a literal type such as 0 | 1, whose result need not be one of the literals
+        const what = tgt.sym === undefined ? "properties" : "variables";
+        report(cx, e.pos, e.op + " is only supported on " + what + " declared as 'number'");
+      }
+      afterAssign(cx, env, tgt, assignmentReduced(tgt.declared, NUMBER));
+      return { e: { k: "update", target: tgt.lv, op: e.op, prefix: e.prefix }, ty: NUMBER, rep: "f64" };
+    }
+    case "Binary": {
+      const op = e.op;
+      if (op === "&&" || op === "||" || op === "===" || op === "!==") return condAsValue(cx, e, env);
+      if (op === "??") return checkCoalesce(cx, e, env, undefined);
+      const l = checkExpr(cx, e.left, env, false);
+      const r = checkExpr(cx, e.right, env, false);
+      if (op === "<" || op === "<=" || op === ">" || op === ">=") {
+        const bothStr = l.rep === "str" && r.rep === "str";
+        if (l.rep === "arr" || r.rep === "arr") {
+          report(cx, e.pos, "relational comparison of arrays is not supported");
+        } else if (!bothStr && (!isNumberType(l.ty) || !isNumberType(r.ty))) {
+          operatorError(cx, e.pos, op, l.ty, r.ty);
+        }
+        const rep = bothStr ? "str" : "f64";
+        return { e: { k: "cmp", op: op, l: l.e, r: r.e, rep: rep }, ty: BOOLEAN, rep: "bool" };
+      }
+      if (op === "+" && (l.rep === "str" || r.rep === "str")) {
+        // A string on either side makes `+` a concatenation; the other operand is converted with ToString
+        return {
+          e: { k: "concat", l: toStr(cx, l, e.left.pos), r: toStr(cx, r, e.right.pos) },
+          ty: STRING,
+          rep: "str",
+        };
+      }
+      if (!isNumberType(l.ty) || !isNumberType(r.ty)) operatorError(cx, e.pos, op, l.ty, r.ty);
+      return { e: { k: "arith", op: op, l: l.e, r: r.e }, ty: NUMBER, rep: "f64" };
+    }
+    case "Assign": {
+      const tgt = checkTarget(cx, e.target, env);
+      if (tgt === undefined) {
+        checkExpr(cx, e.value, env, false);
+        return errorResult();
+      }
+      if (e.op === "=") {
+        const v = checkValue(cx, e.value, env, tgt.declared);
+        if (!assignable(v.ty, tgt.declared)) {
+          report(
+            cx,
+            e.value.pos,
+            "Type '" + typeToString(v.ty) + "' is not assignable to type '" + typeToString(tgt.declared) +
+              "'." + invarianceNote(v.ty, tgt.declared),
+          );
+        }
+        afterAssign(cx, env, tgt, assignmentReduced(tgt.declared, v.ty));
+        return {
+          e: { k: "assign", target: tgt.lv, value: coerceTo(v, tgt.declared) },
+          ty: v.ty,
+          rep: repOfType(tgt.declared),
+        };
+      }
+      if (repOfType(tgt.declared) === "val") {
+        const what = tgt.sym === undefined ? "a property" : "a variable";
+        report(cx, e.pos, "compound assignment to " + what + " of a union type is not supported");
+        checkExpr(cx, e.value, env, false);
+        return errorResult();
+      }
+      // tsc accepts compound assignments to literal types such as 0 | 1, whose results need not be one
+      // of the literals
+      const result = e.op === "+=" && repOfType(tgt.declared) === "str" ? STRING : NUMBER;
+      if (isNumberType(tgt.current) || result === STRING) {
+        if (!assignable(result, tgt.declared)) {
+          const what = tgt.sym === undefined ? "a property" : "a variable";
+          report(
+            cx,
+            e.pos,
+            "compound assignment to " + what + " of type '" + typeToString(tgt.declared) + "' is not " +
+              "supported (the result need not be one of its literal types)",
+          );
+        }
+      }
+      if (result === STRING) {
+        const v = checkExpr(cx, e.value, env, false);
+        afterAssign(cx, env, tgt, assignmentReduced(tgt.declared, STRING));
+        return {
+          e: { k: "append", target: tgt.lv, value: toStr(cx, v, e.value.pos) },
+          ty: STRING,
+          rep: "str",
+        };
+      }
+      if (!isNumberType(tgt.current)) {
+        report(
+          cx,
+          e.pos,
+          "Operator '" + e.op + "' cannot be applied to type '" + typeToString(tgt.declared) + "'.",
+        );
+      }
+      const v = checkExpr(cx, e.value, env, false);
+      requireNumber(cx, v, e.value.pos);
+      afterAssign(cx, env, tgt, assignmentReduced(tgt.declared, NUMBER));
+      const aop = e.op === "+=" ? "+" : e.op === "-=" ? "-" : e.op === "*=" ? "*" : e.op === "/=" ? "/" : "%";
+      return { e: { k: "compound", target: tgt.lv, op: aop, value: v.e }, ty: NUMBER, rep: "f64" };
+    }
+    case "Call":
+      return checkCall(cx, e, env);
+    case "Member":
+      return checkMember(cx, e, env, false);
+    case "Index":
+      return checkIndex(cx, e, env, false);
+    case "As": {
+      const target = resolveType(cx, e.type);
+      // As in tsc, the operand of a type assertion has the target as its contextual type
+      return checkCast(cx, checkValue(cx, e.expr, env, target), target, e.pos);
+    }
+  }
+}
+
+// Tags of TsValue (runtime/tsac.h) for the members of a type
+function memberTag(m: Member): number {
+  if (m.k === "undef") return 0;
+  if (m.k === "num") return 1;
+  if (m.k === "bool") return 2;
+  if (m.k === "str") return 3;
+  if (m.k === "arr") return 4;
+  return 5;
+}
+
+// Whether a value of member m always belongs to type t
+function covered(m: Member, t: Type): boolean {
+  for (const x of t) {
+    if (x.k === "unknown") return true;
+    if (m.k === "arr" || x.k === "arr") {
+      if (m.k === "arr" && x.k === "arr" && typeEquals(m.elem, x.elem)) return true;
+    } else if (m.k === x.k) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// `e as target`. tsc accepts the assertion when the types overlap (TS2352 otherwise). tsac converts
+// the representation, and checks at run time that the value belongs to the target type when the
+// source type has members outside of it; a failed check throws a TypeError. This check is the one
+// place where tsac's behavior differs from JavaScript, where `as` has no effect.
+function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
+  // As in tsc, the expression has the target type even when the assertion is rejected, so that
+  // later uses are checked against it; the placeholder expression is never emitted
+  const rejected: Checked = { e: { k: "num", v: 0 }, ty: target, rep: repOfType(target) };
+  if (failed(r)) return rejected;
+  if (mentionsObject(r.ty) || mentionsObject(target)) {
+    report(cx, pos, "'as' with object types is not supported yet");
+    return rejected;
+  }
+  const source = widen(r.ty);
+  let overlap = hasMember(source, "unknown") || hasMember(target, "unknown");
+  let uncovered = false;
+  let uncoveredArray = false;
+  for (const m of source) {
+    if (covered(m, target)) overlap = true;
+    else {
+      uncovered = true;
+      if (m.k === "arr" || m.k === "unknown") uncoveredArray = true;
+    }
+  }
+  if (!overlap) {
+    if (hasMember(source, "arr") && hasMember(target, "arr")) {
+      report(cx, pos, "conversion between different array types is not supported");
+    } else {
+      report(
+        cx,
+        pos,
+        "Conversion of type '" + typeToString(source) + "' to type '" + typeToString(target) +
+          "' may be a mistake because neither type sufficiently overlaps with the other.",
+      );
+    }
+    return rejected;
+  }
+  if (needsLiteralCheck(r.ty, target)) {
+    report(
+      cx,
+      pos,
+      "'as' from type '" + typeToString(r.ty) + "' to type '" + typeToString(target) + "' is not supported " +
+        "(the run-time check of 'as' tests the kind of the value, not whether it is one of the literal types)",
+    );
+    return rejected;
+  }
+  let e = r.e;
+  if (uncovered) {
+    const tags: number[] = [];
+    let arrType: string | undefined = undefined;
+    let arrays = 0;
+    for (const m of target) {
+      const tag = memberTag(m);
+      if (!tags.includes(tag)) tags.push(tag);
+      if (m.k === "arr") {
+        arrays += 1;
+        arrType = typeToString(m.elem);
+      }
+    }
+    if (!uncoveredArray) arrType = undefined;
+    if (uncoveredArray && arrays > 1) {
+      report(cx, pos, "'as' to a union of several array types is not supported");
+      return rejected;
+    }
+    e = { k: "cast", e: e, tags: tags, arrType: arrType, target: typeToString(target) };
+  }
+  return {
+    e: coerce({ e: e, ty: target, rep: r.rep }, repOfType(target)),
+    ty: target,
+    rep: repOfType(target),
+  };
+}
+
+// Whether a value of type source can be a number, string or boolean that is not in target while target
+// has members of the same kind. The run-time check of `as` compares only the kind (the tag of TsValue),
+// so the result would have a literal type that does not contain the value.
+function needsLiteralCheck(source: Type, target: Type): boolean {
+  for (const m of source) {
+    if (m.k === "unknown") {
+      if (partialKind(target, NUMBER) || partialKind(target, STRING) || partialKind(target, BOOLEAN)) {
+        return true;
+      }
+    } else if (m.k === "num" || m.k === "str" || m.k === "bool") {
+      if (hasMember(target, m.k) && !assignable([m], target)) return true;
+    }
+  }
+  return false;
+}
+
+// Whether t has members of the kind of `all` but does not contain every value of that kind
+function partialKind(t: Type, all: Type): boolean {
+  const first = all[0];
+  return first !== undefined && hasMember(t, first.k) && !assignable(all, t);
+}
+
+function mentionsObject(t: Type): boolean {
+  for (const m of t) {
+    if (m.k === "obj") return true;
+    if (m.k === "arr" && mentionsObject(m.elem)) return true;
+  }
+  return false;
+}

@@ -1,0 +1,185 @@
+// Interfaces, type aliases and the resolution of type annotations.
+
+import { Stmt, TypeNode } from "../ast.ts";
+import { Layout, Rep, repOfType } from "../tir.ts";
+import {
+  arrayOf,
+  assignableCovariant,
+  BOOLEAN,
+  boolLit,
+  NUMBER,
+  numLit,
+  ObjType,
+  STRING,
+  strLit,
+  Type,
+  UNDEFINED,
+  union,
+  UNKNOWN,
+} from "../types.ts";
+import { Cx, NEVER, report, TypeEntry } from "./context.ts";
+
+// Names that tsc does not allow as interface or type alias names
+const BUILTIN_TYPE_NAMES: string[] = [
+  "number",
+  "string",
+  "boolean",
+  "undefined",
+  "void",
+  "unknown",
+  "any",
+  "never",
+  "object",
+  "symbol",
+  "bigint",
+];
+
+// Registers the interfaces and type aliases and resolves them. An object type is created before its
+// properties are resolved, so that properties can refer to the type itself or to types declared
+// later. A type alias that refers to itself other than through an object type is circular.
+export function declareTypes(cx: Cx, stmts: Stmt[]): void {
+  for (const s of stmts) {
+    if (s.kind !== "TypeDecl") continue;
+    if (BUILTIN_TYPE_NAMES.includes(s.name)) {
+      report(cx, s.pos, (s.isInterface ? "Interface" : "Type alias") + " name cannot be '" + s.name + "'.");
+      continue;
+    }
+    const prev = cx.types.get(s.name);
+    if (prev !== undefined) {
+      if (prev.decl.isInterface && s.isInterface) {
+        report(cx, s.pos, "declaration merging of interfaces is not supported");
+      } else {
+        report(cx, s.pos, "Duplicate identifier '" + s.name + "'.");
+      }
+      continue;
+    }
+    cx.types.set(s.name, { decl: s, type: undefined, resolving: false, depth: 0 });
+  }
+  for (const entry of cx.types.values()) {
+    if (entry.type === undefined) resolveEntry(cx, entry);
+  }
+  resolvePending(cx);
+}
+
+function resolveEntry(cx: Cx, entry: TypeEntry): void {
+  const node = entry.decl.type;
+  if (node.kind === "TObject") {
+    entry.type = [{ k: "obj", obj: newObjType(cx, entry.decl.name, node) }];
+    return;
+  }
+  entry.resolving = true;
+  entry.depth = cx.arrayDepth;
+  const t = resolveTypeNode(cx, node);
+  entry.resolving = false;
+  if (entry.type === undefined) entry.type = t;
+}
+
+function newObjType(cx: Cx, name: string | undefined, node: TypeNode & { kind: "TObject" }): ObjType {
+  const obj: ObjType = { id: cx.nextObjId, name: name, props: [], ready: false };
+  cx.nextObjId += 1;
+  cx.pending.push({ obj: obj, node: node });
+  return obj;
+}
+
+function resolvePending(cx: Cx): void {
+  // Resolving properties can add object types to the list
+  for (let i = 0; i < cx.pending.length; i++) {
+    const p = cx.pending[i];
+    if (p === undefined) break;
+    const names: string[] = [];
+    for (const sig of p.node.props) {
+      if (names.includes(sig.name)) {
+        report(cx, sig.pos, "Duplicate identifier '" + sig.name + "'.");
+        continue;
+      }
+      names.push(sig.name);
+      p.obj.props.push({ name: sig.name, type: resolveTypeNode(cx, sig.type) });
+    }
+    if (p.node.props.length === 0) {
+      report(
+        cx,
+        p.node.pos,
+        "object types without properties are not supported (tsc's '{}' accepts every value except null " +
+          "and undefined)",
+      );
+    }
+    p.obj.ready = true;
+  }
+  cx.pending = [];
+}
+
+// Resolves a type annotation, including the properties of the object types in it
+export function resolveType(cx: Cx, t: TypeNode): Type {
+  const out = resolveTypeNode(cx, t);
+  resolvePending(cx);
+  return out;
+}
+
+// The object types created here are resolved later by resolvePending
+function resolveTypeNode(cx: Cx, t: TypeNode): Type {
+  if (t.kind === "TArray") {
+    cx.arrayDepth += 1;
+    const elem = resolveTypeNode(cx, t.elem);
+    cx.arrayDepth -= 1;
+    return arrayOf(elem);
+  }
+  if (t.kind === "TObject") return [{ k: "obj", obj: newObjType(cx, undefined, t) }];
+  if (t.kind === "TRef") {
+    const entry = cx.types.get(t.name);
+    if (entry === undefined) {
+      report(cx, t.pos, "Cannot find name '" + t.name + "'.");
+      return NUMBER;
+    }
+    if (entry.type !== undefined) return entry.type;
+    if (entry.resolving) {
+      // tsc resolves array element types lazily, so it accepts `type A = A[] | undefined`
+      if (cx.arrayDepth > entry.depth) {
+        report(cx, t.pos, "a type alias that refers to itself through an array type is not supported yet");
+      } else {
+        report(cx, entry.decl.pos, "Type alias '" + t.name + "' circularly references itself.");
+      }
+      entry.type = NUMBER;
+      return NUMBER;
+    }
+    resolveEntry(cx, entry);
+    return entry.type === undefined ? NUMBER : entry.type;
+  }
+  if (t.kind === "TPrim") {
+    if (t.name === "number") return NUMBER;
+    if (t.name === "boolean") return BOOLEAN;
+    if (t.name === "string") return STRING;
+    if (t.name === "undefined") return UNDEFINED;
+    if (t.name === "unknown" || t.name === "any") return UNKNOWN;
+    if (t.name === "void") {
+      report(cx, t.pos, "'void' is only allowed as a return type");
+      return NUMBER;
+    }
+    report(cx, t.pos, "type '" + t.name + "' is not supported yet");
+    return NUMBER;
+  }
+  if (t.kind === "TStr") return strLit(t.value);
+  if (t.kind === "TNum") return numLit(t.value);
+  if (t.kind === "TBool") return boolLit(t.value);
+  let out: Type = NEVER;
+  for (const m of t.types) out = union(out, resolveTypeNode(cx, m));
+  return out;
+}
+
+// Storage layout of objects created with type o: the properties in declaration order
+export function layoutOf(o: ObjType): Layout {
+  const fields: { name: string; rep: Rep }[] = [];
+  const parts: string[] = [];
+  for (const p of o.props) {
+    const rep = repOfType(p.type);
+    fields.push({ name: p.name, rep: rep });
+    parts.push(p.name + ":" + rep);
+  }
+  return { id: parts.join(","), fields: fields };
+}
+
+// Appended to "not assignable" diagnostics when tsc accepts the assignment
+export function invarianceNote(s: Type, t: Type): string {
+  if (!assignableCovariant(s, t)) return "";
+  return " tsac requires corresponding properties to have identical types (tsc relates them covariantly, " +
+    "which lets a write through one type break the other)";
+}

@@ -346,8 +346,6 @@ function checkSwitch(cx: Cx, s: Stmt & { kind: "Switch" }, env: Env, out: TStmt[
         c.test.pos,
         "Type '" + typeToString(caseT) + "' is not comparable to type '" + typeToString(discT) + "'.",
       );
-    } else if (hasMember(d.ty, "arr") && hasMember(r.ty, "arr")) {
-      report(cx, c.test.pos, "comparing arrays is not supported");
     } else if (hasMember(d.ty, "map") && hasMember(r.ty, "map")) {
       report(cx, c.test.pos, "comparing Maps is not supported");
     }

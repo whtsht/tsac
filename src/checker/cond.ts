@@ -150,8 +150,6 @@ function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResu
       "This comparison appears to be unintentional because the types '" + typeToString(l.ty) + "' and '" +
         typeToString(r.ty) + "' have no overlap.",
     );
-  } else if (hasMember(l.ty, "arr") && hasMember(r.ty, "arr")) {
-    report(cx, e.pos, "comparing arrays is not supported");
   } else if (hasMember(l.ty, "map") && hasMember(r.ty, "map")) {
     report(cx, e.pos, "comparing Maps is not supported");
   }

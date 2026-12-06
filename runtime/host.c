@@ -279,7 +279,8 @@ TsCommandOutput tsac_sys_run_command(TsString *cmd, TsArray *args) {
   int out_pipe[2];
   int err_pipe[2];
   int exec_pipe[2];
-  if (pipe2(out_pipe, O_CLOEXEC) != 0 || pipe2(err_pipe, O_CLOEXEC) != 0 || pipe2(exec_pipe, O_CLOEXEC) != 0) {
+  if (pipe2(out_pipe, O_CLOEXEC) != 0 || pipe2(err_pipe, O_CLOEXEC) != 0 ||
+      pipe2(exec_pipe, O_CLOEXEC) != 0) {
     int e = errno;
     spawn_error(spawn_error_class(e), program, strerror(e));
   }

@@ -60,7 +60,6 @@ typedef struct TsArray {
 
 #define TSAC_ARR_DATA(a, T) ((T *)(a)->data)
 
-
 // Shape of an object layout: for each property, a number naming it (assigned by the compiler) and its
 // byte offset in the object. Shapes are static. The instances of a class have a shape of their own,
 // whose class_name is the class name; it is NULL for other shapes.

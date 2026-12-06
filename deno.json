@@ -16,7 +16,9 @@
     "test": "deno test -A tests/unit && deno run -A tests/runner.ts && deno run -A tests/selfhost.ts",
     "test:unit": "deno test -A tests/unit",
     "test:e2e": "deno run -A tests/runner.ts",
-    "test:selfhost": "deno run -A tests/selfhost.ts"
+    "test:selfhost": "deno run -A tests/selfhost.ts",
+    "fmt:runtime": "clang-format -i runtime/*.c runtime/*.h",
+    "check:runtime-fmt": "clang-format --dry-run --Werror runtime/*.c runtime/*.h"
   },
   "exclude": ["out/"]
 }

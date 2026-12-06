@@ -27,10 +27,10 @@ static void *arr_slot_for_push(TsArray *a) {
   return (char *)a->data + (size_t)a->len * a->elem_size;
 }
 
-#define DEFINE_PUSH(NAME, T)                                                                       \
-  double tsac_arr_push_##NAME(TsArray *a, T v) {                                                   \
-    *(T *)arr_slot_for_push(a) = v;                                                                \
-    return (double)++a->len;                                                                       \
+#define DEFINE_PUSH(NAME, T)                                                                                 \
+  double tsac_arr_push_##NAME(TsArray *a, T v) {                                                             \
+    *(T *)arr_slot_for_push(a) = v;                                                                          \
+    return (double)++a->len;                                                                                 \
   }
 
 DEFINE_PUSH(f64, double)
@@ -185,13 +185,13 @@ void tsac_arr_set_length(TsArray *a, double len) {
   a->len = n;
 }
 
-#define DEFINE_FILL(NAME, T)                                                                       \
-  TsArray *tsac_arr_fill_##NAME(TsArray *a, T v, double start, double end) {                       \
-    uint32_t from = tsac_relative_pos(start, a->len);                                              \
-    uint32_t to = tsac_relative_pos(end, a->len);                                                  \
-    T *d = TSAC_ARR_DATA(a, T);                                                                    \
-    for (uint32_t k = from; k < to; k++) d[k] = v;                                                 \
-    return a;                                                                                      \
+#define DEFINE_FILL(NAME, T)                                                                                 \
+  TsArray *tsac_arr_fill_##NAME(TsArray *a, T v, double start, double end) {                                 \
+    uint32_t from = tsac_relative_pos(start, a->len);                                                        \
+    uint32_t to = tsac_relative_pos(end, a->len);                                                            \
+    T *d = TSAC_ARR_DATA(a, T);                                                                              \
+    for (uint32_t k = from; k < to; k++) d[k] = v;                                                           \
+    return a;                                                                                                \
   }
 
 DEFINE_FILL(f64, double)

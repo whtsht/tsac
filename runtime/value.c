@@ -101,7 +101,8 @@ TsArray *tsac_check_arr(TsArray *a, const char *arr_type, const char *target) {
 }
 
 TsObject *tsac_check_obj(TsObject *o, const TsShape *shape, const char *target) {
-  if (o->shape != shape) cast_failed(o->shape->class_name == NULL ? "object" : o->shape->class_name, "", target);
+  if (o->shape != shape)
+    cast_failed(o->shape->class_name == NULL ? "object" : o->shape->class_name, "", target);
   return o;
 }
 

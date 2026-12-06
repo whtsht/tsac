@@ -117,10 +117,9 @@ static bool is_unsigned_decimal(const char *t) {
   return *p == '\0';
 }
 
-// The value of the octal (bits = 3) or binary (bits = 1) digits, rounded to the nearest double:
-// the digits are rewritten in hexadecimal, which strtod rounds correctly
-static double non_decimal_value(const char *digits, int bits) {
-  size_t n = strlen(digits);
+// The value of n digits in base 2^bits (vals holds the value of each digit), rounded to the nearest
+// double. The digits are rewritten in hexadecimal, which strtod rounds correctly.
+static double power_of_two_value(const uint8_t *vals, size_t n, int bits) {
   size_t total = n * (size_t)bits;
   size_t pad = (4 - total % 4) % 4;
   char *hex = tsac_gc_alloc(3 + (total + pad) / 4 + 1, false);
@@ -130,7 +129,7 @@ static double non_decimal_value(const char *digits, int bits) {
   unsigned acc = 0;
   size_t count = pad;
   for (size_t i = 0; i < n; i++) {
-    unsigned v = (unsigned)(digits[i] - '0');
+    unsigned v = vals[i];
     for (int k = bits - 1; k >= 0; k--) {
       acc = (acc << 1) | ((v >> k) & 1);
       count++;
@@ -143,6 +142,14 @@ static double non_decimal_value(const char *digits, int bits) {
   }
   hex[h] = '\0';
   return strtod(hex, NULL);
+}
+
+// The value of the octal (bits = 3) or binary (bits = 1) digits
+static double non_decimal_value(const char *digits, int bits) {
+  size_t n = strlen(digits);
+  uint8_t *vals = tsac_gc_alloc(n + 1, false);
+  for (size_t i = 0; i < n; i++) vals[i] = (uint8_t)(digits[i] - '0');
+  return power_of_two_value(vals, n, bits);
 }
 
 double tsac_sys_number_from_string(TsString *text) {
@@ -175,6 +182,82 @@ uint32_t tsac_to_uint32_slow(double v) {
   double m = fmod(trunc(v), 4294967296.0);
   if (m < 0) m += 4294967296.0;
   return (uint32_t)m;
+}
+
+// ---- parseInt ----
+
+static int digit_value(uint16_t c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'z') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'Z') return c - 'A' + 10;
+  return 99;
+}
+
+// parseInt(string, radix) as specified (ECMA-262, 19.2.5). Where the specification allows an
+// approximation, the value is computed as V8 computes it: for radix 10 the digits after the 309th
+// significant one are dropped and the rest is rounded correctly; for radix 2, 4, 8, 16 and 32 the
+// value is rounded correctly; for the other radixes digits are accumulated in groups that fit in 32
+// bits (V8's StringToIntHelper::HandleGenericCase), which can accumulate rounding errors above 2^53.
+double tsac_parse_int(TsString *s, double radix_arg) {
+  uint32_t i = 0;
+  uint32_t n = s->len;
+  while (i < n && is_str_whitespace(s->data[i])) i++;
+  double sign = 1;
+  if (i < n && (s->data[i] == '-' || s->data[i] == '+')) {
+    if (s->data[i] == '-') sign = -1;
+    i++;
+  }
+  int32_t radix = tsac_to_int32(radix_arg);
+  bool strip_prefix = true;
+  if (radix != 0) {
+    if (radix < 2 || radix > 36) return NAN;
+    if (radix != 16) strip_prefix = false;
+  } else {
+    radix = 10;
+  }
+  if (strip_prefix && i + 1 < n && s->data[i] == '0' && (s->data[i + 1] == 'x' || s->data[i + 1] == 'X')) {
+    i += 2;
+    radix = 16;
+  }
+  uint32_t start = i;
+  while (i < n && digit_value(s->data[i]) < radix) i++;
+  if (i == start) return NAN;
+  uint32_t end = i;
+  // Leading zeros do not change the value
+  uint32_t first = start;
+  while (first < end && s->data[first] == '0') first++;
+  if (first == end) return sign * 0.0;
+  uint32_t count = end - first;
+  double value;
+  if (radix == 10) {
+    uint32_t kept = count < 310 ? count : 310;
+    char *buf = tsac_gc_alloc((size_t)kept + 1, false);
+    for (uint32_t k = 0; k < kept; k++) buf[k] = (char)s->data[first + k];
+    buf[kept] = '\0';
+    value = strtod(buf, NULL);
+  } else if ((radix & (radix - 1)) == 0) {
+    int bits = 0;
+    while ((1 << bits) < radix) bits++;
+    uint8_t *vals = tsac_gc_alloc((size_t)count + 1, false);
+    for (uint32_t k = 0; k < count; k++) vals[k] = (uint8_t)digit_value(s->data[first + k]);
+    value = power_of_two_value(vals, count, bits);
+  } else {
+    value = 0;
+    uint32_t k = first;
+    while (k < end) {
+      uint32_t part = 0;
+      uint32_t multiplier = 1;
+      while (k < end) {
+        uint32_t m = multiplier * (uint32_t)radix;
+        if (m > 0xFFFFFFFFu / 36) break;
+        part = part * (uint32_t)radix + (uint32_t)digit_value(s->data[k]);
+        multiplier = m;
+        k++;
+      }
+      value = value * (double)multiplier + (double)part;
+    }
+  }
+  return sign * value;
 }
 
 // ---- Math ----

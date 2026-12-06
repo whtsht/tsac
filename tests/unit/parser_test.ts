@@ -65,7 +65,7 @@ function st(s: Stmt): string {
         " " + ex(s.init) + ")";
     case "FuncDecl":
       return "(" + (s.exported ? "export " : "") + "function " + s.name + " (" +
-        s.params.map((p) => p.name + ":" + ty(p.type)).join(" ") + "):" +
+        s.params.map((p) => p.name + (p.optional ? "?" : "") + ":" + ty(p.type)).join(" ") + "):" +
         ty(s.ret) + " " + s.body.map(st).join(" ") + ")";
     case "ExprStmt":
       return ex(s.expr);
@@ -173,6 +173,7 @@ Deno.test("statements", () => {
   assertEquals(p("for (const v of xs) { while (v) break; }"), "(for-of const v xs {(while v (break))})");
   assertEquals(p('throw new Error("e");'), '(throw (new Error "e"))');
   assertEquals(p("let x: T | null = null;"), "(let x:(T|null) null)");
+  assertEquals(p("function f(a: number, b?: string): void {}"), "(function f (a:number b?:string):void )");
   assertEquals(
     p("switch (x.k) { case 'a': case -1: f(); break; default: { let y = 1; } } switch (x) {}"),
     '(switch (. x k) (case "a") (case (- 1) (call f) (break)) (default {(let y 1)}))\n(switch x)',
@@ -223,7 +224,7 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "try {} catch {}",
       "function f(x): void {}",
       "function f(x: number) {}",
-      "function f(x?: number): void {}",
+      "function f(x?: number, y: number): void {}",
       "function f(): void { function g(): void {} }",
       "if (a) let x = 1;",
       "return 1;",

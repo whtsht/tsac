@@ -62,6 +62,8 @@ export interface VarSym {
 export interface FuncSym {
   name: string;
   params: VarSym[];
+  // The number of parameters that are not optional; the optional ones follow them
+  required: number;
   // undefined means `void`
   ret: Type | undefined;
   cname: string;
@@ -164,17 +166,18 @@ export type StrFn =
   | "indexOf"
   | "repeat"
   | "fromCharCode"
-  | "join";
+  | "join"
+  | "parseInt";
 
 export function strFnRep(fn: StrFn): Rep {
-  if (fn === "charCodeAt" || fn === "indexOf") return "f64";
+  if (fn === "charCodeAt" || fn === "indexOf" || fn === "parseInt") return "f64";
   if (fn === "startsWith" || fn === "includes") return "bool";
   return "str";
 }
 
 // Array.prototype methods with the receiver as the first argument: "includes" (the search element, on
 // arrays of numbers or strings), "pop" (none; the result is a tagged value), "concat" (one array of
-// the same type) and "slice" (start and end, both given).
+// the same type), "slice" (start and end, both given) and "fill" (the value, start and end, all given).
 export type ArrFn = "includes" | "pop" | "concat" | "slice" | "fill";
 
 export function arrFnRep(fn: ArrFn): Rep {

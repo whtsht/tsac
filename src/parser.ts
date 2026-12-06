@@ -841,18 +841,25 @@ function parseFunction(st: ParseState): FuncDecl {
   if (!st.failed && isPunct(st, "<")) err(st, cur(st).pos, "generics are not supported");
   expectPunct(st, "(");
   const params: Param[] = [];
+  let sawOptional = false;
   while (!st.failed && !isPunct(st, ")")) {
     const ppos = cur(st).pos;
     if (isPunct(st, "...")) err(st, ppos, "rest parameters are not supported");
     const pname = bindingName(st);
-    if (!st.failed && isPunct(st, "?")) err(st, cur(st).pos, "optional parameters are not supported");
+    const optional = !st.failed && isPunct(st, "?");
+    if (optional) {
+      st.i += 1;
+      sawOptional = true;
+    } else if (!st.failed && sawOptional) {
+      err(st, ppos, "A required parameter cannot follow an optional parameter.");
+    }
     if (!st.failed && !isPunct(st, ":")) {
       err(st, cur(st).pos, "parameter '" + pname + "' needs a type annotation");
     }
     expectPunct(st, ":");
     const ptype = parseType(st);
     if (!st.failed && isPunct(st, "=")) err(st, cur(st).pos, "default parameter values are not supported");
-    params.push({ name: pname, type: ptype, pos: ppos });
+    params.push({ name: pname, type: ptype, optional: optional, pos: ppos });
     if (!isPunct(st, ")")) expectPunct(st, ",");
   }
   expectPunct(st, ")");

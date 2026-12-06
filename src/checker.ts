@@ -27,7 +27,7 @@ import { FuncDecl, Stmt } from "./ast.ts";
 import { Diag } from "./diag.ts";
 import { evaluationOrder, Module } from "./modules.ts";
 import { TFunc, TProgram, TStmt, VarSym } from "./tir.ts";
-import { Type, typeEquals, UNDEFINED } from "./types.ts";
+import { Type, typeEquals, UNDEFINED, union } from "./types.ts";
 import { acceptsUndefined } from "./checker/call.ts";
 import { Cx, ModuleScope, report, Scope, TopCall } from "./checker/context.ts";
 import { newEnv } from "./checker/env.ts";
@@ -43,17 +43,23 @@ function declareFunction(cx: Cx, top: Scope, f: FuncDecl, cname: string): void {
   }
   const params: VarSym[] = [];
   const seen: string[] = [];
+  let required = 0;
   for (const p of f.params) {
     if (seen.includes(p.name)) report(cx, p.pos, "Duplicate identifier '" + p.name + "'.");
     seen.push(p.name);
     const sym = newVarSym(cx, p.name, false, false, p.pos);
-    sym.declared = resolveType(cx, p.type);
+    const declared = resolveType(cx, p.type);
+    sym.declared = p.optional ? union(declared, UNDEFINED) : declared;
     sym.ready = true;
     params.push(sym);
+    if (!p.optional) required += 1;
   }
   let ret: Type | undefined = undefined;
   if (!(f.ret.kind === "TPrim" && f.ret.name === "void")) ret = resolveType(cx, f.ret);
-  top.names.set(f.name, { k: "func", fn: { name: f.name, params: params, ret: ret, cname: cname } });
+  top.names.set(f.name, {
+    k: "func",
+    fn: { name: f.name, params: params, required: required, ret: ret, cname: cname },
+  });
 }
 
 function hasReturn(stmts: Stmt[]): boolean {

@@ -318,6 +318,8 @@ function strFnName(fn: StrFn): string {
   switch (fn) {
     case "charCodeAt":
       return "tsac_str_char_code_at";
+    case "parseInt":
+      return "tsac_parse_int";
     case "charAt":
       return "tsac_str_char_at";
     case "slice":

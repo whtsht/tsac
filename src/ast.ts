@@ -95,6 +95,7 @@ export interface VarDecl {
 export interface Param {
   name: string;
   type: TypeNode;
+  optional: boolean;
   pos: number;
 }
 

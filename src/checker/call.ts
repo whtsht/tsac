@@ -99,6 +99,12 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     if (args === undefined) return errorResult();
     return strFnResult("fromCharCode", args);
   }
+  if (callee.kind === "Ident" && callee.name === "parseInt" && lookup(cx, "parseInt") === undefined) {
+    // An omitted radix is undefined, which ToInt32 converts to 0
+    const args = checkArgs(cx, e, env, undefined, [STRING, NUMBER], 1, [{ k: "num", v: 0 }]);
+    if (args === undefined) return errorResult();
+    return strFnResult("parseInt", args);
+  }
   if (callee.kind === "Member") return checkMethodCall(cx, e, callee, env);
   if (callee.kind !== "Ident") {
     report(
@@ -125,8 +131,10 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     if (calls === undefined) cx.calls.set(cx.func, [fn.cname]);
     else calls.push(fn.cname);
   }
-  if (e.args.length !== fn.params.length) {
-    report(cx, e.pos, "Expected " + fn.params.length + " arguments, but got " + e.args.length + ".");
+  if (e.args.length < fn.required || e.args.length > fn.params.length) {
+    const n = fn.params.length;
+    const expected = fn.required === n ? "" + n : fn.required + "-" + n;
+    report(cx, e.pos, "Expected " + expected + " arguments, but got " + e.args.length + ".");
     return errorResult();
   }
   const args: TExpr[] = [];
@@ -143,6 +151,12 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
       );
     }
     args.push(p === undefined ? r.e : coerceTo(r, p.declared));
+    i += 1;
+  }
+  // An omitted optional parameter is undefined
+  while (i < fn.params.length) {
+    const p = fn.params[i];
+    if (p !== undefined) args.push(coerceTo({ e: { k: "undef" }, ty: UNDEFINED, rep: "val" }, p.declared));
     i += 1;
   }
   invalidateAll(cx, env);

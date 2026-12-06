@@ -132,6 +132,9 @@ static inline TsValue tsac_box_arr(TsArray *v) { return (TsValue){TSAC_TAG_ARRAY
 static inline TsValue tsac_box_obj(TsObject *v) { return (TsValue){TSAC_TAG_OBJECT, {.obj = v}}; }
 static inline TsValue tsac_box_map(TsMap *v) { return (TsValue){TSAC_TAG_MAP, {.map = v}}; }
 
+// parseInt(s, radix); radix is 0 when omitted
+double tsac_parse_int(TsString *s, double radix);
+
 // Math.round, Math.max and Math.min of two numbers
 double tsac_math_round(double x);
 double tsac_math_max(double a, double b);

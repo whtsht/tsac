@@ -257,7 +257,8 @@ function refSym(cx: Cx, e: Expr): VarSym | undefined {
 
 // A reference that tsc narrows: a variable, a property `x.p` (including `length`), or an element
 // (see elementRef).
-// `constant` tells whether tsc applies aliased conditions to it (isConstantReference).
+// `constant` tells whether aliased conditions apply to it (see memberRef for how this differs from tsc's
+// isConstantReference).
 // For a property reference `b.p`, base is the reference b and prop is p. Its declared type is the
 // type of p in the narrowed type of b.
 export interface Ref {
@@ -286,9 +287,10 @@ export function narrowRef(cx: Cx, e: Expr, env: Env): Ref | undefined {
 }
 
 // tsc (isMatchingReference): `o.p` is a reference when o is a variable, an element reference or a
-// property reference. tsc's isConstantReference requires a readonly property of a constant reference:
-// the `length` of a string and the `size` of a Map are readonly, Array's `length` and the properties of
-// interfaces (tsac has no readonly properties) are not.
+// property reference. An aliased condition applies only to a reference whose value does not change
+// after the condition: of the properties, only the `length` of a constant string. tsc's
+// isConstantReference also accepts the `size` of a constant Map, which is readonly but changed by set
+// and delete.
 function memberRef(cx: Cx, e: Expr & { kind: "Member" }, env: Env): Ref | undefined {
   const base = narrowRef(cx, e.object, env);
   if (base === undefined) return undefined;
@@ -309,7 +311,7 @@ function memberRef(cx: Cx, e: Expr & { kind: "Member" }, env: Env): Ref | undefi
       key: base.key + ".size",
       sym: base.sym,
       declared: NUMBER,
-      constant: base.constant,
+      constant: false,
       base: base,
       prop: undefined,
     };

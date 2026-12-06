@@ -47,7 +47,8 @@ function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
   const b = lookup(cx, name);
   if (b === undefined) {
     if (name === "undefined") return { e: { k: "undef" }, ty: UNDEFINED, rep: "val" };
-    if (name === "NaN" || name === "Infinity") {
+    if (name === "Infinity") return { e: { k: "num", v: Infinity }, ty: NUMBER, rep: "f64" };
+    if (name === "NaN") {
       report(cx, pos, "'" + name + "' is not supported yet");
     } else if (name === "console" || name === "Math" || name === "String") {
       report(cx, pos, "'" + name + "' can only be used to call its supported methods");

@@ -255,7 +255,7 @@ function parsePrimaryType(st: ParseState): TypeNode {
     }
     if (n === "Map") {
       st.i += 1;
-      const args = isPunct(st, "<") ? parseTypeArgs(st) : [];
+      const args: TypeNode[] = isPunct(st, "<") ? parseTypeArgs(st) : [];
       const key = args[0];
       const value = args[1];
       if (args.length !== 2 || key === undefined || value === undefined) {

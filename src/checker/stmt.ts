@@ -235,32 +235,34 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
       return checkForOf(cx, s, env, out);
     case "Return": {
       let value: TExpr | undefined = undefined;
-      if (cx.ret === undefined) {
-        if (s.value !== undefined) {
-          const r = checkExpr(cx, s.value, env, false);
-          report(cx, s.value.pos, "Type '" + typeToString(r.ty) + "' is not assignable to type 'void'.");
+      const ret = cx.ret;
+      const returned = s.value;
+      if (ret === undefined) {
+        if (returned !== undefined) {
+          const r = checkExpr(cx, returned, env, false);
+          report(cx, returned.pos, "Type '" + typeToString(r.ty) + "' is not assignable to type 'void'.");
         }
-      } else if (s.value === undefined) {
-        if (acceptsUndefined(cx.ret)) {
+      } else if (returned === undefined) {
+        if (acceptsUndefined(ret)) {
           value = { k: "undef" };
         } else {
           report(
             cx,
             s.pos,
-            "A function whose declared type is '" + typeToString(cx.ret) + "' must return a value.",
+            "A function whose declared type is '" + typeToString(ret) + "' must return a value.",
           );
         }
       } else {
-        const r = checkValue(cx, s.value, env, cx.ret);
-        if (!assignable(r.ty, cx.ret)) {
+        const r = checkValue(cx, returned, env, ret);
+        if (!assignable(r.ty, ret)) {
           report(
             cx,
-            s.value.pos,
-            "Type '" + typeToString(r.ty) + "' is not assignable to type '" + typeToString(cx.ret) + "'." +
-              invarianceNote(r.ty, cx.ret),
+            returned.pos,
+            "Type '" + typeToString(r.ty) + "' is not assignable to type '" + typeToString(ret) + "'." +
+              invarianceNote(r.ty, ret),
           );
         }
-        value = coerceTo(r, cx.ret);
+        value = coerceTo(r, ret);
       }
       out.push({ k: "return", e: value });
       return deadEnv();
@@ -326,7 +328,8 @@ function checkSwitch(cx: Cx, s: Stmt & { kind: "Switch" }, env: Env, out: TStmt[
   const tests: (TExpr | undefined)[] = [];
   let hasDefault = false;
   for (const c of s.clauses) {
-    if (c.test === undefined) {
+    const test = c.test;
+    if (test === undefined) {
       hasDefault = true;
       // tsc's getSwitchClauseTypes gives never for the default clause
       types.push(NEVER);
@@ -334,8 +337,8 @@ function checkSwitch(cx: Cx, s: Stmt & { kind: "Switch" }, env: Env, out: TStmt[
       continue;
     }
     // The case expressions have no side effects, so the environment does not change
-    const r = checkExpr(cx, c.test, cloneEnv(env), false);
-    if (hasSideEffect(r.e)) report(cx, c.test.pos, "case expressions with side effects are not supported");
+    const r = checkExpr(cx, test, cloneEnv(env), false);
+    if (hasSideEffect(r.e)) report(cx, test.pos, "case expressions with side effects are not supported");
     // tsc (checkSwitchStatement) compares literal types as they are and other types after widening
     const bothLiteral = discLiteral && isLiteralTypeTsc(r.ty);
     const caseT = bothLiteral ? r.ty : widen(r.ty);
@@ -343,11 +346,11 @@ function checkSwitch(cx: Cx, s: Stmt & { kind: "Switch" }, env: Env, out: TStmt[
     if (!caseComparable(caseT, discT)) {
       report(
         cx,
-        c.test.pos,
+        test.pos,
         "Type '" + typeToString(caseT) + "' is not comparable to type '" + typeToString(discT) + "'.",
       );
     } else if (hasMember(d.ty, "map") && hasMember(r.ty, "map")) {
-      report(cx, c.test.pos, "comparing Maps is not supported");
+      report(cx, test.pos, "comparing Maps is not supported");
     }
     types.push(r.ty);
     tests.push(equalityExpr("===", discRead, r));

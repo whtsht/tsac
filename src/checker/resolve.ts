@@ -202,11 +202,7 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
     if (t.name === "string") return STRING;
     if (t.name === "undefined") return UNDEFINED;
     if (t.name === "unknown" || t.name === "any") return UNKNOWN;
-    if (t.name === "void") {
-      report(cx, t.pos, "'void' is only allowed as a return type");
-      return NUMBER;
-    }
-    report(cx, t.pos, "type '" + t.name + "' is not supported yet");
+    report(cx, t.pos, "'void' is only allowed as a return type");
     return NUMBER;
   }
   if (t.kind === "TStr") return strLit(t.value);

@@ -103,9 +103,10 @@ function checkFunctionBody(cx: Cx, top: Scope, f: FuncDecl, dir: string): TFunc 
   // tsc (checkAllCodePathsInNonVoidFunctionReturnOrThrow): a function returning exactly undefined
   // needs no return statement; otherwise one without any return statement must not reach its end,
   // and one with return statements may reach its end if its return type accepts undefined
-  if (!env.dead && fn.ret !== undefined) {
+  const ret = fn.ret;
+  if (!env.dead && ret !== undefined) {
     const explicit = hasReturn(f.body);
-    if (typeEquals(fn.ret, UNDEFINED) || (explicit && acceptsUndefined(fn.ret))) {
+    if (typeEquals(ret, UNDEFINED) || (explicit && acceptsUndefined(ret))) {
       body.push({ k: "return", e: { k: "undef" } });
     } else if (!explicit) {
       report(

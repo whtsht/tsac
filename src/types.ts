@@ -276,7 +276,7 @@ export function narrowBySwitch(t: Type, types: Type[], start: number, end: numbe
     if (c.length === 0) hasDefault = true;
     disc = union(disc, c);
   }
-  const caseType = disc.length === 0 ? [] : narrowByEquality(t, disc, true);
+  const caseType: Type = disc.length === 0 ? [] : narrowByEquality(t, disc, true);
   if (!hasDefault) return caseType;
   // Unit members that are the type of some case expression are removed
   const defaultType: Member[] = [];

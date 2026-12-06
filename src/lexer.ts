@@ -203,7 +203,7 @@ function readDigits(st: LexState, base: number): string {
       prevSep = true;
       st.pos += 1;
     } else if (isDigitOf(c, base)) {
-      out += st.src[st.pos];
+      out += st.src.charAt(st.pos);
       prevSep = false;
       st.pos += 1;
     } else {
@@ -260,7 +260,7 @@ function readNumber(st: LexState): number {
       text += "e";
       const s = peek(st, 0);
       if (s === 43 || s === 45) {
-        text += st.src[st.pos];
+        text += st.src.charAt(st.pos);
         st.pos += 1;
       }
       if (!isDigit(peek(st, 0))) {
@@ -473,7 +473,7 @@ export function tokenize(src: string, diags: Diag[]): Token[] {
       if (matched === "?." && isDigit(peek(st, 2))) matched = "?";
       if (matched.length === 0) {
         if (c > 127) fail(st, start, "non-ASCII characters are only allowed in strings and comments");
-        else fail(st, start, "invalid character: " + src[start]);
+        else fail(st, start, "invalid character: " + src.charAt(start));
         break;
       }
       st.pos += matched.length;

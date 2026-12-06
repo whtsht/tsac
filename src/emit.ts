@@ -504,7 +504,11 @@ function expr(st: EmitState, e: TExpr): string {
     }
     case "cast": {
       let mask = 0;
-      for (const t of e.tags) mask += Math.pow(2, t);
+      for (const t of e.tags) {
+        let bit = 1;
+        for (let i = 0; i < t; i++) bit *= 2;
+        mask += bit;
+      }
       const arrType = e.arrType === undefined ? "NULL" : cString(e.arrType);
       const target = cString(e.target);
       if (repOf(e.e) === "arr") {
@@ -717,16 +721,18 @@ function stmt(st: EmitState, s: TStmt): void {
       line(st, "TsMapIter " + it + " = tsac_map_iter(" + expr(st, s.iter) + ");");
       line(st, "for (TsMapEntry* " + entry + "; (" + entry + " = tsac_map_next(&" + it + ")) != NULL;) {");
       st.indent += 1;
-      if (s.key !== undefined) {
-        const rep = repOfType(s.key.declared);
+      const key = s.key;
+      if (key !== undefined) {
+        const rep = repOfType(key.declared);
         line(
           st,
-          cType(rep) + " " + s.key.cname + " = " + entry + "->key." + (rep === "str" ? "str" : "num") + ";",
+          cType(rep) + " " + key.cname + " = " + entry + "->key." + (rep === "str" ? "str" : "num") + ";",
         );
       }
-      if (s.value !== undefined) {
-        const rep = repOfType(s.value.declared);
-        line(st, cType(rep) + " " + s.value.cname + " = " + entryValue(entry, rep) + ";");
+      const value = s.value;
+      if (value !== undefined) {
+        const rep = repOfType(value.declared);
+        line(st, cType(rep) + " " + value.cname + " = " + entryValue(entry, rep) + ";");
       }
       for (const b of s.body) stmt(st, b);
       st.indent -= 1;

@@ -69,6 +69,7 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     callee.kind === "Member" && isBuiltinObject(cx, callee.object, "Math") &&
     (callee.name === "floor" || callee.name === "sqrt")
   ) {
+    const mathFn = callee.name;
     if (e.args.length !== 1) {
       report(cx, e.pos, "Expected 1 arguments, but got " + e.args.length + ".");
       return errorResult();
@@ -77,7 +78,7 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     if (a === undefined) return errorResult();
     const r = checkExpr(cx, a, env, false);
     requireNumber(cx, r, a.pos);
-    return { e: { k: "math", fn: callee.name, arg: r.e }, ty: NUMBER, rep: "f64" };
+    return { e: { k: "math", fn: mathFn, arg: r.e }, ty: NUMBER, rep: "f64" };
   }
   if (
     callee.kind === "Member" && isBuiltinObject(cx, callee.object, "String") && callee.name === "fromCharCode"

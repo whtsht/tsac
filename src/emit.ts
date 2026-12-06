@@ -402,6 +402,16 @@ function mathCall(fn: MathFn, args: string[]): string {
   return fn + "(" + arg + ")";
 }
 
+// ToBoolean of the C variable v of representation rep, as a C condition
+function truthyTest(rep: Rep, v: string): string {
+  if (rep === "bool") return v;
+  // NaN fails v == v
+  if (rep === "f64") return "(" + v + " == " + v + " && " + v + " != 0)";
+  if (rep === "str") return "(" + v + "->len != 0)";
+  if (rep === "val") return "tsac_truthy(" + v + ")";
+  return "((void)" + v + ", true)";
+}
+
 function arith(op: string, l: string, r: string): string {
   if (op === "%") return "fmod(" + l + ", " + r + ")";
   if (op === "&" || op === "|" || op === "^") {
@@ -529,6 +539,21 @@ function expr(st: EmitState, e: TExpr): string {
       return "tsac_box_" + repName(repOf(e.e)) + "(" + expr(st, e.e) + ")";
     case "unbox":
       return expr(st, e.e) + ".u." + payload(e.rep);
+    case "truthy": {
+      const rep = repOf(e.e);
+      const t = temp(st);
+      return "({ " + cType(rep) + " " + t + " = " + expr(st, e.e) + "; " + truthyTest(rep, t) + "; })";
+    }
+    case "seq":
+      return after(st, e.first, expr(st, e.then));
+    case "logical": {
+      // The right operand is evaluated only when the left one does not decide the value
+      const t = temp(st);
+      const test = truthyTest(e.rep, t);
+      const r = expr(st, e.r);
+      return "({ " + cType(e.rep) + " " + t + " = " + expr(st, e.l) + "; " +
+        (e.op === "&&" ? test + " ? " + r + " : " + t : test + " ? " + t + " : " + r) + "; })";
+    }
     case "coalesce": {
       const t = temp(st);
       const other = e.rep === "val" ? t : t + ".u." + payload(e.rep);

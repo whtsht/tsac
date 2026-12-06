@@ -4,7 +4,7 @@
 import { Expr, Stmt, TypeDecl, TypeNode } from "../ast.ts";
 import { Diag } from "../diag.ts";
 import { FuncSym, Rep, repOfType, TExpr, VarSym } from "../tir.ts";
-import { hasMember, isBooleanType, isNumberType, Narrowing, ObjType, Type, typeToString } from "../types.ts";
+import { hasMember, isNumberType, Narrowing, ObjType, Type, typeToString } from "../types.ts";
 
 // A namespace import (`import * as ns`) binds ns to the module whose top-level statements are body
 // and whose scope is mod; from is the module specifier, for diagnostics
@@ -189,13 +189,8 @@ export function requireNumber(cx: Cx, r: Checked, pos: number): void {
   }
 }
 
-export function requireBoolean(cx: Cx, ty: Type, pos: number): void {
-  if (!isBooleanType(ty)) {
-    report(
-      cx,
-      pos,
-      "a condition must be of type 'boolean' (got '" + typeToString(ty) +
-        "'); tsac does not convert other types to boolean",
-    );
-  }
+// The test of a condition: its value when that is a boolean, otherwise the value converted with
+// ToBoolean (0, -0, NaN, "", null and undefined are false, and arrays, objects and maps are true)
+export function condTest(c: { e: TExpr; rep: Rep }): TExpr {
+  return c.rep === "bool" ? c.e : { k: "truthy", e: c.e };
 }

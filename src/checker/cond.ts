@@ -1,7 +1,7 @@
 // Conditions: equality, typeof comparisons, `&&`, `||`, `!` and `??`, and the narrowings they produce.
 
 import { Expr } from "../ast.ts";
-import { CmpOp, repOfType, TExpr } from "../tir.ts";
+import { CmpOp, Rep, repOfType, TExpr } from "../tir.ts";
 import {
   assignable,
   assignmentReduced,
@@ -30,12 +30,12 @@ import {
   coerce,
   coerceTo,
   CondResult,
+  condTest,
   Cx,
   Env,
   NEVER,
   NO_NARROWING,
   report,
-  requireBoolean,
   unparen,
 } from "./context.ts";
 import {
@@ -313,14 +313,13 @@ export function checkConditional(
   expected: Type | undefined,
 ): Checked {
   const c = checkCond(cx, e.cond, env);
-  requireBoolean(cx, c.ty, e.cond.pos);
   const a = checkValue(cx, e.then, c.t, expected);
   const b = checkValue(cx, e.else, c.f, expected);
   assignEnv(env, joinEnvs([c.t, c.f]));
   const ty = union(a.ty, b.ty);
   const rep = repOfType(ty);
   return {
-    e: { k: "cond", cond: c.e, then: coerce(a, rep), els: coerce(b, rep), rep: rep },
+    e: { k: "cond", cond: condTest(c), then: coerce(a, rep), els: coerce(b, rep), rep: rep },
     ty: ty,
     rep: rep,
   };
@@ -372,6 +371,22 @@ function checkAssignCond(cx: Cx, e: Expr & { kind: "Assign" }, env: Env): CondRe
   };
 }
 
+// The value of `a && b` or `a || b`, whose type is ty: a when a is falsy (for &&) or truthy (for ||),
+// otherwise b. With boolean operands it is C's && or ||.
+function logicalValue(op: "&&" | "||", a: CondResult, b: CondResult, ty: Type): { e: TExpr; rep: Rep } {
+  if (a.rep === "bool" && b.rep === "bool") {
+    return { e: op === "&&" ? { k: "and", l: a.e, r: b.e } : { k: "or", l: a.e, r: b.e }, rep: "bool" };
+  }
+  // When the type of a decides the outcome, the value is that of one operand, whose representation can
+  // differ from the other operand's (`5 && "five"`)
+  const decidesA = op === "&&" ? !canBeTruthy(a.ty) : !canBeFalsy(a.ty);
+  if (decidesA) return { e: a.e, rep: a.rep };
+  const decidesB = op === "&&" ? !canBeFalsy(a.ty) : !canBeTruthy(a.ty);
+  if (decidesB) return { e: { k: "seq", first: a.e, then: b.e }, rep: b.rep };
+  const rep = repOfType(ty);
+  return { e: { k: "logical", op: op, l: coerce(a, rep), r: coerce(b, rep), rep: rep }, rep: rep };
+}
+
 export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
   if (e.kind === "Paren") return checkCond(cx, e.expr, env);
   if (e.kind === "Bool") {
@@ -386,9 +401,8 @@ export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
   }
   if (e.kind === "Unary" && e.op === "!") {
     const c = checkCond(cx, e.operand, env);
-    requireBoolean(cx, c.ty, e.operand.pos);
     return {
-      e: { k: "not", e: c.e },
+      e: { k: "not", e: condTest(c) },
       ty: notType(c.ty),
       rep: "bool",
       t: c.f,
@@ -398,14 +412,13 @@ export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
   }
   if (e.kind === "Binary" && e.op === "&&") {
     const a = checkCond(cx, e.left, env);
-    requireBoolean(cx, a.ty, e.left.pos);
     const b = checkCond(cx, e.right, a.t);
-    requireBoolean(cx, b.ty, e.right.pos);
     const ty = canBeTruthy(a.ty) ? union(falsyPart(a.ty), b.ty) : a.ty;
+    const v = logicalValue("&&", a, b, ty);
     return {
-      e: { k: "and", l: a.e, r: b.e },
+      e: v.e,
       ty: ty,
-      rep: "bool",
+      rep: v.rep,
       t: b.t,
       f: joinEnvs([a.f, b.f]),
       n: { k: "and", l: a.n, r: b.n },
@@ -413,14 +426,13 @@ export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
   }
   if (e.kind === "Binary" && e.op === "||") {
     const a = checkCond(cx, e.left, env);
-    requireBoolean(cx, a.ty, e.left.pos);
     const b = checkCond(cx, e.right, a.f);
-    requireBoolean(cx, b.ty, e.right.pos);
     const ty = canBeFalsy(a.ty) ? union(truthyPart(a.ty), b.ty) : a.ty;
+    const v = logicalValue("||", a, b, ty);
     return {
-      e: { k: "or", l: a.e, r: b.e },
+      e: v.e,
       ty: ty,
-      rep: "bool",
+      rep: v.rep,
       t: joinEnvs([a.t, b.t]),
       f: b.f,
       n: { k: "or", l: a.n, r: b.n },

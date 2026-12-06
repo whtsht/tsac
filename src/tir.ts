@@ -98,6 +98,13 @@ export type TExpr =
   // e === undefined
   | { k: "isundef"; e: TExpr }
   | { k: "isnull"; e: TExpr }
+  // ToBoolean of a value that is not a boolean
+  | { k: "truthy"; e: TExpr }
+  // `l && r` or `l || r` whose operands are not both booleans: l and r are converted to rep, and the
+  // value is l or r according to the ToBoolean of l
+  | { k: "logical"; op: "&&" | "||"; l: TExpr; r: TExpr; rep: Rep }
+  // Evaluates first for its side effects, then gives the value of then
+  | { k: "seq"; first: TExpr; then: TExpr }
   // Conversion to a tagged value
   | { k: "box"; e: TExpr }
   // Payload of a tagged value; the static type guarantees that the tag matches rep
@@ -316,6 +323,7 @@ export function repOf(e: TExpr): Rep {
     case "cmp":
     case "isundef":
     case "isnull":
+    case "truthy":
     case "typeis":
     case "and":
     case "or":
@@ -326,10 +334,13 @@ export function repOf(e: TExpr): Rep {
       return "val";
     case "unbox":
     case "coalesce":
+    case "logical":
     case "cond":
       return e.rep;
     case "cast":
       return repOf(e.e);
+    case "seq":
+      return repOf(e.then);
     case "index":
       return e.checked ? e.elem : "val";
     case "strfn":
@@ -391,13 +402,17 @@ export function hasSideEffect(e: TExpr): boolean {
     case "arrlen":
     case "isundef":
     case "isnull":
+    case "truthy":
     case "box":
     case "unbox":
     case "typeof":
     case "typeis":
       return hasSideEffect(e.e);
     case "coalesce":
+    case "logical":
       return hasSideEffect(e.l) || hasSideEffect(e.r);
+    case "seq":
+      return hasSideEffect(e.first) || hasSideEffect(e.then);
     case "cond":
       return hasSideEffect(e.cond) || hasSideEffect(e.then) || hasSideEffect(e.els);
     case "arrlit":

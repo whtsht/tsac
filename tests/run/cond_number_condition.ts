@@ -1,4 +1,4 @@
-// error: a condition must be of type 'boolean'
+// A number as the condition of a conditional expression is converted with ToBoolean
 let w: number = 1;
 if (w > 3) w = 2;
 let x: number | undefined = undefined;

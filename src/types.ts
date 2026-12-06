@@ -479,13 +479,6 @@ export function isNumberType(t: Type): boolean {
   return true;
 }
 
-export function isBooleanType(t: Type): boolean {
-  for (const m of t) {
-    if (m.k !== "bool") return false;
-  }
-  return true;
-}
-
 export function isStringType(t: Type): boolean {
   for (const m of t) {
     if (m.k !== "str") return false;

@@ -1,4 +1,4 @@
-// error: a condition must be of type 'boolean'
+// boolean | undefined as a condition is converted with ToBoolean
 function f(x: boolean | undefined): void {
   if (x) console.log("yes");
 }

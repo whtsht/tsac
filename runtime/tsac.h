@@ -154,6 +154,9 @@ static inline uint32_t tsac_to_uint32(double v) {
   return tsac_to_uint32_slow(v);
 }
 
+// ToBoolean
+bool tsac_truthy(TsValue v);
+
 // Strict equality (IsStrictlyEqual): numbers by value, strings by contents, arrays, objects and maps
 // by identity
 bool tsac_val_eq(TsValue a, TsValue b);

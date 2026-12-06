@@ -24,6 +24,7 @@ import { checkCond, condValue, equalityExpr } from "./cond.ts";
 import {
   Checked,
   coerceTo,
+  condTest,
   Cx,
   Env,
   failed,
@@ -31,7 +32,6 @@ import {
   NEVER,
   receiverError,
   report,
-  requireBoolean,
   Scope,
   unparen,
 } from "./context.ts";
@@ -142,8 +142,7 @@ function loopPass(
   }
   if (cond !== undefined) {
     const c = checkCond(cx, cond, env);
-    requireBoolean(cx, c.ty, cond.pos);
-    condE = c.e;
+    condE = condTest(c);
     t = c.t;
     exit = c.f;
   }
@@ -198,13 +197,12 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
     }
     case "If": {
       const c = checkCond(cx, s.cond, env);
-      requireBoolean(cx, c.ty, s.cond.pos);
       const thenOut: TStmt[] = [];
       const envT = checkBody(cx, s.then, c.t, thenOut);
       const elseOut: TStmt[] = [];
       let envF = c.f;
       if (s.else !== undefined) envF = checkBody(cx, s.else, c.f, elseOut);
-      out.push({ k: "if", cond: c.e, then: thenOut, els: elseOut });
+      out.push({ k: "if", cond: condTest(c), then: thenOut, els: elseOut });
       return joinEnvs([envT, envF]);
     }
     case "While": {

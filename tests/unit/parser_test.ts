@@ -107,6 +107,11 @@ function st(s: Stmt): string {
           s.methods.map((m) =>
             fn((m.override ? "override " : "") + m.name, m.params, ":" + ty(m.ret), m.body)
           ),
+        )
+        .concat(
+          s.statics.map((m) =>
+            fn("static " + (m.override ? "override " : "") + m.name, m.params, ":" + ty(m.ret), m.body)
+          ),
         );
       const base = s.base === undefined ? "" : " extends " + s.base.name;
       return "(" + (s.exported ? "export " : "") + "class " + s.name + base +
@@ -237,6 +242,7 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "class A extends B<T> {}",
       "class A extends b.B {}",
       "class A { override x: number; }",
+      "class A { override static m(): void {} }",
       "class A { m(): void { super.m(); } }",
       "super();",
       "class A<T> {}",
@@ -383,6 +389,10 @@ Deno.test("class declarations", () => {
   assertEquals(
     p("class B extends A { constructor() { super(1); } override m(): void {} override(): void {} }"),
     "(class B extends A (constructor () (call super 1)) (override m ():void ) (override ():void ))",
+  );
+  assertEquals(
+    p("class A { static m(): number { return 1; } static override n(): void {} static(): void {} }"),
+    "(class A (static ():void ) (static m ():number (return 1)) (static override n ():void ))",
   );
 });
 

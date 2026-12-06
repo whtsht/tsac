@@ -38,7 +38,7 @@ import { invalidateAll, invalidateElements, invalidateMissingElements, invalidat
 import { checkExpr, checkValue } from "./expr.ts";
 import { checkMapMethod } from "./map.ts";
 import { holesAllowed } from "./access.ts";
-import { classOf, findMethod, reportMisplacedSuper } from "./class.ts";
+import { checkStaticCall, classNamed, classOf, findMethod, reportMisplacedSuper } from "./class.ts";
 import { lookup, namespaceMember } from "./names.ts";
 import { invarianceNote, resolveType } from "./resolve.ts";
 
@@ -113,6 +113,8 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
   }
   let b: Binding | undefined = undefined;
   if (callee.kind === "Member") {
+    const owner = classNamed(cx, callee.object);
+    if (owner !== undefined) return checkStaticCall(cx, e, callee, owner, env);
     const ns = namespaceMember(cx, callee);
     if (!ns.isNamespace) return checkMethodCall(cx, e, callee, env);
     if (ns.binding === undefined) return errorResult();

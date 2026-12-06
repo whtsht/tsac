@@ -150,7 +150,7 @@ export interface Constructor {
 }
 
 // `class Name extends Base { ... }`; base is undefined without `extends`, and ctor is undefined when the
-// class declares no constructor
+// class declares no constructor. methods are the instance methods and statics the static methods.
 export interface ClassDecl {
   kind: "ClassDecl";
   name: string;
@@ -158,6 +158,7 @@ export interface ClassDecl {
   fields: ClassField[];
   ctor: Constructor | undefined;
   methods: Method[];
+  statics: Method[];
   exported: boolean;
   pos: number;
 }

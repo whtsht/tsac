@@ -1,5 +1,5 @@
-// Classes: declarations, `new`, and the rules that keep a constructor from reading a property before it
-// is assigned.
+// Classes: declarations, `new`, calls of static methods, and the rules that keep a constructor from
+// reading a property before it is assigned.
 //
 // tsc does not check that a property declared with `declare` is assigned in the constructor, and a
 // property read before its assignment is undefined in JavaScript. tsac tracks the properties that are
@@ -17,12 +17,12 @@
 // accept undefined and that JavaScript does not reset when super returns (checkBaseEscape).
 
 import { ClassDecl, Expr, Method, Param, Stmt, TypeNode } from "../ast.ts";
-import { ClassDesc, FuncSym, TExpr, VarSym } from "../tir.ts";
+import { ClassDesc, FuncSym, repOfType, TExpr, VarSym } from "../tir.ts";
 import { findProp, ObjType, Type, typeEquals, UNDEFINED, union } from "../types.ts";
 import { acceptsUndefined, checkCallArgs, notEvaluatedMessage, recordCall, recordRead } from "./call.ts";
 import { Checked, ClassSym, Cx, Env, errorResult, NEVER, report, Scope, unparen } from "./context.ts";
 import { invalidateAll } from "./env.ts";
-import { isImported, lookup, newVarSym } from "./names.ts";
+import { isImported, lookup, namespaceMember, newVarSym } from "./names.ts";
 import { layoutOf, newLayout, resolveType } from "./resolve.ts";
 
 // A function with the given parameters; for a method or a constructor, self is the instance type, the
@@ -126,7 +126,7 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
       vtable.push(fn);
       continue;
     }
-    checkOverride(cx, fn, overridden, f.pos);
+    checkOverride(cx, fn, overridden, 1, f.pos);
     fn.vslot = { index: slot.index, root: slot.root };
     const next: FuncSym[] = [];
     for (const g of vtable) next.push(next.length === slot.index ? fn : g);
@@ -135,6 +135,35 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
     const calls = cx.calls.get(overridden.cname);
     if (calls === undefined) cx.calls.set(overridden.cname, [fn.cname]);
     else calls.push(fn.cname);
+  }
+  const statics = new Map<string, FuncSym>();
+  for (const f of c.statics) {
+    if (statics.has(f.name)) {
+      report(cx, f.pos, "Duplicate identifier '" + f.name + "'.");
+      continue;
+    }
+    if (f.name === "prototype") {
+      report(
+        cx,
+        f.pos,
+        "Static property 'prototype' conflicts with built-in property 'Function.prototype' of constructor " +
+          "function '" + c.name + "'.",
+      );
+      continue;
+    }
+    const fn = newFuncSym(
+      cx,
+      c.name + "." + f.name,
+      f.params,
+      f.ret,
+      cname + "_s_" + f.name,
+      undefined,
+      f.pos,
+    );
+    statics.set(f.name, fn);
+    const hidden = base === undefined ? undefined : findStatic(base, f.name);
+    checkOverrideModifier(cx, c, f, base, hidden !== undefined);
+    if (hidden !== undefined) checkOverride(cx, fn, hidden, 0, f.pos);
   }
   const layout = newLayout(obj, "class " + c.name + " #" + obj.id + " ");
   const desc: ClassDesc = {
@@ -156,6 +185,7 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
     ctor: ctor,
     init: ctor !== undefined ? ctor : base === undefined ? undefined : base.init,
     methods: methods,
+    statics: statics,
     desc: desc,
     sym: newVarSym(cx, c.name, true, true, c.pos),
     escape: undefined,
@@ -198,11 +228,12 @@ function checkOverrideModifier(
 
 // A method that overrides another must have the parameter types and the return type of the overridden
 // method, and may declare fewer parameters. tsc relates the types of the two methods by assignability;
-// tsac requires identical types so that both methods take the same C parameters.
-function checkOverride(cx: Cx, fn: FuncSym, overridden: FuncSym, pos: number): void {
+// tsac requires identical types so that both methods take the same C parameters. The same rule applies
+// to a static method that hides a static method of a base class. The parameters before first (`this` of
+// an instance method, whose type is the class) are not compared.
+function checkOverride(cx: Cx, fn: FuncSym, overridden: FuncSym, first: number, pos: number): void {
   let same = fn.params.length <= overridden.params.length;
-  // The first parameter is `this`, whose type is the class
-  for (let i = 1; same && i < fn.params.length; i++) {
+  for (let i = first; same && i < fn.params.length; i++) {
     const p = fn.params[i];
     const q = overridden.params[i];
     if (p === undefined || q === undefined || !typeEquals(p.declared, q.declared)) same = false;
@@ -220,6 +251,17 @@ function checkOverride(cx: Cx, fn: FuncSym, overridden: FuncSym, pos: number): v
       overridden.name + "' that it overrides, and may declare fewer parameters (tsac does not support " +
       "overriding methods with other types yet)",
   );
+}
+
+// The static method name of class cls, declared in the class or inherited from a base class
+function findStatic(cls: ClassSym, name: string): FuncSym | undefined {
+  let c: ClassSym | undefined = cls;
+  while (c !== undefined) {
+    const fn = c.statics.get(name);
+    if (fn !== undefined) return fn;
+    c = c.base;
+  }
+  return undefined;
 }
 
 // The method name of class cls, declared in the class or inherited from a base class
@@ -468,23 +510,75 @@ export function checkBaseReady(cx: Cx, cls: ClassSym): void {
   );
 }
 
-// `new C(args)`. JavaScript initializes the binding of a class when its declaration runs, so the same
-// rules as for a top-level const apply (see checkBinding).
+// A read of the binding of class cls, written as text, by `new` or a call of a static method. JavaScript
+// initializes the binding when the class declaration runs, so the same rules as for a top-level const
+// apply (see checkBinding). imported tells whether the binding comes from another module. Returns false
+// when the read is reported.
+function checkClassRead(cx: Cx, cls: ClassSym, text: string, imported: boolean, pos: number): boolean {
+  const sym = cls.sym;
+  if (!sym.ready && imported) {
+    report(cx, pos, notEvaluatedMessage(text));
+    return false;
+  }
+  if (!sym.ready) {
+    report(cx, pos, "Class '" + cls.name + "' used before its declaration.");
+    return false;
+  }
+  recordRead(cx, sym);
+  return true;
+}
+
+// The class that e names, written as `C` or `ns.C`, or undefined when e names no class
+export function classNamed(cx: Cx, e: Expr): ClassSym | undefined {
+  if (e.kind === "Ident") {
+    const b = lookup(cx, e.name);
+    return b !== undefined && b.k === "class" ? b.cls : undefined;
+  }
+  if (e.kind !== "Member") return undefined;
+  const ns = namespaceMember(cx, e);
+  const b = ns.binding;
+  return b !== undefined && b.k === "class" ? b.cls : undefined;
+}
+
+// `C.name(args)`, a call of a static method of class cls, written as `C` or `ns.C`
+export function checkStaticCall(
+  cx: Cx,
+  e: Expr & { kind: "Call" },
+  callee: Expr & { kind: "Member" },
+  cls: ClassSym,
+  env: Env,
+): Checked {
+  const fn = findStatic(cls, callee.name);
+  if (fn === undefined) {
+    report(
+      cx,
+      callee.pos,
+      "Property '" + callee.name + "' does not exist on type 'typeof " + cls.name + "'.",
+    );
+    return errorResult();
+  }
+  const owner = callee.object;
+  const text = owner.kind === "Ident" ? owner.name : cls.name;
+  const imported = owner.kind !== "Ident" || isImported(cx, owner.name);
+  if (!checkClassRead(cx, cls, text, imported, callee.pos)) return errorResult();
+  recordCall(cx, fn, e.pos);
+  const args = checkCallArgs(cx, e.args, e.pos, env, fn.params, fn.required);
+  if (args === undefined) return errorResult();
+  invalidateAll(cx, env);
+  return {
+    e: { k: "call", fn: fn, args: args },
+    ty: fn.ret === undefined ? NEVER : fn.ret,
+    rep: repOfType(fn.ret),
+  };
+}
+
+// `new C(args)`.
 export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, cls: ClassSym, env: Env): Checked {
   if (e.typeArgs !== undefined) {
     report(cx, e.pos, "Type '" + cls.name + "' is not generic.");
     return errorResult();
   }
-  const sym = cls.sym;
-  if (!sym.ready && isImported(cx, e.callee)) {
-    report(cx, e.pos, notEvaluatedMessage(e.callee));
-    return errorResult();
-  }
-  if (!sym.ready) {
-    report(cx, e.pos, "Class '" + cls.name + "' used before its declaration.");
-    return errorResult();
-  }
-  recordRead(cx, sym);
+  if (!checkClassRead(cx, cls, e.callee, isImported(cx, e.callee), e.pos)) return errorResult();
   const ctor = cls.init;
   let args: TExpr[] = [];
   if (ctor === undefined) {

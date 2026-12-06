@@ -951,7 +951,6 @@ function parseFunctionBody(st: ParseState): Stmt[] {
 // Modifiers of class members that tsac does not support. Each of these words can also be the name of a
 // member, so it is a modifier only when another member name follows it.
 const MEMBER_MODIFIERS: string[] = [
-  "static",
   "get",
   "set",
   "private",
@@ -996,6 +995,7 @@ function parseClass(st: ParseState): ClassDecl {
   expectPunct(st, "{");
   const fields: ClassField[] = [];
   const methods: Method[] = [];
+  const statics: Method[] = [];
   let ctor: Constructor | undefined = undefined;
   st.inClass = true;
   while (!st.failed && !isPunct(st, "}")) {
@@ -1003,8 +1003,14 @@ function parseClass(st: ParseState): ClassDecl {
       st.i += 1;
       continue;
     }
+    const isStatic = cur(st).text === "static" && memberNameFollows(st);
+    if (isStatic) st.i += 1;
     const isOverride = cur(st).text === "override" && memberNameFollows(st);
     if (isOverride) st.i += 1;
+    if (isOverride && cur(st).text === "static" && memberNameFollows(st)) {
+      err(st, cur(st).pos, "'static' modifier must precede 'override' modifier.");
+      break;
+    }
     const t = cur(st);
     if (t.kind !== "ident") {
       err(st, t.pos, "unsupported class member: " + describe(t));
@@ -1026,7 +1032,7 @@ function parseClass(st: ParseState): ClassDecl {
     }
     if (!isDeclare && isPunct(st, "(")) {
       const params = parseParams(st);
-      if (m.text === "constructor") {
+      if (m.text === "constructor" && !isStatic) {
         if (isOverride) err(st, m.pos, "'override' modifier cannot appear on a constructor declaration.");
         if (ctor !== undefined) err(st, m.pos, "Multiple constructor implementations are not allowed.");
         if (!st.failed && isPunct(st, ":")) {
@@ -1040,15 +1046,21 @@ function parseClass(st: ParseState): ClassDecl {
       }
       expectPunct(st, ":");
       const ret = parseType(st);
-      methods.push({
+      const method: Method = {
         name: m.text,
         params: params,
         ret: ret,
         body: parseFunctionBody(st),
         override: isOverride,
         pos: m.pos,
-      });
+      };
+      if (isStatic) statics.push(method);
+      else methods.push(method);
       continue;
+    }
+    if (isStatic) {
+      err(st, m.pos, "static properties are not supported yet");
+      break;
     }
     if (isOverride) {
       err(st, m.pos, "'override' is only supported on methods");
@@ -1085,6 +1097,7 @@ function parseClass(st: ParseState): ClassDecl {
     fields: fields,
     ctor: ctor,
     methods: methods,
+    statics: statics,
     exported: false,
     pos: pos,
   };

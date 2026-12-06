@@ -15,7 +15,8 @@ export type Binding =
   | { k: "ns"; mod: ModuleScope; body: Stmt[]; from: string };
 
 // A class: its instance type, its base class, the functions of its constructor (undefined when the
-// class declares none) and of the methods it declares, whose first parameter is `this`, its run-time
+// class declares none), of the methods it declares, whose first parameter is `this`, and of the static
+// methods it declares, its run-time
 // descriptor, and a variable that stands for the class binding in the check of top-level calls.
 // JavaScript initializes the binding when the declaration runs; the variable is never read at run
 // time. init is the constructor that `new` runs: ctor, or else the one that the base class runs (a
@@ -30,6 +31,7 @@ export interface ClassSym {
   ctor: FuncSym | undefined;
   init: FuncSym | undefined;
   methods: Map<string, FuncSym>;
+  statics: Map<string, FuncSym>;
   desc: ClassDesc;
   sym: VarSym;
   escape: number | undefined;

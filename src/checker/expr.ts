@@ -59,6 +59,14 @@ function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
       report(cx, pos, "'" + name + "' can only be used to call its supported methods");
     } else if (name === "Map") {
       report(cx, pos, "'Map' can only be used in 'new Map(...)'");
+    } else if (name === "this") {
+      // The parser accepts `this` only in a class, where only a static method has no binding of it
+      report(
+        cx,
+        pos,
+        "'this' in a static method is not supported (it refers to the class, and classes cannot be used " +
+          "as values)",
+      );
     } else {
       report(cx, pos, "Cannot find name '" + name + "'.");
     }
@@ -99,7 +107,12 @@ export function checkBinding(
     return errorResult();
   }
   if (b.k === "class") {
-    report(cx, pos, "classes cannot be used as values (only 'new " + text + "(...)' is supported)");
+    report(
+      cx,
+      pos,
+      "classes cannot be used as values (only 'new " + text + "(...)' and calls of static methods such as '" +
+        text + ".m(...)' are supported)",
+    );
     return errorResult();
   }
   const sym = b.sym;

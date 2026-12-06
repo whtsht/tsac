@@ -111,6 +111,10 @@ function checkClassBodies(cx: Cx, top: Scope, c: ClassDecl, funcs: TFunc[]): voi
     const fn = cls.methods.get(m.name);
     if (fn !== undefined) funcs.push(checkBody(cx, top, fn, m.body, m.pos));
   }
+  for (const m of c.statics) {
+    const fn = cls.statics.get(m.name);
+    if (fn !== undefined) funcs.push(checkBody(cx, top, fn, m.body, m.pos));
+  }
 }
 
 // The body of a function, a method or a constructor (when cx.ctor is set)

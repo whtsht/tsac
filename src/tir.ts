@@ -104,7 +104,8 @@ export type TExpr =
   // String concatenation; both operands are strings
   | { k: "concat"; l: TExpr; r: TExpr }
   | { k: "strlen"; e: TExpr }
-  | { k: "charcode"; s: TExpr; index: TExpr }
+  // Call of a runtime function on strings; args are evaluated in order (see StrFn)
+  | { k: "strfn"; fn: StrFn; args: TExpr[] }
   // Array literal; elements are evaluated in order. elem is the representation of the element type;
   // elemType is the element type as text, kept in the array for the checks of `as`
   | { k: "arrlit"; elem: Rep; elemType: string; elems: TExpr[] }
@@ -121,11 +122,33 @@ export type TExpr =
   | { k: "objlit"; layout: Layout; inits: { field: number; value: TExpr }[] }
   // Property read; see LValue for layout
   | { k: "prop"; obj: TExpr; layout: Layout | undefined; name: string; rep: Rep }
+  // cond ? then : els; the branches have representation rep
+  | { k: "cond"; cond: TExpr; then: TExpr; els: TExpr; rep: Rep }
   | { k: "and"; l: TExpr; r: TExpr }
   | { k: "or"; l: TExpr; r: TExpr }
   | { k: "call"; fn: FuncSym; args: TExpr[] }
   | { k: "log"; args: TExpr[] }
   | { k: "math"; fn: "floor" | "sqrt"; arg: TExpr };
+
+// String.prototype methods with the receiver as the first argument and every optional argument given
+// (slice: start, end; startsWith, includes and indexOf: search, position), String.fromCharCode with
+// one argument, and Array.prototype.join on an array of strings with the separator given.
+export type StrFn =
+  | "charCodeAt"
+  | "charAt"
+  | "slice"
+  | "startsWith"
+  | "includes"
+  | "indexOf"
+  | "repeat"
+  | "fromCharCode"
+  | "join";
+
+export function strFnRep(fn: StrFn): Rep {
+  if (fn === "charCodeAt" || fn === "indexOf") return "f64";
+  if (fn === "startsWith" || fn === "includes") return "bool";
+  return "str";
+}
 
 export type TStmt =
   | { k: "decl"; sym: VarSym; init: TExpr }
@@ -202,7 +225,6 @@ export function repOf(e: TExpr): Rep {
     case "math":
     case "compound":
     case "strlen":
-    case "charcode":
     case "arrlen":
     case "push":
       return "f64";
@@ -231,11 +253,14 @@ export function repOf(e: TExpr): Rep {
       return "val";
     case "unbox":
     case "coalesce":
+    case "cond":
       return e.rep;
     case "cast":
       return repOf(e.e);
     case "index":
       return e.checked ? e.elem : "val";
+    case "strfn":
+      return strFnRep(e.fn);
     case "var":
       return repOfType(e.sym.declared);
     case "assign":
@@ -284,14 +309,18 @@ export function hasSideEffect(e: TExpr): boolean {
       return hasSideEffect(e.e);
     case "coalesce":
       return hasSideEffect(e.l) || hasSideEffect(e.r);
+    case "cond":
+      return hasSideEffect(e.cond) || hasSideEffect(e.then) || hasSideEffect(e.els);
     case "arrlit":
       return e.elems.some(hasSideEffect);
     case "objlit":
       return e.inits.some((x) => hasSideEffect(x.value));
     case "prop":
       return hasSideEffect(e.obj);
-    case "charcode":
-      return hasSideEffect(e.s) || hasSideEffect(e.index);
+    case "strfn":
+      // repeat throws a RangeError for an invalid count, and repeat and join throw one when the result
+      // exceeds the maximum string length
+      return e.fn === "repeat" || e.fn === "join" || e.args.some(hasSideEffect);
     case "index":
       return hasSideEffect(e.arr) || hasSideEffect(e.index);
     case "arith":

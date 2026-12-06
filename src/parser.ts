@@ -385,7 +385,13 @@ function parseAssign(st: ParseState): Expr {
       return { kind: "Assign", op: aop, target: left, value: value, pos: op.pos };
     }
     if (op.text === "?") {
-      err(st, op.pos, "the conditional operator ?: is not supported");
+      // ConditionalExpression: both branches are AssignmentExpressions
+      st.i += 1;
+      const then = parseAssign(st);
+      if (st.failed) return then;
+      expectPunct(st, ":");
+      const els = parseAssign(st);
+      return { kind: "Cond", cond: left, then: then, else: els, pos: op.pos };
     } else if (op.text === "=>") {
       err(st, op.pos, "arrow functions are not supported");
     }

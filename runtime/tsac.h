@@ -27,6 +27,19 @@ bool tsac_str_eq(TsString *a, TsString *b);
 int tsac_str_compare(TsString *a, TsString *b);
 // String.prototype.charCodeAt: NaN when the truncated position is out of range
 double tsac_str_char_code_at(TsString *s, double pos);
+// String.prototype.charAt: the empty string when the truncated position is out of range
+TsString *tsac_str_char_at(TsString *s, double pos);
+// String.prototype.slice; an omitted end is passed as +Infinity
+TsString *tsac_str_slice(TsString *s, double start, double end);
+// String.prototype.startsWith, includes and indexOf; an omitted position is passed as 0
+bool tsac_str_starts_with(TsString *s, TsString *search, double pos);
+bool tsac_str_includes(TsString *s, TsString *search, double pos);
+double tsac_str_index_of(TsString *s, TsString *search, double pos);
+// String.prototype.repeat: throws a RangeError for a negative or infinite count and when the result
+// exceeds the maximum length
+TsString *tsac_str_repeat(TsString *s, double count);
+// String.fromCharCode with one argument
+TsString *tsac_str_from_char_code(double code);
 
 // Mutable array. Elements are stored unboxed in the representation of the element type (double,
 // bool, or a pointer for strings and arrays); the generated code knows the element type statically.
@@ -116,6 +129,9 @@ TsArray *tsac_check_arr(TsArray *a, const char *arr_type, const char *target);
 
 // Creates an array of len elements; the caller stores the elements.
 TsArray *tsac_arr_new(uint32_t len, size_t elem_size, bool has_pointers, const char *elem_type);
+// Array.prototype.join on an array of strings (elements are TsString *); throws a RangeError when the
+// result exceeds the maximum string length
+TsString *tsac_arr_join(TsArray *a, TsString *sep);
 // Array.prototype.push with one argument. Returns the new length.
 double tsac_arr_push_f64(TsArray *a, double v);
 double tsac_arr_push_bool(TsArray *a, bool v);

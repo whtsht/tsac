@@ -46,6 +46,8 @@ function ex(e: Expr): string {
       return "(idx " + ex(e.object) + " " + ex(e.index) + ")";
     case "As":
       return "(as " + ex(e.expr) + " " + ty(e.type) + ")";
+    case "Cond":
+      return "(? " + ex(e.cond) + " " + ex(e.then) + " " + ex(e.else) + ")";
   }
 }
 
@@ -121,6 +123,14 @@ Deno.test("as has relational precedence and is left-associative", () => {
   assertEquals(p("x as number | undefined;"), "(as x (number|undefined))");
 });
 
+Deno.test("the conditional operator is right-associative and its branches are assignments", () => {
+  assertEquals(p("a ? b : c ? d : e;"), "(? a b (? c d e))");
+  assertEquals(p("a ? b ? c : d : e;"), "(? a (? b c d) e)");
+  assertEquals(p("x = a || b ? c : d;"), "(= x (? (|| a b) c d))");
+  assertEquals(p("a ?? b ? c : d;"), "(? (?? a b) c d)");
+  assertEquals(p("a ? x = 1 : y = 2;"), "(? a (= x 1) (= y 2))");
+});
+
 Deno.test("postfix, call, index and member expressions", () => {
   assertEquals(p("a.b(c, d)[e]++;"), "(++post (idx (call (. a b) c d) e))");
   assertEquals(p("--x;"), "(--pre x)");
@@ -173,7 +183,9 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "x == y;",
       "x ** 2;",
       "x | 1;",
-      "a ? b : c;",
+      "a ? b;",
+      "a ? b, c : d;",
+      "(a ? b : c) = 1;",
       "a ?? b || c;",
       "a && b ?? c;",
       "x?.y;",

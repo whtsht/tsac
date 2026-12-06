@@ -19,6 +19,7 @@ import {
   Rep,
   repOf,
   repOfType,
+  StrFn,
   TExpr,
   TProgram,
   TStmt,
@@ -302,6 +303,29 @@ function elemRef(arr: string, elem: Rep, index: string): string {
   return "TSAC_ARR_DATA(" + arr + ", " + cType(elem) + ")[" + index + "]";
 }
 
+function strFnName(fn: StrFn): string {
+  switch (fn) {
+    case "charCodeAt":
+      return "tsac_str_char_code_at";
+    case "charAt":
+      return "tsac_str_char_at";
+    case "slice":
+      return "tsac_str_slice";
+    case "startsWith":
+      return "tsac_str_starts_with";
+    case "includes":
+      return "tsac_str_includes";
+    case "indexOf":
+      return "tsac_str_index_of";
+    case "repeat":
+      return "tsac_str_repeat";
+    case "fromCharCode":
+      return "tsac_str_from_char_code";
+    case "join":
+      return "tsac_arr_join";
+  }
+}
+
 function pushFn(elem: Rep): string {
   if (elem === "f64") return "tsac_arr_push_f64";
   if (elem === "bool") return "tsac_arr_push_bool";
@@ -448,12 +472,9 @@ function expr(st: EmitState, e: TExpr): string {
     }
     case "strlen":
       return "((double)" + expr(st, e.e) + "->len)";
-    case "charcode": {
-      const s = sequence(st, [e.s, e.index]);
-      return withDecls(
-        s.decls,
-        "tsac_str_char_code_at(" + (s.vals[0] ?? "") + ", " + (s.vals[1] ?? "") + ")",
-      );
+    case "strfn": {
+      const s = sequence(st, e.args);
+      return withDecls(s.decls, strFnName(e.fn) + "(" + s.vals.join(", ") + ")");
     }
     case "arrlit": {
       // Elements are stored by separate statements, so they are evaluated in order
@@ -520,6 +541,8 @@ function expr(st: EmitState, e: TExpr): string {
       const s = sequence(st, [e.arr, e.value]);
       return withDecls(s.decls, pushFn(e.elem) + "(" + (s.vals[0] ?? "") + ", " + (s.vals[1] ?? "") + ")");
     }
+    case "cond":
+      return "(" + expr(st, e.cond) + " ? " + expr(st, e.then) + " : " + expr(st, e.els) + ")";
     case "and":
       return "(" + expr(st, e.l) + " && " + expr(st, e.r) + ")";
     case "or":

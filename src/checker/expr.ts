@@ -23,7 +23,7 @@ import {
 } from "../types.ts";
 import { afterAssign, checkIndex, checkMember, checkTarget } from "./access.ts";
 import { checkCall, rejectUnknown } from "./call.ts";
-import { checkCoalesce, checkCompared, condAsValue } from "./cond.ts";
+import { checkCoalesce, checkCompared, checkConditional, condAsValue } from "./cond.ts";
 import {
   Checked,
   coerce,
@@ -48,7 +48,7 @@ function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
     if (name === "undefined") return { e: { k: "undef" }, ty: UNDEFINED, rep: "val" };
     if (name === "NaN" || name === "Infinity") {
       report(cx, pos, "'" + name + "' is not supported yet");
-    } else if (name === "console" || name === "Math") {
+    } else if (name === "console" || name === "Math" || name === "String") {
       report(cx, pos, "'" + name + "' can only be used to call its supported methods");
     } else {
       report(cx, pos, "Cannot find name '" + name + "'.");
@@ -107,6 +107,7 @@ export function checkValue(cx: Cx, e: Expr, env: Env, expected: Type | undefined
   if (u.kind === "ArrayLit") return checkArrayLit(cx, u, env, expected);
   if (u.kind === "ObjectLit") return checkObjectLit(cx, u, env, expected);
   if (u.kind === "Binary" && u.op === "??") return checkCoalesce(cx, u, env, expected);
+  if (u.kind === "Cond") return checkConditional(cx, u, env, expected);
   return checkExpr(cx, e, env, false);
 }
 
@@ -272,6 +273,8 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return checkMember(cx, e, env, false);
     case "Index":
       return checkIndex(cx, e, env, false);
+    case "Cond":
+      return checkConditional(cx, e, env, undefined);
     case "As": {
       const target = resolveType(cx, e.type);
       // As in tsc, the operand of a type assertion has the target as its contextual type

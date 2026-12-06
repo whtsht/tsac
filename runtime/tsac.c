@@ -171,6 +171,92 @@ double tsac_str_char_code_at(TsString *s, double pos) {
 // ---- Arrays ----
 
 // Reached only if the checker let an operation on an unsupported value through
+static TsString str_empty = {0, {0}};
+
+// ToIntegerOrInfinity of a position, clamped to [0, len]
+static uint32_t clamp_pos(double pos, uint32_t len) {
+  double p = isnan(pos) ? 0 : trunc(pos);
+  if (p < 0) return 0;
+  return p > (double)len ? len : (uint32_t)p;
+}
+
+// Position given relative to the end when negative (the start and end of slice), clamped to [0, len]
+static uint32_t relative_pos(double pos, uint32_t len) {
+  double p = isnan(pos) ? 0 : trunc(pos);
+  if (p < 0) p += (double)len;
+  if (p < 0) return 0;
+  return p > (double)len ? len : (uint32_t)p;
+}
+
+static TsString *substring(TsString *s, uint32_t from, uint32_t to) {
+  if (from >= to) return &str_empty;
+  if (from == 0 && to == s->len) return s;
+  TsString *r = str_alloc(to - from);
+  memcpy(r->data, s->data + from, (size_t)(to - from) * sizeof(uint16_t));
+  return r;
+}
+
+TsString *tsac_str_char_at(TsString *s, double pos) {
+  double p = isnan(pos) ? 0 : trunc(pos);
+  if (p < 0 || p >= (double)s->len) return &str_empty;
+  return substring(s, (uint32_t)p, (uint32_t)p + 1);
+}
+
+TsString *tsac_str_slice(TsString *s, double start, double end) {
+  return substring(s, relative_pos(start, s->len), relative_pos(end, s->len));
+}
+
+// StringIndexOf: the first position at or after from where search occurs, or -1
+static int64_t index_of(TsString *s, TsString *search, uint32_t from) {
+  for (uint64_t i = from; i + search->len <= s->len; i++) {
+    if (memcmp(s->data + i, search->data, (size_t)search->len * sizeof(uint16_t)) == 0) return (int64_t)i;
+  }
+  return -1;
+}
+
+bool tsac_str_starts_with(TsString *s, TsString *search, double pos) {
+  uint32_t start = clamp_pos(pos, s->len);
+  if ((uint64_t)start + search->len > s->len) return false;
+  return memcmp(s->data + start, search->data, (size_t)search->len * sizeof(uint16_t)) == 0;
+}
+
+bool tsac_str_includes(TsString *s, TsString *search, double pos) {
+  return index_of(s, search, clamp_pos(pos, s->len)) >= 0;
+}
+
+double tsac_str_index_of(TsString *s, TsString *search, double pos) {
+  return (double)index_of(s, search, clamp_pos(pos, s->len));
+}
+
+TsString *tsac_str_repeat(TsString *s, double count) {
+  double n = isnan(count) ? 0 : trunc(count);
+  if (n < 0 || n == INFINITY) {
+    // V8's message shows the count as given, before ToIntegerOrInfinity
+    char num[32];
+    char msg[64];
+    num[tsac_format_number(count, num)] = '\0';
+    snprintf(msg, sizeof msg, "Invalid count value: %s", num);
+    tsac_throw("RangeError", msg);
+  }
+  if (n == 0 || s->len == 0) return &str_empty;
+  if (n * (double)s->len > (double)TSAC_STR_MAX_LEN) tsac_throw("RangeError", "Invalid string length");
+  uint32_t times = (uint32_t)n;
+  TsString *r = str_alloc((uint64_t)times * s->len);
+  for (uint32_t i = 0; i < times; i++) {
+    memcpy(r->data + (size_t)i * s->len, s->data, (size_t)s->len * sizeof(uint16_t));
+  }
+  return r;
+}
+
+TsString *tsac_str_from_char_code(double code) {
+  // ToUint16: NaN and infinities become 0; other values are truncated and taken modulo 2^16
+  double m = isfinite(code) ? fmod(trunc(code), 65536.0) : 0;
+  if (m < 0) m += 65536.0;
+  TsString *r = str_alloc(1);
+  r->data[0] = (uint16_t)m;
+  return r;
+}
+
 static _Noreturn void internal_error(const char *what) {
   out_flush();
   fprintf(stderr, "tsac: internal error: %s\n", what);
@@ -231,6 +317,25 @@ double tsac_arr_push_ptr(TsArray *a, void *v) {
 double tsac_arr_push_val(TsArray *a, TsValue v) {
   *(TsValue *)arr_slot_for_push(a) = v;
   return (double)++a->len;
+}
+
+TsString *tsac_arr_join(TsArray *a, TsString *sep) {
+  TsString **elems = TSAC_ARR_DATA(a, TsString *);
+  if (a->len == 0) return &str_empty;
+  if (a->len == 1) return elems[0];
+  uint64_t len = (uint64_t)sep->len * (a->len - 1);
+  for (uint32_t i = 0; i < a->len; i++) len += elems[i]->len;
+  TsString *r = str_alloc(len);
+  uint16_t *p = r->data;
+  for (uint32_t i = 0; i < a->len; i++) {
+    if (i > 0) {
+      memcpy(p, sep->data, (size_t)sep->len * sizeof(uint16_t));
+      p += sep->len;
+    }
+    memcpy(p, elems[i]->data, (size_t)elems[i]->len * sizeof(uint16_t));
+    p += elems[i]->len;
+  }
+  return r;
 }
 
 int64_t tsac_arr_index(TsArray *a, double i) {

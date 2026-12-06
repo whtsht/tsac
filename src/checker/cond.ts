@@ -82,6 +82,8 @@ function assignsTo(e: Expr, name: string): boolean {
       return assignsTo(e.object, name) || assignsTo(e.index, name);
     case "As":
       return assignsTo(e.expr, name);
+    case "Cond":
+      return assignsTo(e.cond, name) || assignsTo(e.then, name) || assignsTo(e.else, name);
   }
 }
 
@@ -247,6 +249,11 @@ function nullishSyntaxError(e: Expr): string | undefined {
       // The value of an assignment is its right operand
       if (u.op === "=") return nullishSyntaxError(u.value);
       break;
+    case "Cond": {
+      // The value is one of the branches: an error applies only when it applies to both
+      const err = nullishSyntaxError(u.then);
+      return err === nullishSyntaxError(u.else) ? err : undefined;
+    }
   }
   return "Right operand of ?? is unreachable because the left operand is never nullish.";
 }
@@ -296,6 +303,30 @@ export function checkCoalesce(
   const r = checkValue(cx, e.right, p.nullish, ctx);
   assignEnv(env, joinEnvs([p.nonNull, p.nullish]));
   return coalesceResult(p.l, r);
+}
+
+// `cond ? then : else`. As in tsc, each branch is checked with the narrowing of its outcome of the
+// condition and with the contextual type of the whole expression, and the type is the union of the
+// types of the branches. tsc does not narrow by the branches when the whole expression is a condition
+// (narrowType has no case for a conditional expression), so checkCond checks it as a value.
+export function checkConditional(
+  cx: Cx,
+  e: Expr & { kind: "Cond" },
+  env: Env,
+  expected: Type | undefined,
+): Checked {
+  const c = checkCond(cx, e.cond, env);
+  requireBoolean(cx, c.ty, e.cond.pos);
+  const a = checkValue(cx, e.then, c.t, expected);
+  const b = checkValue(cx, e.else, c.f, expected);
+  assignEnv(env, joinEnvs([c.t, c.f]));
+  const ty = union(a.ty, b.ty);
+  const rep = repOfType(ty);
+  return {
+    e: { k: "cond", cond: c.e, then: coerce(a, rep), els: coerce(b, rep), rep: rep },
+    ty: ty,
+    rep: rep,
+  };
 }
 
 // `l ?? r` as a condition: the right operand is checked as a condition, and the path that skips it

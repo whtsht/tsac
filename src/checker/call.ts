@@ -1,15 +1,18 @@
-// Calls of functions, of console.log and Math functions, and of methods of strings and arrays.
+// Calls of functions, of console.log, Math and String functions, and of methods of strings and arrays.
 
 import { Expr } from "../ast.ts";
-import { repOfType, TExpr } from "../tir.ts";
+import { repOfType, StrFn, strFnRep, TExpr } from "../tir.ts";
 import {
   arrayElem,
   assignable,
+  BOOLEAN,
   hasMember,
-  isNumberType,
   NUMBER,
+  STRING,
   Type,
   typeToString,
+  UNDEFINED,
+  union,
   widen,
 } from "../types.ts";
 import {
@@ -18,6 +21,7 @@ import {
   Cx,
   Env,
   errorResult,
+  failed,
   NEVER,
   receiverError,
   report,
@@ -73,12 +77,28 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     requireNumber(cx, r, a.pos);
     return { e: { k: "math", fn: callee.name, arg: r.e }, ty: NUMBER, rep: "f64" };
   }
+  if (
+    callee.kind === "Member" && isBuiltinObject(cx, callee.object, "String") && callee.name === "fromCharCode"
+  ) {
+    if (e.args.length !== 1) {
+      report(
+        cx,
+        e.pos,
+        "String.fromCharCode is only supported with exactly one argument (got " + e.args.length + ")",
+      );
+      return errorResult();
+    }
+    const args = checkArgs(cx, e, env, undefined, [NUMBER], 1, []);
+    if (args === undefined) return errorResult();
+    return strFnResult("fromCharCode", args);
+  }
   if (callee.kind === "Member") return checkMethodCall(cx, e, callee, env);
   if (callee.kind !== "Ident") {
     report(
       cx,
       callee.pos,
-      "only calls to top-level functions, supported methods, console.log, Math.floor and Math.sqrt are supported",
+      "only calls to top-level functions, supported methods, console.log, Math.floor, Math.sqrt and " +
+        "String.fromCharCode are supported",
     );
     return errorResult();
   }
@@ -155,6 +175,93 @@ function isFormatFree(t: Type): boolean {
   return true;
 }
 
+// A method of String.prototype: the types of its parameters, of which the first `required` must be
+// given, and the values that the others take when they are omitted
+interface StringMethod {
+  fn: StrFn;
+  params: Type[];
+  required: number;
+  defaults: TExpr[];
+}
+
+function stringMethod(name: string): StringMethod | undefined {
+  const zero: TExpr = { k: "num", v: 0 };
+  switch (name) {
+    case "charCodeAt":
+      return { fn: "charCodeAt", params: [NUMBER], required: 1, defaults: [] };
+    case "charAt":
+      return { fn: "charAt", params: [NUMBER], required: 1, defaults: [] };
+    case "slice":
+      // An omitted end is the length of the string; a position of +Infinity is clamped to it
+      return {
+        fn: "slice",
+        params: [NUMBER, NUMBER],
+        required: 0,
+        defaults: [zero, { k: "num", v: Infinity }],
+      };
+    case "startsWith":
+      return { fn: "startsWith", params: [STRING, NUMBER], required: 1, defaults: [zero] };
+    case "includes":
+      return { fn: "includes", params: [STRING, NUMBER], required: 1, defaults: [zero] };
+    case "indexOf":
+      return { fn: "indexOf", params: [STRING, NUMBER], required: 1, defaults: [zero] };
+    case "repeat":
+      return { fn: "repeat", params: [NUMBER], required: 1, defaults: [] };
+  }
+  return undefined;
+}
+
+// Checks the arguments of a call of a built-in function with parameters of type number or string.
+// Returns the receiver, if any, followed by the arguments and the default values of the omitted ones
+// (defaults[i] belongs to params[required + i]), or undefined when the number of arguments is wrong.
+function checkArgs(
+  cx: Cx,
+  e: Expr & { kind: "Call" },
+  env: Env,
+  receiver: TExpr | undefined,
+  params: Type[],
+  required: number,
+  defaults: TExpr[],
+): TExpr[] | undefined {
+  if (e.args.length < required || e.args.length > params.length) {
+    const expected = required === params.length ? "" + required : required + "-" + params.length;
+    report(cx, e.pos, "Expected " + expected + " arguments, but got " + e.args.length + ".");
+    return undefined;
+  }
+  const out: TExpr[] = receiver === undefined ? [] : [receiver];
+  let i = 0;
+  for (const a of e.args) {
+    const p = params[i] ?? NUMBER;
+    const r = checkExpr(cx, a, env, false);
+    const ok = failed(r) || (assignable(r.ty, p) && r.rep === repOfType(p));
+    if (!ok && i >= required && assignable(r.ty, union(p, UNDEFINED))) {
+      // tsc accepts undefined for an optional parameter; the runtime functions take a number or string
+      report(cx, a.pos, "passing a value that can be undefined to an optional parameter is not supported");
+    } else if (!ok) {
+      report(
+        cx,
+        a.pos,
+        "Argument of type '" + typeToString(r.ty) + "' is not assignable to parameter of type '" +
+          typeToString(p) + "'.",
+      );
+    }
+    out.push(r.e);
+    i += 1;
+  }
+  while (i < params.length) {
+    const d = defaults[i - required];
+    if (d !== undefined) out.push(d);
+    i += 1;
+  }
+  return out;
+}
+
+function strFnResult(fn: StrFn, args: TExpr[]): Checked {
+  const rep = strFnRep(fn);
+  const ty = rep === "f64" ? NUMBER : rep === "bool" ? BOOLEAN : STRING;
+  return { e: { k: "strfn", fn: fn, args: args }, ty: ty, rep: rep };
+}
+
 function checkMethodCall(
   cx: Cx,
   e: Expr & { kind: "Call" },
@@ -167,24 +274,24 @@ function checkMethodCall(
     report(cx, callee.pos, recvErr);
     return errorResult();
   }
-  if (obj.rep === "str" && callee.name === "charCodeAt") {
-    if (e.args.length !== 1) {
-      report(cx, e.pos, "Expected 1 arguments, but got " + e.args.length + ".");
-      return errorResult();
+  if (obj.rep === "str") {
+    const m = stringMethod(callee.name);
+    if (m !== undefined) {
+      const args = checkArgs(cx, e, env, obj.e, m.params, m.required, m.defaults);
+      if (args === undefined) return errorResult();
+      return strFnResult(m.fn, args);
     }
-    const a = e.args[0];
-    if (a === undefined) return errorResult();
-    const r = checkExpr(cx, a, env, false);
-    if (!isNumberType(r.ty)) {
-      report(
-        cx,
-        a.pos,
-        "Argument of type '" + typeToString(r.ty) + "' is not assignable to parameter of type 'number'.",
-      );
-    }
-    return { e: { k: "charcode", s: obj.e, index: r.e }, ty: NUMBER, rep: "f64" };
   }
   const elem = arrayElem(obj.ty);
+  if (elem !== undefined && callee.name === "join") {
+    if (repOfType(elem) !== "str") {
+      report(cx, callee.pos, "join is only supported on arrays of strings");
+      return errorResult();
+    }
+    const args = checkArgs(cx, e, env, obj.e, [STRING], 0, [{ k: "str", v: "," }]);
+    if (args === undefined) return errorResult();
+    return strFnResult("join", args);
+  }
   if (elem !== undefined && callee.name === "push") {
     if (e.args.length !== 1) {
       report(cx, e.pos, "push is only supported with exactly one argument (got " + e.args.length + ")");

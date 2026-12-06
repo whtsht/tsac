@@ -63,7 +63,9 @@ export type Expr =
   | { kind: "Call"; callee: Expr; args: Expr[]; pos: number }
   | { kind: "Member"; object: Expr; name: string; pos: number }
   | { kind: "Index"; object: Expr; index: Expr; pos: number }
-  | { kind: "As"; expr: Expr; type: TypeNode; pos: number };
+  | { kind: "As"; expr: Expr; type: TypeNode; pos: number }
+  // `cond ? then : else`; pos is that of `?`
+  | { kind: "Cond"; cond: Expr; then: Expr; else: Expr; pos: number };
 
 export interface VarDecl {
   kind: "VarDecl";

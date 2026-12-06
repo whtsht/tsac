@@ -22,7 +22,7 @@ import {
   UNDEFINED,
   union,
 } from "../types.ts";
-import { checkIndex, checkMember, writableVar } from "./access.ts";
+import { checkIndex, checkMember, ReadUse, writableVar } from "./access.ts";
 import { rejectUnknown } from "./call.ts";
 import {
   Checked,
@@ -137,8 +137,8 @@ function typeofComparison(e: Expr & { kind: "Binary" }): { operand: Expr; name: 
 // so any element or property may be read for them
 export function checkCompared(cx: Cx, e: Expr, env: Env): Checked {
   const u = unparen(e);
-  if (u.kind === "Index") return checkIndex(cx, u, env, true);
-  if (u.kind === "Member") return checkMember(cx, u, env, true);
+  if (u.kind === "Index") return checkIndex(cx, u, env, "tag");
+  if (u.kind === "Member") return checkMember(cx, u, env, "tag");
   return checkExpr(cx, e, env, false);
 }
 
@@ -322,14 +322,14 @@ export function checkCoalesce(
 // `cond ? then : else`. As in tsc, each branch is checked with the narrowing of its outcome of the
 // condition and with the contextual type of the whole expression, and the type is the union of the
 // types of the branches. tsc does not narrow by the branches when the whole expression is a condition
-// (narrowType has no case for a conditional expression), so checkCond checks it as a value.
+// (narrowType has no case for a conditional expression), so checkCondFor checks it as a value.
 export function checkConditional(
   cx: Cx,
   e: Expr & { kind: "Cond" },
   env: Env,
   expected: Type | undefined,
 ): Checked {
-  const c = checkCond(cx, e.cond, env);
+  const c = checkBranch(cx, e.cond, env);
   requireBoolean(cx, c.ty, e.cond.pos);
   const a = checkValue(cx, e.then, c.t, expected);
   const b = checkValue(cx, e.else, c.f, expected);
@@ -390,7 +390,18 @@ function checkAssignCond(cx: Cx, e: Expr & { kind: "Assign" }, env: Env): CondRe
 }
 
 export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
-  if (e.kind === "Paren") return checkCond(cx, e.expr, env);
+  return checkCondFor(cx, e, env, "value");
+}
+
+// The condition of an if statement, a loop or a conditional expression: its value only selects a branch
+export function checkBranch(cx: Cx, e: Expr, env: Env): CondResult {
+  return checkCondFor(cx, e, env, "branch");
+}
+
+// use is "branch" when the value of e only selects a branch. The operands of `!`, `&&` and `||` then
+// do too: the value of `a && b` is the value of a or of b.
+function checkCondFor(cx: Cx, e: Expr, env: Env, use: ReadUse): CondResult {
+  if (e.kind === "Paren") return checkCondFor(cx, e.expr, env, use);
   if (e.kind === "Bool") {
     return {
       e: { k: "bool", v: e.value },
@@ -402,7 +413,7 @@ export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
     };
   }
   if (e.kind === "Unary" && e.op === "!") {
-    const c = checkCond(cx, e.operand, env);
+    const c = checkCondFor(cx, e.operand, env, use);
     requireBoolean(cx, c.ty, e.operand.pos);
     return {
       e: { k: "not", e: c.e },
@@ -414,9 +425,9 @@ export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
     };
   }
   if (e.kind === "Binary" && e.op === "&&") {
-    const a = checkCond(cx, e.left, env);
+    const a = checkCondFor(cx, e.left, env, use);
     requireBoolean(cx, a.ty, e.left.pos);
-    const b = checkCond(cx, e.right, a.t);
+    const b = checkCondFor(cx, e.right, a.t, use);
     requireBoolean(cx, b.ty, e.right.pos);
     const ty = canBeTruthy(a.ty) ? union(falsyPart(a.ty), b.ty) : a.ty;
     return {
@@ -429,9 +440,9 @@ export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
     };
   }
   if (e.kind === "Binary" && e.op === "||") {
-    const a = checkCond(cx, e.left, env);
+    const a = checkCondFor(cx, e.left, env, use);
     requireBoolean(cx, a.ty, e.left.pos);
-    const b = checkCond(cx, e.right, a.f);
+    const b = checkCondFor(cx, e.right, a.f, use);
     requireBoolean(cx, b.ty, e.right.pos);
     const ty = canBeFalsy(a.ty) ? union(truthyPart(a.ty), b.ty) : a.ty;
     return {
@@ -450,7 +461,10 @@ export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
   ) {
     return checkAssignCond(cx, e, env);
   }
-  const r = checkExpr(cx, e, env, false);
+  const u = unparen(e);
+  const r = use === "branch" && u.kind === "Member"
+    ? checkMember(cx, u, env, use)
+    : checkExpr(cx, e, env, false);
   let t = cloneEnv(env);
   let f = cloneEnv(env);
   let n = NO_NARROWING;
@@ -460,7 +474,6 @@ export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
     narrowIn(f, ref, { k: "truthy", truthy: false }, true);
     n = refNarrowing(ref, { k: "truthy", truthy: true });
   }
-  const u = unparen(e);
   // tsc inlines the condition only through a constant reference (an imported const is not one)
   const alias = u.kind === "Ident" && ref !== undefined && ref.constant ? ref.sym.alias : undefined;
   if (alias !== undefined) {

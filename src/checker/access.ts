@@ -218,11 +218,19 @@ function propertyOf(cx: Cx, obj: Checked, e: Expr & { kind: "Member" }): FoundPr
   };
 }
 
+// How the caller uses a property or element that it reads. tsc's narrowed type of the reference
+// need not describe the value (see Env.sound); the read is accepted regardless for
+// - "tag": an operand of ===, !== or typeof, which uses only the run-time tag and payload;
+// - "branch": a condition whose value only selects a branch, for a property stored as a C bool. The
+//   branch reads the actual value, and the sound narrowing of each branch follows that value. An
+//   element read after a call is not accepted this way: the call may have removed it, so it may be
+//   undefined.
+export type ReadUse = "value" | "tag" | "branch";
+
 // obj.name. tsc keeps the narrowing of `o.p` after calls and after writes through other references
 // to the object, which can change the property; the read relies on the sound type instead (see
-// Env.sound). It is accepted when tsc's type contains the sound type, or when the caller uses only the
-// run-time tag (tagOnly).
-export function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env, tagOnly: boolean): Checked {
+// Env.sound). It is accepted when tsc's type contains the sound type, or as ReadUse describes.
+export function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env, use: ReadUse): Checked {
   const obj = checkExpr(cx, e.object, env, false);
   if (failed(obj)) return errorResult();
   const isLength = (obj.rep === "str" || obj.rep === "arr") && e.name === "length";
@@ -238,7 +246,7 @@ export function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env, tagO
       report(cx, e.pos, neverMessage("'" + e.name + "'"));
       return errorResult();
     }
-    if (!tagOnly && ref !== undefined && !describes(ty, soundType(env, ref))) {
+    if (use !== "tag" && ref !== undefined && !describes(ty, soundType(env, ref))) {
       report(
         cx,
         e.pos,
@@ -262,7 +270,7 @@ export function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env, tagO
   const sound = ref === undefined ? found.type : soundType(env, ref);
   const declRep = found.rep;
   const read: TExpr = { k: "prop", obj: obj.e, layout: found.layout, name: e.name, rep: declRep };
-  if (tagOnly) return { e: read, ty: ty, rep: declRep };
+  if (use === "tag" || (use === "branch" && declRep === "bool")) return { e: read, ty: ty, rep: declRep };
   if (!describes(ty, sound)) {
     report(cx, e.pos, untrustedNarrowing("a property", ty, UNTRUSTED_NARROWING));
     return errorResult();
@@ -277,9 +285,8 @@ export function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env, tagO
 // the element reference. tsc keeps the narrowing of an element after a push, which can add the
 // element: a narrowed type is trusted only when the element exists (the type excludes undefined;
 // elements are never replaced, and the sound narrowing that the element exists is discarded by pop
-// and by calls, which can remove it) or when it covers every element type. tagOnly: the caller uses
-// only the run-time tag of the value, so the narrowed type need not be trusted.
-export function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env, tagOnly: boolean): Checked {
+// and by calls, which can remove it) or when it covers every element type, or as ReadUse describes.
+export function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env, use: ReadUse): Checked {
   const obj = checkExpr(cx, e.object, env, false);
   const index = checkExpr(cx, e.index, env, false);
   if (failed(obj) || failed(index)) return errorResult();
@@ -313,7 +320,7 @@ export function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env, tagOnl
   // unknown absorbs undefined, so an element of type unknown may also not exist. A push can add the
   // element with any value of the element type, which the sound narrowing does not follow.
   if (hasMember(sound, "undef") || hasMember(sound, "unknown")) {
-    if (!tagOnly && !describes(ty, union(elem, UNDEFINED))) {
+    if (use !== "tag" && !describes(ty, union(elem, UNDEFINED))) {
       const reason = hasMember(ty, "undef") || hasMember(ty, "unknown")
         ? "tsc keeps this type even after the element is added, so it does not describe the value"
         : UNTRUSTED_ELEMENT;
@@ -327,7 +334,7 @@ export function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env, tagOnl
     };
   }
   const read: TExpr = { k: "index", elem: elemRep, arr: obj.e, index: index.e, checked: true };
-  if (!tagOnly && !describes(ty, sound)) {
+  if (use !== "tag" && !describes(ty, sound)) {
     report(cx, e.pos, untrustedNarrowing("an element", ty, UNTRUSTED_NARROWING));
     return errorResult();
   }

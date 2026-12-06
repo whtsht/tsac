@@ -284,9 +284,9 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
     case "Call":
       return checkCall(cx, e, env);
     case "Member":
-      return checkMember(cx, e, env, false);
+      return checkMember(cx, e, env, "value");
     case "Index":
-      return checkIndex(cx, e, env, false);
+      return checkIndex(cx, e, env, "value");
     case "Cond":
       return checkConditional(cx, e, env, undefined);
     case "New":

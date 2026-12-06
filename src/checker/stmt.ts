@@ -20,7 +20,7 @@ import {
   widen,
 } from "../types.ts";
 import { acceptsUndefined, rejectUnknown } from "./call.ts";
-import { checkCond, condValue, equalityExpr } from "./cond.ts";
+import { checkBranch, condValue, equalityExpr } from "./cond.ts";
 import {
   Checked,
   coerceTo,
@@ -141,7 +141,7 @@ function loopPass(
     for (const b of binds) setVar(env, b, b.declared);
   }
   if (cond !== undefined) {
-    const c = checkCond(cx, cond, env);
+    const c = checkBranch(cx, cond, env);
     requireBoolean(cx, c.ty, cond.pos);
     condE = c.e;
     t = c.t;
@@ -197,7 +197,7 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
       return env;
     }
     case "If": {
-      const c = checkCond(cx, s.cond, env);
+      const c = checkBranch(cx, s.cond, env);
       requireBoolean(cx, c.ty, s.cond.pos);
       const thenOut: TStmt[] = [];
       const envT = checkBody(cx, s.then, c.t, thenOut);

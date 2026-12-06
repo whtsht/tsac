@@ -184,16 +184,27 @@ function bindingName(st: ParseState): string {
 function parseType(st: ParseState): TypeNode {
   const pos = cur(st).pos;
   if (isPunct(st, "|")) st.i += 1;
-  const types: TypeNode[] = [parseArrayType(st)];
+  const types: TypeNode[] = [parseIntersectionType(st)];
   while (!st.failed && isPunct(st, "|")) {
     st.i += 1;
-    types.push(parseArrayType(st));
+    types.push(parseIntersectionType(st));
   }
   if (types.length === 1) {
     const only = types[0];
     if (only !== undefined) return only;
   }
   return { kind: "TUnion", types: types, pos: pos };
+}
+
+// `&` binds tighter than `|` and associates to the left
+function parseIntersectionType(st: ParseState): TypeNode {
+  let t = parseArrayType(st);
+  while (!st.failed && isPunct(st, "&")) {
+    const pos = cur(st).pos;
+    st.i += 1;
+    t = { kind: "TIntersect", left: t, right: parseArrayType(st), pos: pos };
+  }
+  return t;
 }
 
 function parseArrayType(st: ParseState): TypeNode {

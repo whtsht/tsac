@@ -12,6 +12,7 @@ function ty(t: TypeNode): string {
   if (t.kind === "TStr") return JSON.stringify(t.value);
   if (t.kind === "TNum" || t.kind === "TBool") return String(t.value);
   if (t.kind === "TMap") return "Map<" + ty(t.key) + "," + ty(t.value) + ">";
+  if (t.kind === "TIntersect") return "(" + ty(t.left) + "&" + ty(t.right) + ")";
   return "(" + t.types.map(ty).join("|") + ")";
 }
 
@@ -283,6 +284,10 @@ Deno.test("type syntax", () => {
   assertEquals(rejects("let a: null = b;"), true);
   assertEquals(rejects("let a: Array<number> = b;"), true);
   assertEquals(p('type K = "a" | 1 | -2 | true;'), '(type K ("a"|1|-2|true))');
+  assertEquals(
+    p('type K = A | B & { k: "x" } & C[];'),
+    '(type K (A|((B&{k:"x"})&C[])))',
+  );
 });
 
 Deno.test("named imports and exported declarations", () => {

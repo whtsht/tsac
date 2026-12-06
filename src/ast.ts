@@ -10,6 +10,8 @@ export type TypeNode =
   // `Map<key, value>`
   | { kind: "TMap"; key: TypeNode; value: TypeNode; pos: number }
   | { kind: "TUnion"; types: TypeNode[]; pos: number }
+  // `left & right`; resolveTypeNode accepts only the form that selects members of a union
+  | { kind: "TIntersect"; left: TypeNode; right: TypeNode; pos: number }
   // A reference to an interface or a type alias
   | { kind: "TRef"; name: string; pos: number }
   | { kind: "TObject"; props: PropSig[]; pos: number }

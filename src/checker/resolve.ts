@@ -7,6 +7,7 @@ import {
   assignableCovariant,
   BOOLEAN,
   boolLit,
+  findProp,
   mapOf,
   NUMBER,
   numLit,
@@ -204,9 +205,107 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
   if (t.kind === "TStr") return strLit(t.value);
   if (t.kind === "TNum") return numLit(t.value);
   if (t.kind === "TBool") return boolLit(t.value);
+  if (t.kind === "TIntersect") return resolveIntersection(cx, t);
   let out: Type = NEVER;
   for (const m of t.types) out = union(out, resolveTypeNode(cx, m));
   return out;
+}
+
+const INTERSECTION_FORM = "intersection types are supported only in the form 'T & { p: literal }', " +
+  "which selects the members of the union T whose property p has that literal type";
+
+// tsc reduces the intersection of two object types to never when a property has different literal types
+// in them. So `T & { p: L }`, where every member of T is an object type whose property p has a literal
+// type, is the union of the members whose p has type L: for such a member M, M & { p: L } has the same
+// properties as M. Other intersections are rejected.
+function resolveIntersection(cx: Cx, t: TypeNode & { kind: "TIntersect" }): Type {
+  const left = resolveTypeNode(cx, t.left);
+  const right = t.right;
+  if (right.kind !== "TObject") {
+    report(cx, t.pos, INTERSECTION_FORM);
+    return left;
+  }
+  const names: string[] = [];
+  const seen = new Map<string, boolean>();
+  const lits: Type[] = [];
+  for (const sig of right.props) {
+    if (sig.type.kind !== "TStr" && sig.type.kind !== "TNum" && sig.type.kind !== "TBool") {
+      report(cx, sig.type.pos, INTERSECTION_FORM);
+      return left;
+    }
+    if (seen.has(sig.name)) {
+      report(cx, sig.pos, "Duplicate identifier '" + sig.name + "'.");
+      return left;
+    }
+    seen.set(sig.name, true);
+    names.push(sig.name);
+    lits.push(resolveTypeNode(cx, sig.type));
+  }
+  let out: Type = NEVER;
+  for (const m of left) {
+    if (m.k !== "obj") {
+      report(
+        cx,
+        t.left.pos,
+        INTERSECTION_FORM + " (the left operand has the member '" + typeToString([m]) + "')",
+      );
+      return left;
+    }
+    let keep = true;
+    for (let i = 0; i < names.length; i++) {
+      const name = names[i];
+      const lit = lits[i];
+      if (name === undefined || lit === undefined) continue;
+      const pt = earlyPropType(cx, m.obj, name);
+      if (pt === undefined || !isLiteralType(pt)) {
+        report(
+          cx,
+          t.left.pos,
+          INTERSECTION_FORM + " (a member of the left operand has no property '" + name +
+            "' of a literal type)",
+        );
+        return left;
+      }
+      if (!typeEquals(pt, lit)) keep = false;
+    }
+    if (keep) out = union(out, [m]);
+  }
+  if (out.length === 0) {
+    report(cx, t.pos, "the intersection selects no member of the left operand (tsc gives it the type never)");
+    return left;
+  }
+  return out;
+}
+
+function isLiteralType(t: Type): boolean {
+  const m = t[0];
+  if (t.length !== 1 || m === undefined) return false;
+  return m.k === "bool" || ((m.k === "num" || m.k === "str") && m.lit !== undefined);
+}
+
+// The type of the property name of o, which may still wait in cx.pending for its properties. A waiting
+// property is resolved here only if it is written as a literal or a type name, since resolving another
+// type node twice would create its object types twice.
+function earlyPropType(cx: Cx, o: ObjType, name: string): Type | undefined {
+  if (o.ready) {
+    const p = findProp(o, name);
+    return p === undefined ? undefined : p.type;
+  }
+  for (const p of cx.pending) {
+    if (p.obj !== o) continue;
+    for (const sig of p.node.props) {
+      if (sig.name !== name) continue;
+      const k = sig.type.kind;
+      if (k !== "TStr" && k !== "TNum" && k !== "TBool" && k !== "TRef") return undefined;
+      const saved = cx.mod;
+      cx.mod = p.mod;
+      const out = resolveTypeNode(cx, sig.type);
+      cx.mod = saved;
+      return out;
+    }
+    return undefined;
+  }
+  return undefined;
 }
 
 // Storage layout of objects created with type o: the properties in declaration order

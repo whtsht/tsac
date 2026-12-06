@@ -236,11 +236,11 @@ function checkTypeofEquality(
 }
 
 export function equalityExpr(op: CmpOp, l: Checked, r: Checked): TExpr {
-  let test: TExpr;
-  if (r.e.k === "undef") test = { k: "isundef", e: l.e };
-  else if (l.e.k === "undef") test = { k: "isundef", e: r.e };
-  else if (l.rep === r.rep) return { k: "cmp", op: op, l: l.e, r: r.e, rep: l.rep };
-  else return { k: "cmp", op: op, l: coerce(l, "val"), r: coerce(r, "val"), rep: "val" };
+  if (r.e.k !== "undef" && l.e.k !== "undef") {
+    if (l.rep === r.rep) return { k: "cmp", op: op, l: l.e, r: r.e, rep: l.rep };
+    return { k: "cmp", op: op, l: coerce(l, "val"), r: coerce(r, "val"), rep: "val" };
+  }
+  const test: TExpr = { k: "isundef", e: r.e.k === "undef" ? l.e : r.e };
   return op === "===" ? test : { k: "not", e: test };
 }
 

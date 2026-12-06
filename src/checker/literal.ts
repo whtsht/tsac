@@ -59,10 +59,7 @@ export function checkArrayLit(
     acc = union(acc, r.ty);
     elems.push(r);
   }
-  let elem: Type;
-  if (ctxElem !== undefined) {
-    elem = ctxElem;
-  } else if (e.elems.length === 0) {
+  if (ctxElem === undefined && e.elems.length === 0) {
     report(
       cx,
       e.pos,
@@ -70,12 +67,11 @@ export function checkArrayLit(
         "(without one, tsc infers an evolving 'any[]' or 'never[]')",
     );
     return errorResult();
-  } else {
-    // All elements failed to check; their errors are already reported
-    if (acc.length === 0) return errorResult();
-    // As in tsc, the element type of an array literal is the widened union of the element types
-    elem = widen(acc);
   }
+  // All elements failed to check; their errors are already reported
+  if (ctxElem === undefined && acc.length === 0) return errorResult();
+  // As in tsc, the element type of an array literal is the widened union of the element types
+  const elem: Type = ctxElem !== undefined ? ctxElem : widen(acc);
   const out: TExpr[] = [];
   for (const x of elems) out.push(coerceTo(x, elem));
   return {

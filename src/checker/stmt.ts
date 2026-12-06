@@ -67,17 +67,16 @@ function checkBody(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
 function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
   const b = cx.scope.names.get(s.name);
   const annotated = s.type === undefined ? undefined : resolveType(cx, s.type);
-  let init: Checked;
-  let alias: Narrowing | undefined = undefined;
   const init0 = unparen(s.init);
   // tsc does not inline `??` through aliases, and its right operand needs a contextual type
-  if (s.decl === "const" && annotated === undefined && !(init0.kind === "Binary" && init0.op === "??")) {
-    const c = condValue(cx, s.init, env);
-    init = { e: c.e, ty: c.ty, rep: c.rep };
-    if (c.n.k !== "none") alias = c.n;
-  } else {
-    init = checkValue(cx, s.init, env, annotated);
-  }
+  const c = s.decl === "const" && annotated === undefined && !(init0.kind === "Binary" && init0.op === "??")
+    ? condValue(cx, s.init, env)
+    : undefined;
+  const init: Checked = c === undefined
+    ? checkValue(cx, s.init, env, annotated)
+    : { e: c.e, ty: c.ty, rep: c.rep };
+  let alias: Narrowing | undefined = undefined;
+  if (c !== undefined && c.n.k !== "none") alias = c.n;
   if (b === undefined || b.k !== "var") return env;
   const sym = b.sym;
   sym.alias = alias;
@@ -86,9 +85,8 @@ function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
       lit.lit !== undefined
     ? numberToString(lit.lit)
     : undefined;
-  let declared: Type;
+  const declared: Type = annotated !== undefined ? annotated : s.decl === "const" ? init.ty : widen(init.ty);
   if (annotated !== undefined) {
-    declared = annotated;
     if (!assignable(init.ty, declared)) {
       report(
         cx,
@@ -98,7 +96,6 @@ function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
       );
     }
   } else {
-    declared = s.decl === "const" ? init.ty : widen(init.ty);
     if (s.decl === "let" && unparen(s.init).kind === "Ident" && typeEquals(init.ty, UNDEFINED)) {
       report(
         cx,
@@ -438,11 +435,10 @@ function checkForOf(cx: Cx, s: Stmt & { kind: "ForOf" }, env: Env, out: TStmt[])
     } else syms.push(loopVar(cx, scope, s, b.value, b.valuePos));
   }
   const call = iterationCall(s.iter);
+  const iter = checkExpr(cx, call === undefined ? s.iter : call.object, env, false);
   let kind: "array" | "entries" | "keys" | "values" = "array";
-  let iter: Checked;
   if (call !== undefined) {
     kind = call.name;
-    iter = checkExpr(cx, call.object, env, false);
     const recvErr = receiverError(iter);
     if (!failed(iter) && recvErr !== undefined) report(cx, call.pos, recvErr);
     else if (!failed(iter) && iter.rep !== "map") {
@@ -452,9 +448,8 @@ function checkForOf(cx: Cx, s: Stmt & { kind: "ForOf" }, env: Env, out: TStmt[])
         "method '" + call.name + "' is not supported on type '" + typeToString(widen(iter.ty)) + "'",
       );
     }
-  } else {
-    iter = checkExpr(cx, s.iter, env, false);
-    if (iter.rep === "map") kind = "entries";
+  } else if (iter.rep === "map") {
+    kind = "entries";
   }
   const pairOnly = "destructuring in for-of is only supported for the entries of a Map";
   if (kind === "array") {

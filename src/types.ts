@@ -31,6 +31,9 @@ export type Member =
   | { k: "undef" }
   | { k: "unknown" };
 
+// The values of Member's k
+export type MemberKind = "num" | "bool" | "str" | "arr" | "map" | "obj" | "undef" | "unknown";
+
 export type Type = Member[];
 
 export interface Prop {
@@ -499,7 +502,7 @@ export function isStringType(t: Type): boolean {
   return true;
 }
 
-export function hasMember(t: Type, k: Member["k"]): boolean {
+export function hasMember(t: Type, k: MemberKind): boolean {
   for (const m of t) {
     if (m.k === k) return true;
   }

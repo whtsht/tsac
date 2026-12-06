@@ -143,16 +143,18 @@ function cString(v: string): string {
     if (c >= 0xd800 && c < 0xe000) c = 0xfffd;
     const bytes: number[] = [];
     if (c < 0x80) bytes.push(c);
-    else if (c < 0x800) bytes.push(0xc0 + Math.floor(c / 64), 0x80 + c % 64);
-    else if (c < 0x10000) {
-      bytes.push(0xe0 + Math.floor(c / 4096), 0x80 + Math.floor(c / 64) % 64, 0x80 + c % 64);
+    else if (c < 0x800) {
+      bytes.push(0xc0 + Math.floor(c / 64));
+      bytes.push(0x80 + c % 64);
+    } else if (c < 0x10000) {
+      bytes.push(0xe0 + Math.floor(c / 4096));
+      bytes.push(0x80 + Math.floor(c / 64) % 64);
+      bytes.push(0x80 + c % 64);
     } else {
-      bytes.push(
-        0xf0 + Math.floor(c / 262144),
-        0x80 + Math.floor(c / 4096) % 64,
-        0x80 + Math.floor(c / 64) % 64,
-        0x80 + c % 64,
-      );
+      bytes.push(0xf0 + Math.floor(c / 262144));
+      bytes.push(0x80 + Math.floor(c / 4096) % 64);
+      bytes.push(0x80 + Math.floor(c / 64) % 64);
+      bytes.push(0x80 + c % 64);
     }
     for (const b of bytes) out += "\\" + Math.floor(b / 64) + Math.floor(b / 8) % 8 + b % 8;
   }

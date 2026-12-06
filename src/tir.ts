@@ -322,13 +322,11 @@ export function repOf(e: TExpr): Rep {
   }
 }
 
-// Whether evaluating the expression can have an observable effect (output, assignment, mutation of an
-// array, object or map, or an exception: a string concatenation throws a RangeError when the result
-// exceeds the maximum string length, push and Array.prototype.concat throw one when the resulting
-// array would exceed the maximum length, and a set throws one when the map reaches the maximum size).
-// Creating an array or object is not an effect by itself: a new one cannot be observed by other
-// operands.
-// The emitter uses this to keep JavaScript's left-to-right evaluation order in C.
+// Whether evaluating the expression can have an observable effect. Observable effects are output,
+// writes to variables, arrays, objects and Maps, and exceptions. The emitter uses this function to
+// keep JavaScript's left-to-right evaluation order in C.
+// Creating an array or object is not an effect, because no other operand can read the new value
+// until it is assigned to a variable or a property. Such an assignment is itself an effect.
 function anySideEffect(es: TExpr[]): boolean {
   for (const e of es) {
     if (hasSideEffect(e)) return true;
@@ -346,12 +344,15 @@ export function hasSideEffect(e: TExpr): boolean {
       return false;
     case "assign":
     case "compound":
-    case "append":
-    case "concat":
     case "update":
     case "call":
     case "log":
+    // A string concatenation throws a RangeError when the result exceeds the maximum string length.
+    case "append":
+    case "concat":
+    // push throws a RangeError when the resulting array exceeds the maximum array length.
     case "push":
+    // A cast throws a TypeError when the value does not have the target type.
     case "cast":
       return true;
     case "neg":
@@ -383,8 +384,10 @@ export function hasSideEffect(e: TExpr): boolean {
       // exceeds the maximum string length
       return e.fn === "repeat" || e.fn === "join" || anySideEffect(e.args);
     case "mapfn":
+      // set throws a RangeError when the Map already has the maximum number of entries.
       return e.fn === "set" || e.fn === "delete" || anySideEffect(e.args);
     case "arrfn":
+      // concat throws a RangeError when the resulting array exceeds the maximum array length.
       return e.fn === "pop" || e.fn === "concat" || anySideEffect(e.args);
     case "index":
       return hasSideEffect(e.arr) || hasSideEffect(e.index);

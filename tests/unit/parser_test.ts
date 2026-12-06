@@ -11,6 +11,7 @@ function ty(t: TypeNode): string {
   if (t.kind === "TObject") return "{" + t.props.map((p) => p.name + ":" + ty(p.type)).join(" ") + "}";
   if (t.kind === "TStr") return JSON.stringify(t.value);
   if (t.kind === "TNum" || t.kind === "TBool") return String(t.value);
+  if (t.kind === "TMap") return "Map<" + ty(t.key) + "," + ty(t.value) + ">";
   return "(" + t.types.map(ty).join("|") + ")";
 }
 
@@ -48,6 +49,9 @@ function ex(e: Expr): string {
       return "(as " + ex(e.expr) + " " + ty(e.type) + ")";
     case "Cond":
       return "(? " + ex(e.cond) + " " + ex(e.then) + " " + ex(e.else) + ")";
+    case "New":
+      return "(new " + e.callee + (e.typeArgs ? "<" + e.typeArgs.map(ty).join(",") + ">" : "") +
+        e.args.map((a) => " " + ex(a)).join("") + ")";
   }
 }
 
@@ -69,7 +73,10 @@ function st(s: Stmt): string {
         " " +
         (s.cond ? ex(s.cond) : "_") + " " + (s.update ? ex(s.update) : "_") + " " + st(s.body) + ")";
     case "ForOf":
-      return "(for-of " + s.decl + " " + s.name + " " + ex(s.iter) + " " + st(s.body) + ")";
+      return "(for-of " + s.decl + " " +
+        (s.binding.kind === "Name" ? s.binding.name : "[" + s.binding.key + " " + s.binding.value + "]") +
+        " " +
+        ex(s.iter) + " " + st(s.body) + ")";
     case "Return":
       return s.value ? "(return " + ex(s.value) + ")" : "(return)";
     case "Break":
@@ -229,6 +236,36 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "type T = never;",
       "type T = number",
       "function f(): void { type T = number; }",
+    ]
+  ) {
+    assertEquals(rejects(src), true, src);
+  }
+});
+
+Deno.test("Map types, new expressions and destructuring of Map entries", () => {
+  assertEquals(
+    p("let m: Map<string, Map<number, string[]>> = new Map<string, Map<number, string[]>>();"),
+    "(let m:Map<string,Map<number,string[]>> (new Map<string,Map<number,string[]>>))",
+  );
+  assertEquals(p("let m: Map<string, number>= x;"), "(let m:Map<string,number> x)");
+  assertEquals(p("let m: Map<string, number>[] = x;"), "(let m:Map<string,number>[] x)");
+  assertEquals(p("new Map().get(k);"), "(call (. (new Map) get) k)");
+  assertEquals(p("new Map(a);"), "(new Map a)");
+  assertEquals(p("for (const [k, v] of m) {}"), "(for-of const [k v] m {})");
+  assertEquals(p("for (let [k, v] of m.x) {}"), "(for-of let [k v] (. m x) {})");
+  for (
+    const src of [
+      "new Map;",
+      "new a.B();",
+      "new (f())();",
+      "let m: Map<string> = x;",
+      "let m: Map = x;",
+      "let m: Map<string, number, boolean> = x;",
+      "for (const [k] of m) {}",
+      "for (const [k, v, w] of m) {}",
+      "for (const [, v] of m) {}",
+      "for (const [k, v] in m) {}",
+      "const [a, b] = c;",
     ]
   ) {
     assertEquals(rejects(src), true, src);

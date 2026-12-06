@@ -7,6 +7,7 @@ import {
   AssignOp,
   BinaryOp,
   Expr,
+  ForOfBinding,
   FuncDecl,
   Param,
   Program,
@@ -90,7 +91,6 @@ const RESERVED: string[] = [
 // Keywords reported as unsupported when they appear in an expression
 const UNSUPPORTED_EXPR_KEYWORDS: string[] = [
   "null",
-  "new",
   "this",
   "super",
   "function",
@@ -238,6 +238,17 @@ function parsePrimaryType(st: ParseState): TypeNode {
       st.i += 1;
       return { kind: "TPrim", name: n, pos: t.pos };
     }
+    if (n === "Map") {
+      st.i += 1;
+      const args = isPunct(st, "<") ? parseTypeArgs(st) : [];
+      const key = args[0];
+      const value = args[1];
+      if (args.length !== 2 || key === undefined || value === undefined) {
+        err(st, t.pos, "Generic type 'Map<K, V>' requires 2 type argument(s).");
+        return { kind: "TPrim", name: "unknown", pos: t.pos };
+      }
+      return { kind: "TMap", key: key, value: value, pos: t.pos };
+    }
     if (!RESERVED.includes(n) && !UNSUPPORTED_TYPE_NAMES.includes(n)) {
       st.i += 1;
       if (isPunct(st, "<")) err(st, cur(st).pos, "generics are not supported");
@@ -246,6 +257,38 @@ function parsePrimaryType(st: ParseState): TypeNode {
   }
   err(st, t.pos, "unsupported type: " + describe(t));
   return { kind: "TPrim", name: "unknown", pos: t.pos };
+}
+
+// Precondition: the current token is `<`
+function parseTypeArgs(st: ParseState): TypeNode[] {
+  st.i += 1;
+  const args: TypeNode[] = [parseType(st)];
+  while (!st.failed && isPunct(st, ",")) {
+    st.i += 1;
+    args.push(parseType(st));
+  }
+  expectTypeArgsEnd(st);
+  return args;
+}
+
+// Consumes the `>` that ends type arguments. The lexer reads `>>`, `>=` and the like as one token
+// (`Map<string, Map<string, number>>`), so the first character of such a token is consumed alone.
+function expectTypeArgsEnd(st: ParseState): void {
+  const t = cur(st);
+  if (t.kind === "punct" && t.text.length > 1 && t.text.charAt(0) === ">") {
+    const rest = t.text.slice(1);
+    st.toks[st.i] = {
+      kind: "punct",
+      text: rest,
+      value: rest,
+      num: 0,
+      pos: t.pos + 1,
+      end: t.end,
+      nlBefore: false,
+    };
+    return;
+  }
+  expectPunct(st, ">");
 }
 
 // Names of built-in types that tsac does not support
@@ -535,18 +578,7 @@ function parseCallMember(st: ParseState): Expr {
       expectPunct(st, "]");
       e = { kind: "Index", object: e, index: index, pos: t.pos };
     } else if (t.text === "(") {
-      st.i += 1;
-      const args: Expr[] = [];
-      while (!st.failed && !isPunct(st, ")")) {
-        if (isPunct(st, "...")) {
-          err(st, cur(st).pos, "spread syntax is not supported");
-          break;
-        }
-        args.push(parseAssign(st));
-        if (!isPunct(st, ")")) expectPunct(st, ",");
-      }
-      expectPunct(st, ")");
-      e = { kind: "Call", callee: e, args: args, pos: t.pos };
+      e = { kind: "Call", callee: e, args: parseArgs(st), pos: t.pos };
     } else if (t.text === "?.") {
       err(st, t.pos, "optional chaining ?. is not supported");
       break;
@@ -558,6 +590,42 @@ function parseCallMember(st: ParseState): Expr {
     }
   }
   return e;
+}
+
+// Precondition: the current token is `(`
+function parseArgs(st: ParseState): Expr[] {
+  st.i += 1;
+  const args: Expr[] = [];
+  while (!st.failed && !isPunct(st, ")")) {
+    if (isPunct(st, "...")) {
+      err(st, cur(st).pos, "spread syntax is not supported");
+      break;
+    }
+    args.push(parseAssign(st));
+    if (!isPunct(st, ")")) expectPunct(st, ",");
+  }
+  expectPunct(st, ")");
+  return args;
+}
+
+// Precondition: the current token is `new`. Only `new Name(...)` and `new Name<...>(...)` are parsed.
+function parseNew(st: ParseState): Expr {
+  const pos = cur(st).pos;
+  st.i += 1;
+  const c = cur(st);
+  const unsupported = "'new' is only supported in the forms 'new Name(...)' and 'new Name<...>(...)'";
+  if (c.kind !== "ident" || RESERVED.includes(c.text)) {
+    err(st, c.pos, unsupported);
+    return { kind: "Num", value: 0, pos: pos };
+  }
+  st.i += 1;
+  const typeArgs = isPunct(st, "<") ? parseTypeArgs(st) : undefined;
+  if (!st.failed && !isPunct(st, "(")) {
+    err(st, cur(st).pos, unsupported);
+    return { kind: "Num", value: 0, pos: pos };
+  }
+  if (st.failed) return { kind: "Num", value: 0, pos: pos };
+  return { kind: "New", callee: c.text, typeArgs: typeArgs, args: parseArgs(st), pos: pos };
 }
 
 function parsePrimary(st: ParseState): Expr {
@@ -575,6 +643,7 @@ function parsePrimary(st: ParseState): Expr {
       st.i += 1;
       return { kind: "Bool", value: t.text === "true", pos: t.pos };
     }
+    if (t.text === "new") return parseNew(st);
     if (UNSUPPORTED_EXPR_KEYWORDS.includes(t.text)) {
       err(st, t.pos, "unsupported syntax: " + t.text);
       return { kind: "Num", value: 0, pos: t.pos };
@@ -768,11 +837,34 @@ function parseFor(st: ParseState): Stmt {
       const namePos = cur(st).pos;
       const name = bindingName(st);
       st.i += 1; // of
-      const iter = parseAssign(st);
-      expectPunct(st, ")");
-      const body = parseLoopBody(st);
-      return { kind: "ForOf", decl: decl, name: name, namePos: namePos, iter: iter, body: body, pos: pos };
+      return parseForOfRest(st, decl, { kind: "Name", name: name, pos: namePos }, pos);
     }
+  }
+  if (
+    (isKeyword(st, "const") || isKeyword(st, "let")) && next(st).kind === "punct" && next(st).text === "["
+  ) {
+    const decl = cur(st).text === "const" ? "const" : "let";
+    st.i += 2;
+    const pair = "destructuring is only supported in the form 'for (const [key, value] of map)'";
+    const keyPos = cur(st).pos;
+    const key = bindingName(st);
+    if (!st.failed && !isPunct(st, ",")) err(st, cur(st).pos, pair);
+    st.i += 1;
+    const valuePos = cur(st).pos;
+    const value = bindingName(st);
+    if (!st.failed && !isPunct(st, "]")) err(st, cur(st).pos, pair);
+    st.i += 1;
+    if (!st.failed && !isKeyword(st, "of")) err(st, cur(st).pos, pair);
+    if (st.failed) return { kind: "Empty", pos: pos };
+    st.i += 1;
+    const binding: ForOfBinding = {
+      kind: "Pair",
+      key: key,
+      keyPos: keyPos,
+      value: value,
+      valuePos: valuePos,
+    };
+    return parseForOfRest(st, decl, binding, pos);
   }
   let init: VarDecl | Expr | undefined = undefined;
   if (isKeyword(st, "const") || isKeyword(st, "let")) {
@@ -794,6 +886,14 @@ function parseFor(st: ParseState): Stmt {
   expectPunct(st, ")");
   const body = parseLoopBody(st);
   return { kind: "For", init: init, cond: cond, update: update, body: body, pos: pos };
+}
+
+// The rest of a for-of statement after `of`
+function parseForOfRest(st: ParseState, decl: "let" | "const", binding: ForOfBinding, pos: number): Stmt {
+  const iter = parseAssign(st);
+  expectPunct(st, ")");
+  const body = parseLoopBody(st);
+  return { kind: "ForOf", decl: decl, binding: binding, iter: iter, body: body, pos: pos };
 }
 
 function parseSwitch(st: ParseState): Stmt {

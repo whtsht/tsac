@@ -7,6 +7,8 @@
 // literal's value as a host string (UTF-16 code units).
 // The element type of an array type is always a widened type, and array types are related only by
 // equality of element types (tsc relates them covariantly; tsac rejects more).
+// A Map type has a key type, string or number, and a value type; like array types, Map types are related
+// only by equality of their type arguments.
 // The empty union is `never`. `unknown` absorbs every other member; `any` is treated as `unknown`.
 //
 // Object types are structural. An object type is related to another one when it has every property
@@ -24,6 +26,7 @@ export type Member =
   | { k: "bool"; lit: boolean }
   | { k: "str"; lit: string | undefined } // lit === undefined means all strings
   | { k: "arr"; elem: Type }
+  | { k: "map"; key: Type; value: Type }
   | { k: "obj"; obj: ObjType }
   | { k: "undef" }
   | { k: "unknown" };
@@ -355,14 +358,36 @@ export function arrayElem(t: Type): Type | undefined {
   return only.elem;
 }
 
+export function mapOf(key: Type, value: Type): Type {
+  return [{ k: "map", key: key, value: value }];
+}
+
+// The type arguments of a Map type
+export interface MapArgs {
+  key: Type;
+  value: Type;
+}
+
+// The type arguments of the only Map member of t; undefined if t has no or several Map members
+export function onlyMap(t: Type): MapArgs | undefined {
+  let found: MapArgs | undefined = undefined;
+  for (const m of t) {
+    if (m.k !== "map") continue;
+    if (found !== undefined) return undefined;
+    found = { key: m.key, value: m.value };
+  }
+  return found;
+}
+
 function memberOrder(m: Member): number {
   if (m.k === "bool") return m.lit ? 1 : 0;
   if (m.k === "num") return m.lit === undefined ? 2 : 3;
   if (m.k === "str") return m.lit === undefined ? 4 : 5;
   if (m.k === "arr") return 6;
-  if (m.k === "obj") return 7;
-  if (m.k === "undef") return 8;
-  return 9;
+  if (m.k === "map") return 7;
+  if (m.k === "obj") return 8;
+  if (m.k === "undef") return 9;
+  return 10;
 }
 
 function memberEquals(a: Member, b: Member): boolean {
@@ -370,6 +395,7 @@ function memberEquals(a: Member, b: Member): boolean {
   if (a.k === "bool" && b.k === "bool") return a.lit === b.lit;
   if (a.k === "str" && b.k === "str") return a.lit === b.lit;
   if (a.k === "arr" && b.k === "arr") return typeEquals(a.elem, b.elem);
+  if (a.k === "map" && b.k === "map") return typeEquals(a.key, b.key) && typeEquals(a.value, b.value);
   if (a.k === "obj" && b.k === "obj") return objRelated(a.obj, b.obj, "same");
   return a.k === b.k && (a.k === "undef" || a.k === "unknown");
 }
@@ -409,9 +435,9 @@ export function normalize(ms: Member[]): Type {
     if (a.k === "str" && b.k === "str" && a.lit !== undefined && b.lit !== undefined) {
       return a.lit < b.lit ? -1 : a.lit > b.lit ? 1 : 0;
     }
-    if (a.k === "arr" && b.k === "arr") {
-      const x = typeToString(a.elem);
-      const y = typeToString(b.elem);
+    if ((a.k === "arr" && b.k === "arr") || (a.k === "map" && b.k === "map")) {
+      const x = typeToString([a]);
+      const y = typeToString([b]);
       return x < y ? -1 : x > y ? 1 : 0;
     }
     if (a.k === "obj" && b.k === "obj") return a.obj.id - b.obj.id;
@@ -480,6 +506,7 @@ function memberAssignable(m: Member, t: Type): boolean {
     if (m.k === "bool" && x.k === "bool" && x.lit === m.lit) return true;
     if (m.k === "str" && x.k === "str" && (x.lit === undefined || x.lit === m.lit)) return true;
     if (m.k === "arr" && x.k === "arr" && typeEquals(m.elem, x.elem)) return true;
+    if (m.k === "map" && x.k === "map" && memberEquals(m, x)) return true;
     if (m.k === "obj" && x.k === "obj" && objRelated(m.obj, x.obj, "eq")) return true;
     if (m.k === "undef" && x.k === "undef") return true;
   }
@@ -499,8 +526,9 @@ export function widen(t: Type): Type {
   for (const m of t) {
     if (m.k === "num") out.push({ k: "num", lit: undefined });
     else if (m.k === "str") out.push({ k: "str", lit: undefined });
-    else if (m.k === "arr" || m.k === "obj" || m.k === "undef" || m.k === "unknown") out.push(m);
-    else {
+    else if (m.k === "arr" || m.k === "map" || m.k === "obj" || m.k === "undef" || m.k === "unknown") {
+      out.push(m);
+    } else {
       out.push({ k: "bool", lit: false });
       out.push({ k: "bool", lit: true });
     }
@@ -514,6 +542,7 @@ function membersComparable(a: Member, b: Member): boolean {
   if (a.k === "bool" && b.k === "bool") return a.lit === b.lit;
   if (a.k === "str" && b.k === "str") return a.lit === undefined || b.lit === undefined || a.lit === b.lit;
   if (a.k === "arr" && b.k === "arr") return typeEquals(a.elem, b.elem);
+  if (a.k === "map" && b.k === "map") return memberEquals(a, b);
   // tsc reports a comparison of object types unless one is comparable to the other; being assignable
   // implies being comparable
   if (a.k === "obj" && b.k === "obj") {
@@ -589,7 +618,7 @@ function isTruthyMember(m: Member): boolean | undefined {
   if (m.k === "unknown") return undefined;
   if (m.k === "bool") return m.lit;
   if (m.k === "str") return m.lit === undefined ? undefined : m.lit.length > 0;
-  if (m.k === "arr" || m.k === "obj") return true;
+  if (m.k === "arr" || m.k === "map" || m.k === "obj") return true;
   if (m.lit === undefined) return undefined;
   return m.lit !== 0 && m.lit === m.lit;
 }
@@ -603,7 +632,7 @@ export function narrowByTruthiness(t: Type, assumeTrue: boolean): Type {
   return out;
 }
 
-// Result of `typeof` for a value of the member (arrays are objects)
+// Result of `typeof` for a value of the member (arrays and maps are objects)
 export function typeofName(m: Member): string {
   if (m.k === "num") return "number";
   if (m.k === "bool") return "boolean";
@@ -702,6 +731,9 @@ export function typeToString(t: Type): string {
     if (m.k !== "arr") continue;
     const elem = typeToString(m.elem);
     parts.push(elem.includes(" | ") ? "(" + elem + ")[]" : elem + "[]");
+  }
+  for (const m of t) {
+    if (m.k === "map") parts.push("Map<" + typeToString(m.key) + ", " + typeToString(m.value) + ">");
   }
   for (const m of t) {
     if (m.k === "obj") parts.push(objToString(m.obj));

@@ -1,4 +1,4 @@
-// error: a type alias that refers to itself through an array type is not supported yet
+// error: a type alias that refers to itself through an array or Map type is not supported yet
 // tsc: accept
 type A = B | undefined;
 type B = A[];

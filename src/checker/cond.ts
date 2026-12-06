@@ -76,6 +76,8 @@ function assignsTo(e: Expr, name: string): boolean {
         assignsTo(e.value, name);
     case "Call":
       return assignsTo(e.callee, name) || e.args.some((x) => assignsTo(x, name));
+    case "New":
+      return e.args.some((x) => assignsTo(x, name));
     case "Member":
       return assignsTo(e.object, name);
     case "Index":
@@ -159,6 +161,8 @@ function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResu
     );
   } else if (hasMember(l.ty, "arr") && hasMember(r.ty, "arr")) {
     report(cx, e.pos, "comparing arrays is not supported");
+  } else if (hasMember(l.ty, "map") && hasMember(r.ty, "map")) {
+    report(cx, e.pos, "comparing Maps is not supported");
   }
   const isEq = e.op === "===";
   const t = cloneEnv(env);

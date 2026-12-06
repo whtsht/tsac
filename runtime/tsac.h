@@ -86,6 +86,8 @@ TsObject *tsac_obj_new(size_t size, const TsShape *shape, bool has_pointers);
 // Offset of a property in an object of this shape; the checker guarantees that the shape has it.
 uint32_t tsac_shape_offset(const TsShape *shape, uint32_t name);
 
+typedef struct TsMap TsMap;
+
 // Value of a type whose members have different representations (a union such as
 // `number | undefined`). The tag tells which payload member is valid; for TSAC_TAG_UNDEFINED none is.
 typedef struct TsValue {
@@ -96,6 +98,7 @@ typedef struct TsValue {
     TsString *str;
     TsArray *arr;
     TsObject *obj;
+    TsMap *map;
   } u;
 } TsValue;
 
@@ -105,6 +108,7 @@ typedef struct TsValue {
 #define TSAC_TAG_STRING 3u
 #define TSAC_TAG_ARRAY 4u
 #define TSAC_TAG_OBJECT 5u
+#define TSAC_TAG_MAP 6u
 
 #define TSAC_UNDEFINED ((TsValue){TSAC_TAG_UNDEFINED, {.num = 0}})
 
@@ -113,11 +117,12 @@ static inline TsValue tsac_box_bool(bool v) { return (TsValue){TSAC_TAG_BOOLEAN,
 static inline TsValue tsac_box_str(TsString *v) { return (TsValue){TSAC_TAG_STRING, {.str = v}}; }
 static inline TsValue tsac_box_arr(TsArray *v) { return (TsValue){TSAC_TAG_ARRAY, {.arr = v}}; }
 static inline TsValue tsac_box_obj(TsObject *v) { return (TsValue){TSAC_TAG_OBJECT, {.obj = v}}; }
+static inline TsValue tsac_box_map(TsMap *v) { return (TsValue){TSAC_TAG_MAP, {.map = v}}; }
 
-// Strict equality (IsStrictlyEqual): numbers by value, strings by contents, arrays and objects by
-// identity
+// Strict equality (IsStrictlyEqual): numbers by value, strings by contents, arrays, objects and maps
+// by identity
 bool tsac_val_eq(TsValue a, TsValue b);
-// ToString of a value that is not an array or an object
+// ToString of a value that is not an array, an object or a map
 TsString *tsac_str_from_val(TsValue v);
 // The typeof operator
 TsString *tsac_typeof(TsValue v);
@@ -144,6 +149,57 @@ int64_t tsac_arr_index(TsArray *a, double i);
 // internal error when the element does not exist.
 uint32_t tsac_arr_checked_index(TsArray *a, double i);
 
+// Map whose keys are all numbers or all strings, compared with SameValueZero (+0 and -0 are one key,
+// and so are all NaNs). The layout follows V8's OrderedHashMap: entries are appended in insertion
+// order to the entry array of a table, a deleted entry stays in the array marked as deleted, and
+// buckets chain the entries by hash. When the entry array is full, the map moves its entries to a new
+// table: of the same capacity when at least half of the entries are deleted, otherwise of twice the
+// capacity. A deletion that leaves fewer live entries than a quarter of the capacity moves them to a
+// table of half the capacity. The replaced table records its successor, so an iterator that was
+// walking it continues in the new table (see tsac_map_next). The capacities and the conditions are
+// those of V8, so a set throws "RangeError: Map maximum size exceeded" exactly where V8 throws it.
+typedef union TsMapKey {
+  double num;
+  TsString *str;
+} TsMapKey;
+
+typedef struct TsMapEntry {
+  TsMapKey key;
+  TsValue value;
+} TsMapEntry;
+
+typedef struct TsMapTable TsMapTable;
+
+struct TsMap {
+  TsMapTable *table;
+  bool string_keys;
+};
+
+// Position of a for-of loop over a map: the next entry to visit in table
+typedef struct TsMapIter {
+  TsMapTable *table;
+  uint32_t pos;
+} TsMapIter;
+
+// V8's OrderedHashMap::MaxCapacity on 64-bit targets: a map holds at most 2^24 entries, deleted
+// entries included (measured with Deno 2.9.8)
+#define TSAC_MAP_MAX_CAPACITY 16777216u
+
+TsMap *tsac_map_new(bool string_keys);
+// new Map(src): a new map with the entries of src, added in order
+TsMap *tsac_map_copy(TsMap *src);
+// Map.prototype.get: the value, or undefined when the key is absent
+TsValue tsac_map_get(TsMap *m, TsMapKey key);
+// Map.prototype.set: returns m
+TsMap *tsac_map_set(TsMap *m, TsMapKey key, TsValue value);
+bool tsac_map_has(TsMap *m, TsMapKey key);
+bool tsac_map_delete(TsMap *m, TsMapKey key);
+double tsac_map_size(TsMap *m);
+// Iteration in insertion order. Entries added during the iteration are visited; entries deleted
+// before they are reached are not. tsac_map_next returns NULL at the end.
+TsMapIter tsac_map_iter(TsMap *m);
+TsMapEntry *tsac_map_next(TsMapIter *it);
+
 // Reports an uncaught exception the way Deno does and exits with code 1.
 _Noreturn void tsac_throw(const char *kind, const char *message);
 // Reached when no case of a switch that the checker has proven exhaustive matches; aborts with an
@@ -156,7 +212,7 @@ void tsac_log_sep(void);
 void tsac_log_num(double v);
 void tsac_log_bool(bool v);
 void tsac_log_str(TsString *s);
-// A value that is not an array or an object
+// A value that is not an array, an object or a map
 void tsac_log_val(TsValue v);
 void tsac_log_end(void);
 

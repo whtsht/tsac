@@ -7,12 +7,15 @@ import {
   assignableCovariant,
   BOOLEAN,
   boolLit,
+  mapOf,
   NUMBER,
   numLit,
   ObjType,
   STRING,
   strLit,
   Type,
+  typeEquals,
+  typeToString,
   UNDEFINED,
   union,
   UNKNOWN,
@@ -42,6 +45,14 @@ export function declareTypes(cx: Cx, stmts: Stmt[]): void {
     if (s.kind !== "TypeDecl") continue;
     if (BUILTIN_TYPE_NAMES.includes(s.name)) {
       report(cx, s.pos, (s.isInterface ? "Interface" : "Type alias") + " name cannot be '" + s.name + "'.");
+      continue;
+    }
+    if (s.name === "Map") {
+      report(
+        cx,
+        s.pos,
+        "declaring a type named 'Map' is not supported (it would merge with or shadow the built-in Map)",
+      );
       continue;
     }
     const prev = cx.types.get(s.name);
@@ -123,6 +134,22 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
     cx.arrayDepth -= 1;
     return arrayOf(elem);
   }
+  if (t.kind === "TMap") {
+    const key = resolveTypeNode(cx, t.key);
+    // tsc resolves type arguments lazily, like array element types
+    cx.arrayDepth += 1;
+    const value = resolveTypeNode(cx, t.value);
+    cx.arrayDepth -= 1;
+    if (!typeEquals(key, STRING) && !typeEquals(key, NUMBER)) {
+      report(
+        cx,
+        t.key.pos,
+        "Map keys must be of type 'string' or 'number' (got '" + typeToString(key) + "')",
+      );
+      return mapOf(STRING, value);
+    }
+    return mapOf(key, value);
+  }
   if (t.kind === "TObject") return [{ k: "obj", obj: newObjType(cx, undefined, t) }];
   if (t.kind === "TRef") {
     const entry = cx.types.get(t.name);
@@ -134,7 +161,11 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
     if (entry.resolving) {
       // tsc resolves array element types lazily, so it accepts `type A = A[] | undefined`
       if (cx.arrayDepth > entry.depth) {
-        report(cx, t.pos, "a type alias that refers to itself through an array type is not supported yet");
+        report(
+          cx,
+          t.pos,
+          "a type alias that refers to itself through an array or Map type is not supported yet",
+        );
       } else {
         report(cx, entry.decl.pos, "Type alias '" + t.name + "' circularly references itself.");
       }

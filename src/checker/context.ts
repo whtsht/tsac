@@ -59,7 +59,7 @@ export interface Cx {
   // Object types whose properties are not resolved yet (see resolveType)
   pending: PendingObj[];
   nextObjId: number;
-  // Number of array element types being resolved (see resolveTypeNode)
+  // Number of array element types and Map value types being resolved (see resolveTypeNode)
   arrayDepth: number;
   // Number of invalidations of sound narrowings (see invalidateAll) checked so far
   invalidations: number;

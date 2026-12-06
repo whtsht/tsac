@@ -8,7 +8,8 @@ import { Member, Narrowing, Type } from "./types.ts";
 // representation of the element type. "val" is a tagged value (TsValue), used for types whose
 // members have different representations, such as `number | undefined`. "obj" is a pointer to an
 // object (TsObject *), whose properties are stored unboxed in the representation of their types.
-export type Rep = "f64" | "bool" | "str" | "arr" | "obj" | "val" | "void";
+// "map" is a pointer to a map (TsMap *), whose values are stored as tagged values.
+export type Rep = "f64" | "bool" | "str" | "arr" | "obj" | "map" | "val" | "void";
 
 // Storage layout of objects: the properties in storage order with their representations. Every
 // object starts with a pointer to the shape of its layout. Objects with equal layouts (equal id)
@@ -122,6 +123,9 @@ export type TExpr =
   | { k: "objlit"; layout: Layout; inits: { field: number; value: TExpr }[] }
   // Property read; see LValue for layout
   | { k: "prop"; obj: TExpr; layout: Layout | undefined; name: string; rep: Rep }
+  // A Map operation (see MapFn); args are evaluated in order. stringKeys tells whether the map's keys
+  // are strings or numbers; it is used by "new" and by the operations that take a key.
+  | { k: "mapfn"; fn: MapFn; args: TExpr[]; stringKeys: boolean }
   // cond ? then : els; the branches have representation rep
   | { k: "cond"; cond: TExpr; then: TExpr; els: TExpr; rep: Rep }
   | { k: "and"; l: TExpr; r: TExpr }
@@ -150,6 +154,18 @@ export function strFnRep(fn: StrFn): Rep {
   return "str";
 }
 
+// Operations on maps with their arguments: "new" (none), "copy" (the map to copy), "get", "has" and
+// "delete" (the map and the key), "set" (the map, the key and the value as a tagged value) and "size"
+// (the map). A key has the representation of the key type.
+export type MapFn = "new" | "copy" | "get" | "set" | "has" | "delete" | "size";
+
+export function mapFnRep(fn: MapFn): Rep {
+  if (fn === "get") return "val";
+  if (fn === "has" || fn === "delete") return "bool";
+  if (fn === "size") return "f64";
+  return "map";
+}
+
 export type TStmt =
   | { k: "decl"; sym: VarSym; init: TExpr }
   | { k: "expr"; e: TExpr }
@@ -159,6 +175,10 @@ export type TStmt =
   // for (const x of iter): iter is an array expression, evaluated once; the length is read again
   // before every iteration, so elements pushed by the body are visited
   | { k: "forof"; sym: VarSym; iter: TExpr; body: TStmt[] }
+  // for-of over the entries of the map iter, evaluated once, in insertion order: entries added by the
+  // body are visited, entries deleted before they are reached are not. key and value, when given, are
+  // the variables bound to the key and the value of each entry.
+  | { k: "mapforof"; key: VarSym | undefined; value: VarSym | undefined; iter: TExpr; body: TStmt[] }
   | { k: "return"; e: TExpr | undefined }
   | { k: "break" }
   | { k: "continue" }
@@ -195,6 +215,7 @@ function repOfMember(m: Member): Rep {
   if (m.k === "str") return "str";
   if (m.k === "arr") return "arr";
   if (m.k === "obj") return "obj";
+  if (m.k === "map") return "map";
   return "val";
 }
 
@@ -261,6 +282,8 @@ export function repOf(e: TExpr): Rep {
       return e.checked ? e.elem : "val";
     case "strfn":
       return strFnRep(e.fn);
+    case "mapfn":
+      return mapFnRep(e.fn);
     case "var":
       return repOfType(e.sym.declared);
     case "assign":
@@ -273,8 +296,9 @@ export function repOf(e: TExpr): Rep {
 }
 
 // Whether evaluating the expression can have an observable effect (output, assignment, mutation of an
-// array or object, or an exception: a concatenation throws a RangeError when the result exceeds the
-// maximum string length, and push throws one when the array reaches the maximum length).
+// array, object or map, or an exception: a concatenation throws a RangeError when the result exceeds
+// the maximum string length, push throws one when the array reaches the maximum length, and a set
+// throws one when the map reaches the maximum size).
 // Creating an array or object is not an effect by itself: a new one cannot be observed by other
 // operands.
 // The emitter uses this to keep JavaScript's left-to-right evaluation order in C.
@@ -321,6 +345,8 @@ export function hasSideEffect(e: TExpr): boolean {
       // repeat throws a RangeError for an invalid count, and repeat and join throw one when the result
       // exceeds the maximum string length
       return e.fn === "repeat" || e.fn === "join" || e.args.some(hasSideEffect);
+    case "mapfn":
+      return e.fn === "set" || e.fn === "delete" || e.args.some(hasSideEffect);
     case "index":
       return hasSideEffect(e.arr) || hasSideEffect(e.index);
     case "arith":

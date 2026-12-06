@@ -9,6 +9,7 @@
 // Values of union types are TsValue structs (a tag and a payload).
 // Each object layout becomes a C struct whose first member points to the layout's shape, a static
 // table of the property names (as numbers) and their offsets.
+// Maps are TsMap pointers; their keys are TsMapKey unions and their values TsValue structs.
 
 import { numberToString } from "./sys.ts";
 import {
@@ -16,6 +17,7 @@ import {
   hasSideEffect,
   Layout,
   LValue,
+  MapFn,
   Rep,
   repOf,
   repOfType,
@@ -45,12 +47,13 @@ function cType(rep: Rep): string {
   if (rep === "str") return "TsString*";
   if (rep === "arr") return "TsArray*";
   if (rep === "obj") return "TsObject*";
+  if (rep === "map") return "TsMap*";
   if (rep === "val") return "TsValue";
   return "void";
 }
 
 function hasPointers(rep: Rep): boolean {
-  return rep === "str" || rep === "arr" || rep === "obj" || rep === "val";
+  return rep === "str" || rep === "arr" || rep === "obj" || rep === "map" || rep === "val";
 }
 
 // Suffix of the runtime functions specialized for a representation (tsac_box_num etc.)
@@ -60,6 +63,7 @@ function repName(rep: Rep): string {
   if (rep === "str") return "str";
   if (rep === "arr") return "arr";
   if (rep === "obj") return "obj";
+  if (rep === "map") return "map";
   return "val";
 }
 
@@ -77,7 +81,7 @@ function typeofTags(name: string): string[] {
   if (name === "number") return ["TSAC_TAG_NUMBER"];
   if (name === "boolean") return ["TSAC_TAG_BOOLEAN"];
   if (name === "string") return ["TSAC_TAG_STRING"];
-  if (name === "object") return ["TSAC_TAG_ARRAY", "TSAC_TAG_OBJECT"];
+  if (name === "object") return ["TSAC_TAG_ARRAY", "TSAC_TAG_OBJECT", "TSAC_TAG_MAP"];
   return [];
 }
 
@@ -93,6 +97,7 @@ function payload(rep: Rep): string {
   if (rep === "bool") return "boolean";
   if (rep === "str") return "str";
   if (rep === "obj") return "obj";
+  if (rep === "map") return "map";
   return "arr";
 }
 
@@ -326,6 +331,36 @@ function strFnName(fn: StrFn): string {
   }
 }
 
+function mapFnName(fn: MapFn): string {
+  switch (fn) {
+    case "new":
+      return "tsac_map_new";
+    case "copy":
+      return "tsac_map_copy";
+    case "get":
+      return "tsac_map_get";
+    case "set":
+      return "tsac_map_set";
+    case "has":
+      return "tsac_map_has";
+    case "delete":
+      return "tsac_map_delete";
+    case "size":
+      return "tsac_map_size";
+  }
+}
+
+// A key in the representation of the key type as a TsMapKey
+function mapKey(stringKeys: boolean, key: string): string {
+  return "(TsMapKey){." + (stringKeys ? "str" : "num") + " = " + key + "}";
+}
+
+// The value of a map entry (a TsValue) in the representation rep
+function entryValue(entry: string, rep: Rep): string {
+  if (rep === "val") return entry + "->value";
+  return entry + "->value.u." + payload(rep);
+}
+
 function pushFn(elem: Rep): string {
   if (elem === "f64") return "tsac_arr_push_f64";
   if (elem === "bool") return "tsac_arr_push_bool";
@@ -475,6 +510,17 @@ function expr(st: EmitState, e: TExpr): string {
     case "strfn": {
       const s = sequence(st, e.args);
       return withDecls(s.decls, strFnName(e.fn) + "(" + s.vals.join(", ") + ")");
+    }
+    case "mapfn": {
+      if (e.fn === "new") return mapFnName(e.fn) + "(" + (e.stringKeys ? "true" : "false") + ")";
+      const s = sequence(st, e.args);
+      const args: string[] = [];
+      let i = 0;
+      for (const v of s.vals) {
+        args.push(i === 1 ? mapKey(e.stringKeys, v) : v);
+        i += 1;
+      }
+      return withDecls(s.decls, mapFnName(e.fn) + "(" + args.join(", ") + ")");
     }
     case "arrlit": {
       // Elements are stored by separate statements, so they are evaluated in order
@@ -630,6 +676,32 @@ function stmt(st: EmitState, s: TStmt): void {
       line(st, "for (uint32_t " + index + " = 0; " + index + " < " + arr + "->len; " + index + "++) {");
       st.indent += 1;
       line(st, cType(elem) + " " + s.sym.cname + " = " + elemRef(arr, elem, index) + ";");
+      for (const b of s.body) stmt(st, b);
+      st.indent -= 1;
+      line(st, "}");
+      st.indent -= 1;
+      line(st, "}");
+      return;
+    }
+    case "mapforof": {
+      const it = temp(st);
+      const entry = temp(st);
+      line(st, "{");
+      st.indent += 1;
+      line(st, "TsMapIter " + it + " = tsac_map_iter(" + expr(st, s.iter) + ");");
+      line(st, "for (TsMapEntry* " + entry + "; (" + entry + " = tsac_map_next(&" + it + ")) != NULL;) {");
+      st.indent += 1;
+      if (s.key !== undefined) {
+        const rep = repOfType(s.key.declared);
+        line(
+          st,
+          cType(rep) + " " + s.key.cname + " = " + entry + "->key." + (rep === "str" ? "str" : "num") + ";",
+        );
+      }
+      if (s.value !== undefined) {
+        const rep = repOfType(s.value.declared);
+        line(st, cType(rep) + " " + s.value.cname + " = " + entryValue(entry, rep) + ";");
+      }
       for (const b of s.body) stmt(st, b);
       st.indent -= 1;
       line(st, "}");

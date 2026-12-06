@@ -11,6 +11,7 @@ import {
   isExhaustiveSwitch,
   isLiteralTypeTsc,
   Narrowing,
+  onlyMap,
   Type,
   typeEquals,
   typesComparable,
@@ -28,6 +29,7 @@ import {
   failed,
   LoopCtx,
   NEVER,
+  receiverError,
   report,
   requireBoolean,
   Scope,
@@ -123,23 +125,23 @@ interface LoopPass {
   breaks: Env[];
 }
 
-// One pass over a loop. `bind` is the variable of a for-of loop: the loop can end before any
-// iteration, and every iteration assigns the next element to the variable.
+// One pass over a loop. `binds` are the variables of a for-of loop: the loop can end before any
+// iteration, and every iteration assigns new values to the variables.
 function loopPass(
   cx: Cx,
   head: Env,
   cond: Expr | undefined,
   body: Stmt,
   update: Expr | undefined,
-  bind: VarSym | undefined,
+  binds: VarSym[],
 ): LoopPass {
   const env = cloneEnv(head);
   let condE: TExpr | undefined = undefined;
   let t = env;
   let exit = deadEnv();
-  if (bind !== undefined) {
+  if (binds.length > 0) {
     exit = cloneEnv(env);
-    setVar(env, bind, bind.declared);
+    for (const b of binds) setVar(env, b, b.declared);
   }
   if (cond !== undefined) {
     const c = checkCond(cx, cond, env);
@@ -165,20 +167,20 @@ function checkLoop(
   cond: Expr | undefined,
   body: Stmt,
   update: Expr | undefined,
-  bind: VarSym | undefined,
+  binds: VarSym[],
 ): { pass: LoopPass; after: Env } {
   let head = cloneEnv(entry);
   let iter = 0;
   while (iter < 100) {
     cx.dry += 1;
-    const p = loopPass(cx, head, cond, body, update, bind);
+    const p = loopPass(cx, head, cond, body, update, binds);
     cx.dry -= 1;
     const next = joinEnvs([entry, p.back]);
     if (envEquals(next, head)) break;
     head = next;
     iter += 1;
   }
-  const pass = loopPass(cx, head, cond, body, update, bind);
+  const pass = loopPass(cx, head, cond, body, update, binds);
   return { pass: pass, after: joinEnvs([pass.exit].concat(pass.breaks)) };
 }
 
@@ -209,7 +211,7 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
       return joinEnvs([envT, envF]);
     }
     case "While": {
-      const l = checkLoop(cx, env, s.cond, s.body, undefined, undefined);
+      const l = checkLoop(cx, env, s.cond, s.body, undefined, []);
       const cond = l.pass.cond;
       out.push({ k: "while", cond: cond === undefined ? { k: "bool", v: true } : cond, body: l.pass.body });
       return l.after;
@@ -227,7 +229,7 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
           initOut.push({ k: "expr", e: checkExpr(cx, init, cur, true).e });
         }
       }
-      const l = checkLoop(cx, cur, s.cond, s.body, s.update, undefined);
+      const l = checkLoop(cx, cur, s.cond, s.body, s.update, []);
       popScope(cx, scope);
       out.push({ k: "for", init: initOut, cond: l.pass.cond, update: l.pass.update, body: l.pass.body });
       return l.after;
@@ -349,6 +351,8 @@ function checkSwitch(cx: Cx, s: Stmt & { kind: "Switch" }, env: Env, out: TStmt[
       );
     } else if (hasMember(d.ty, "arr") && hasMember(r.ty, "arr")) {
       report(cx, c.test.pos, "comparing arrays is not supported");
+    } else if (hasMember(d.ty, "map") && hasMember(r.ty, "map")) {
+      report(cx, c.test.pos, "comparing Maps is not supported");
     }
     types.push(r.ty);
     tests.push(equalityExpr("===", discRead, r));
@@ -403,32 +407,106 @@ function caseComparable(caseT: Type, discT: Type): boolean {
   return typesComparable(discT, caseT);
 }
 
+// `x.keys()` or `x.values()` as the iterated expression of for-of
+function iterationCall(e: Expr): { object: Expr; name: "keys" | "values"; pos: number } | undefined {
+  const u = unparen(e);
+  if (u.kind !== "Call" || u.args.length !== 0 || u.callee.kind !== "Member") return undefined;
+  const name = u.callee.name;
+  if (name !== "keys" && name !== "values") return undefined;
+  return { object: u.callee.object, name: name, pos: u.callee.pos };
+}
+
+function loopVar(cx: Cx, scope: Scope, s: Stmt & { kind: "ForOf" }, name: string, pos: number): VarSym {
+  const sym = newVarSym(cx, name, s.decl === "const", false, pos);
+  scope.names.set(name, { k: "var", sym: sym });
+  return sym;
+}
+
+// for-of over an array, over the entries of a Map (`for (const [key, value] of map)`), or over the
+// keys or the values of a Map (`map.keys()`, `map.values()`)
 function checkForOf(cx: Cx, s: Stmt & { kind: "ForOf" }, env: Env, out: TStmt[]): Env {
-  // The iterated expression is evaluated in the scope of the loop variable, which is not yet
+  // The iterated expression is evaluated in the scope of the loop variables, which are not yet
   // initialized there: `for (const x of x)` throws a ReferenceError
   const scope = withScope(cx);
-  const sym = newVarSym(cx, s.name, s.decl === "const", false, s.namePos);
-  scope.names.set(s.name, { k: "var", sym: sym });
-  const iter = checkExpr(cx, s.iter, env, false);
-  const elem = arrayElem(iter.ty);
-  if (elem === undefined && !failed(iter)) {
-    if (hasMember(iter.ty, "undef")) {
-      report(cx, s.iter.pos, "Object is possibly 'undefined'.");
-    } else if (iter.rep === "str") {
-      report(cx, s.iter.pos, "for-of over strings is not supported");
-    } else {
+  const b = s.binding;
+  const syms: VarSym[] = [];
+  if (b.kind === "Name") syms.push(loopVar(cx, scope, s, b.name, b.pos));
+  else {
+    syms.push(loopVar(cx, scope, s, b.key, b.keyPos));
+    if (b.value === b.key) {
+      report(cx, b.valuePos, "Cannot redeclare block-scoped variable '" + b.value + "'.");
+    } else syms.push(loopVar(cx, scope, s, b.value, b.valuePos));
+  }
+  const call = iterationCall(s.iter);
+  let kind: "array" | "entries" | "keys" | "values" = "array";
+  let iter: Checked;
+  if (call !== undefined) {
+    kind = call.name;
+    iter = checkExpr(cx, call.object, env, false);
+    const recvErr = receiverError(iter);
+    if (!failed(iter) && recvErr !== undefined) report(cx, call.pos, recvErr);
+    else if (!failed(iter) && iter.rep !== "map") {
+      report(
+        cx,
+        call.pos,
+        "method '" + call.name + "' is not supported on type '" + typeToString(widen(iter.ty)) + "'",
+      );
+    }
+  } else {
+    iter = checkExpr(cx, s.iter, env, false);
+    if (iter.rep === "map") kind = "entries";
+  }
+  const pairOnly = "destructuring in for-of is only supported for the entries of a Map";
+  if (kind === "array") {
+    if (b.kind === "Pair") report(cx, b.keyPos, pairOnly);
+    const elem = arrayElem(iter.ty);
+    if (elem === undefined && !failed(iter)) {
+      if (hasMember(iter.ty, "undef")) {
+        report(cx, s.iter.pos, "Object is possibly 'undefined'.");
+      } else if (iter.rep === "str") {
+        report(cx, s.iter.pos, "for-of over strings is not supported");
+      } else {
+        report(
+          cx,
+          s.iter.pos,
+          "Type '" + typeToString(iter.ty) +
+            "' must have a '[Symbol.iterator]()' method that returns an iterator.",
+        );
+      }
+    }
+    for (const sym of syms) sym.declared = elem === undefined ? NEVER : elem;
+  } else {
+    const m = iter.rep === "map" && iter.ty.length === 1 ? onlyMap(iter.ty) : undefined;
+    if (m === undefined && iter.rep === "map") {
+      report(cx, s.iter.pos, "iterating a union of Map types is not supported");
+    }
+    if (kind === "entries" && b.kind === "Name") {
       report(
         cx,
         s.iter.pos,
-        "Type '" + typeToString(iter.ty) +
-          "' must have a '[Symbol.iterator]()' method that returns an iterator.",
+        "iterating a Map is only supported with the destructuring 'for (const [key, value] of map)' (tsac " +
+          "has no tuple types)",
       );
+    } else if (kind !== "entries" && b.kind === "Pair") {
+      report(cx, b.keyPos, pairOnly);
     }
+    const key = syms[0];
+    if (key !== undefined && m !== undefined) key.declared = kind === "values" ? m.value : m.key;
+    const value = syms[1];
+    if (value !== undefined && m !== undefined) value.declared = m.value;
   }
-  sym.declared = elem === undefined ? NEVER : elem;
-  sym.ready = true;
-  const l = checkLoop(cx, env, undefined, s.body, undefined, sym);
+  for (const sym of syms) sym.ready = true;
+  const l = checkLoop(cx, env, undefined, s.body, undefined, syms);
   popScope(cx, scope);
-  out.push({ k: "forof", sym: sym, iter: iter.e, body: l.pass.body });
+  const first = syms[0];
+  if (kind === "array") {
+    if (first !== undefined) out.push({ k: "forof", sym: first, iter: iter.e, body: l.pass.body });
+  } else if (kind === "entries") {
+    out.push({ k: "mapforof", key: first, value: syms[1], iter: iter.e, body: l.pass.body });
+  } else if (kind === "keys") {
+    out.push({ k: "mapforof", key: first, value: undefined, iter: iter.e, body: l.pass.body });
+  } else {
+    out.push({ k: "mapforof", key: undefined, value: first, iter: iter.e, body: l.pass.body });
+  }
   return l.after;
 }

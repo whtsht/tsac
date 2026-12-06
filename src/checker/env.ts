@@ -300,8 +300,9 @@ export function narrowRef(cx: Cx, e: Expr, env: Env): Ref | undefined {
 }
 
 // tsc (isMatchingReference): `o.p` is a reference when o is a variable, an element reference or a
-// property reference. A property reference is never constant: tsc's isConstantReference requires a
-// readonly property, and Array's `length` is not readonly.
+// property reference. tsc's isConstantReference requires a readonly property of a constant reference:
+// the `length` of a string and the `size` of a Map are readonly, Array's `length` and the properties of
+// interfaces (tsac has no readonly properties) are not.
 function memberRef(cx: Cx, e: Expr & { kind: "Member" }, env: Env): Ref | undefined {
   const base = narrowRef(cx, e.object, env);
   if (base === undefined) return undefined;
@@ -313,6 +314,16 @@ function memberRef(cx: Cx, e: Expr & { kind: "Member" }, env: Env): Ref | undefi
       sym: base.sym,
       declared: NUMBER,
       constant: rep === "str" && base.constant,
+      base: base,
+      prop: undefined,
+    };
+  }
+  if (e.name === "size" && rep === "map") {
+    return {
+      key: base.key + ".size",
+      sym: base.sym,
+      declared: NUMBER,
+      constant: base.constant,
       base: base,
       prop: undefined,
     };
@@ -424,6 +435,9 @@ export function describes(ty: Type, sound: Type): boolean {
 
 export const UNTRUSTED_LENGTH = "tsc keeps the narrowing of 'length' after calls to push, which change it, " +
   "after calls to user-defined functions, and after writes to properties named 'length'";
+
+export const UNTRUSTED_SIZE = "tsc keeps the narrowing of 'size' after calls to set and delete, which " +
+  "change it, after calls to user-defined functions, and after writes to properties named 'size'";
 
 export const UNTRUSTED_NARROWING =
   "tsc keeps the narrowing where it need not describe the value: a call to a " +

@@ -7,6 +7,8 @@ export type TypeNode =
     pos: number;
   }
   | { kind: "TArray"; elem: TypeNode; pos: number }
+  // `Map<key, value>`
+  | { kind: "TMap"; key: TypeNode; value: TypeNode; pos: number }
   | { kind: "TUnion"; types: TypeNode[]; pos: number }
   // A reference to an interface or a type alias
   | { kind: "TRef"; name: string; pos: number }
@@ -61,6 +63,8 @@ export type Expr =
   | { kind: "Binary"; op: BinaryOp; left: Expr; right: Expr; pos: number }
   | { kind: "Assign"; op: AssignOp; target: Expr; value: Expr; pos: number }
   | { kind: "Call"; callee: Expr; args: Expr[]; pos: number }
+  // `new Name(args)` or `new Name<typeArgs>(args)`; typeArgs is undefined without type arguments
+  | { kind: "New"; callee: string; typeArgs: TypeNode[] | undefined; args: Expr[]; pos: number }
   | { kind: "Member"; object: Expr; name: string; pos: number }
   | { kind: "Index"; object: Expr; index: Expr; pos: number }
   | { kind: "As"; expr: Expr; type: TypeNode; pos: number }
@@ -117,21 +121,18 @@ export type Stmt =
     body: Stmt;
     pos: number;
   }
-  | {
-    kind: "ForOf";
-    decl: "let" | "const";
-    name: string;
-    namePos: number;
-    iter: Expr;
-    body: Stmt;
-    pos: number;
-  }
+  | { kind: "ForOf"; decl: "let" | "const"; binding: ForOfBinding; iter: Expr; body: Stmt; pos: number }
   | { kind: "Return"; value: Expr | undefined; pos: number }
   | { kind: "Break"; pos: number }
   | { kind: "Continue"; pos: number }
   | { kind: "Block"; body: Stmt[]; pos: number }
   | { kind: "Switch"; disc: Expr; clauses: SwitchClause[]; pos: number }
   | { kind: "Empty"; pos: number };
+
+// The variables of a for-of loop: one name, or `[key, value]`, the destructuring of a Map entry
+export type ForOfBinding =
+  | { kind: "Name"; name: string; pos: number }
+  | { kind: "Pair"; key: string; keyPos: number; value: string; valuePos: number };
 
 // `case test:` or, when test is undefined, `default:`
 export interface SwitchClause {

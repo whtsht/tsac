@@ -29,6 +29,7 @@ import {
 } from "./context.ts";
 import { invalidateAll, invalidateProperty } from "./env.ts";
 import { checkExpr, checkValue } from "./expr.ts";
+import { checkMapMethod } from "./map.ts";
 import { lookup } from "./names.ts";
 import { invarianceNote } from "./resolve.ts";
 
@@ -148,7 +149,7 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
 
 function isPrimitiveType(t: Type): boolean {
   for (const m of t) {
-    if (m.k === "arr" || m.k === "obj" || m.k === "unknown") return false;
+    if (m.k === "arr" || m.k === "map" || m.k === "obj" || m.k === "unknown") return false;
   }
   return true;
 }
@@ -274,6 +275,7 @@ function checkMethodCall(
     report(cx, callee.pos, recvErr);
     return errorResult();
   }
+  if (obj.rep === "map") return checkMapMethod(cx, e, callee, obj, env);
   if (obj.rep === "str") {
     const m = stringMethod(callee.name);
     if (m !== undefined) {

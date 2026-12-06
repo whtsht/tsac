@@ -40,6 +40,7 @@ import {
   trustedVarType,
   UNTRUSTED_LENGTH,
   UNTRUSTED_NARROWING,
+  UNTRUSTED_SIZE,
   untrustedNarrowing,
 } from "./env.ts";
 import { checkExpr } from "./expr.ts";
@@ -105,8 +106,8 @@ export function checkTarget(cx: Cx, target: Expr, env: Env): Target | undefined 
       );
       return undefined;
     }
-    if (obj.rep === "str" && target.name === "length") {
-      report(cx, target.pos, "Cannot assign to 'length' because it is a read-only property.");
+    if ((obj.rep === "str" && target.name === "length") || (obj.rep === "map" && target.name === "size")) {
+      report(cx, target.pos, "Cannot assign to '" + target.name + "' because it is a read-only property.");
       return undefined;
     }
     const found = propertyOf(cx, obj, target);
@@ -219,7 +220,8 @@ function propertyOf(cx: Cx, obj: Checked, e: Expr & { kind: "Member" }): FoundPr
 export function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env, tagOnly: boolean): Checked {
   const obj = checkExpr(cx, e.object, env, false);
   if (failed(obj)) return errorResult();
-  if ((obj.rep === "str" || obj.rep === "arr") && e.name === "length") {
+  const isLength = (obj.rep === "str" || obj.rep === "arr") && e.name === "length";
+  if (isLength || (obj.rep === "map" && e.name === "size")) {
     const recvErr = receiverError(obj);
     if (recvErr !== undefined) {
       report(cx, e.pos, recvErr);
@@ -228,14 +230,20 @@ export function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env, tagO
     const ref = narrowRef(cx, e, env);
     const ty = ref === undefined ? NUMBER : refType(env, ref);
     if (ty.length === 0) {
-      report(cx, e.pos, neverMessage("'length'"));
+      report(cx, e.pos, neverMessage("'" + e.name + "'"));
       return errorResult();
     }
     if (!tagOnly && ref !== undefined && !describes(ty, soundType(env, ref))) {
-      report(cx, e.pos, untrustedNarrowing("'length'", ty, UNTRUSTED_LENGTH));
+      report(
+        cx,
+        e.pos,
+        untrustedNarrowing("'" + e.name + "'", ty, isLength ? UNTRUSTED_LENGTH : UNTRUSTED_SIZE),
+      );
       return errorResult();
     }
-    const node: TExpr = obj.rep === "str" ? { k: "strlen", e: obj.e } : { k: "arrlen", e: obj.e };
+    let node: TExpr = { k: "mapfn", fn: "size", args: [obj.e], stringKeys: false };
+    if (obj.rep === "str") node = { k: "strlen", e: obj.e };
+    else if (obj.rep === "arr") node = { k: "arrlen", e: obj.e };
     return { e: node, ty: ty, rep: "f64" };
   }
   const found = propertyOf(cx, obj, e);

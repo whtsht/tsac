@@ -39,6 +39,7 @@ import {
 } from "./context.ts";
 import { trustedVarType } from "./env.ts";
 import { checkArrayLit, checkObjectLit } from "./literal.ts";
+import { checkNew } from "./map.ts";
 import { lookup } from "./names.ts";
 import { invarianceNote, resolveType } from "./resolve.ts";
 
@@ -50,6 +51,8 @@ function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
       report(cx, pos, "'" + name + "' is not supported yet");
     } else if (name === "console" || name === "Math" || name === "String") {
       report(cx, pos, "'" + name + "' can only be used to call its supported methods");
+    } else if (name === "Map") {
+      report(cx, pos, "'Map' can only be used in 'new Map(...)'");
     } else {
       report(cx, pos, "Cannot find name '" + name + "'.");
     }
@@ -96,18 +99,20 @@ function toStr(cx: Cx, r: Checked, pos: number): TExpr {
   rejectUnknown(cx, r.ty, pos, "converting");
   if (hasMember(r.ty, "arr")) report(cx, pos, "converting an array to a string is not supported");
   if (hasMember(r.ty, "obj")) report(cx, pos, "converting an object to a string is not supported");
+  if (hasMember(r.ty, "map")) report(cx, pos, "converting a Map to a string is not supported");
   return { k: "tostr", e: r.e };
 }
 
 // Checks an expression whose value goes to a location of type `expected` (a declaration with a type
 // annotation, an assignment, an argument or a return value). An array literal takes its element
-// type from the expected type, as tsc's contextual typing does.
+// type from the expected type, as tsc's contextual typing does, and so does `new Map()` its type.
 export function checkValue(cx: Cx, e: Expr, env: Env, expected: Type | undefined): Checked {
   const u = unparen(e);
   if (u.kind === "ArrayLit") return checkArrayLit(cx, u, env, expected);
   if (u.kind === "ObjectLit") return checkObjectLit(cx, u, env, expected);
   if (u.kind === "Binary" && u.op === "??") return checkCoalesce(cx, u, env, expected);
   if (u.kind === "Cond") return checkConditional(cx, u, env, expected);
+  if (u.kind === "New") return checkNew(cx, u, env, expected);
   return checkExpr(cx, e, env, false);
 }
 
@@ -275,6 +280,8 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return checkIndex(cx, e, env, false);
     case "Cond":
       return checkConditional(cx, e, env, undefined);
+    case "New":
+      return checkNew(cx, e, env, undefined);
     case "As": {
       const target = resolveType(cx, e.type);
       // As in tsc, the operand of a type assertion has the target as its contextual type
@@ -290,6 +297,7 @@ function memberTag(m: Member): number {
   if (m.k === "bool") return 2;
   if (m.k === "str") return 3;
   if (m.k === "arr") return 4;
+  if (m.k === "map") return 6;
   return 5;
 }
 
@@ -316,7 +324,7 @@ function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
   const rejected: Checked = { e: { k: "num", v: 0 }, ty: target, rep: repOfType(target) };
   if (failed(r)) return rejected;
   if (mentionsObject(r.ty) || mentionsObject(target)) {
-    report(cx, pos, "'as' with object types is not supported yet");
+    report(cx, pos, "'as' with object or Map types is not supported yet");
     return rejected;
   }
   const source = widen(r.ty);
@@ -403,7 +411,7 @@ function partialKind(t: Type, all: Type): boolean {
 
 function mentionsObject(t: Type): boolean {
   for (const m of t) {
-    if (m.k === "obj") return true;
+    if (m.k === "obj" || m.k === "map") return true;
     if (m.k === "arr" && mentionsObject(m.elem)) return true;
   }
   return false;

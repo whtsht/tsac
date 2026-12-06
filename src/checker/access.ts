@@ -38,8 +38,8 @@ import {
   setVar,
   varType,
 } from "./env.ts";
-import { checkExpr } from "./expr.ts";
-import { isImported, lookup } from "./names.ts";
+import { checkBinding, checkExpr } from "./expr.ts";
+import { isImported, lookup, namespaceMember } from "./names.ts";
 import { layoutOf } from "./resolve.ts";
 
 export function writableVar(cx: Cx, target: Expr): VarSym | undefined {
@@ -58,6 +58,10 @@ export function writableVar(cx: Cx, target: Expr): VarSym | undefined {
   }
   if (b.k === "func") {
     report(cx, target.pos, "Cannot assign to '" + target.name + "' because it is a function.");
+    return undefined;
+  }
+  if (b.k === "ns") {
+    report(cx, target.pos, "Cannot assign to '" + target.name + "' because it is an import.");
     return undefined;
   }
   const sym = b.sym;
@@ -276,6 +280,13 @@ function propertyOf(cx: Cx, obj: Checked, e: Expr & { kind: "Member" }): FoundPr
 
 // obj.name. The type is the narrowed type of the reference `obj.name` (see Env.vars).
 export function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env): Checked {
+  const ns = namespaceMember(cx, e);
+  if (ns.isNamespace) {
+    const b = ns.binding;
+    const nsName = e.object;
+    if (b === undefined || nsName.kind !== "Ident") return errorResult();
+    return checkBinding(cx, b, nsName.name + "." + e.name, true, e.pos, env);
+  }
   const obj = checkExpr(cx, e.object, env, false);
   if (failed(obj)) return errorResult();
   const isLength = (obj.rep === "str" || obj.rep === "arr") && e.name === "length";

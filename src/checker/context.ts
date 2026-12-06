@@ -1,12 +1,17 @@
 // State of the checker shared by its modules: the checker context, environments, results of
 // checking expressions, and diagnostics.
 
-import { Expr, TypeDecl, TypeNode } from "../ast.ts";
+import { Expr, Stmt, TypeDecl, TypeNode } from "../ast.ts";
 import { Diag } from "../diag.ts";
 import { FuncSym, Rep, repOfType, TExpr, VarSym } from "../tir.ts";
 import { hasMember, isBooleanType, isNumberType, Narrowing, ObjType, Type, typeToString } from "../types.ts";
 
-export type Binding = { k: "var"; sym: VarSym } | { k: "func"; fn: FuncSym };
+// A namespace import (`import * as ns`) binds ns to the module whose top-level statements are body
+// and whose scope is mod; from is the module specifier, for diagnostics
+export type Binding =
+  | { k: "var"; sym: VarSym }
+  | { k: "func"; fn: FuncSym }
+  | { k: "ns"; mod: ModuleScope; body: Stmt[]; from: string };
 
 // A scope; the scope without a parent is the top-level scope of a module, which also holds the
 // bindings that the module imports

@@ -18,6 +18,7 @@ import {
   widen,
 } from "../types.ts";
 import {
+  Binding,
   Checked,
   coerceTo,
   Cx,
@@ -33,7 +34,7 @@ import { invalidateAll, invalidateElements, invalidateMissingElements, invalidat
 import { checkExpr, checkValue } from "./expr.ts";
 import { checkMapMethod } from "./map.ts";
 import { holesAllowed } from "./access.ts";
-import { lookup } from "./names.ts";
+import { lookup, namespaceMember } from "./names.ts";
 import { invarianceNote, resolveType } from "./resolve.ts";
 
 function isBuiltinObject(cx: Cx, e: Expr, name: string): boolean {
@@ -105,8 +106,13 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     if (args === undefined) return errorResult();
     return strFnResult("parseInt", args);
   }
-  if (callee.kind === "Member") return checkMethodCall(cx, e, callee, env);
-  if (callee.kind !== "Ident") {
+  let b: Binding | undefined = undefined;
+  if (callee.kind === "Member") {
+    const ns = namespaceMember(cx, callee);
+    if (!ns.isNamespace) return checkMethodCall(cx, e, callee, env);
+    if (ns.binding === undefined) return errorResult();
+    b = ns.binding;
+  } else if (callee.kind !== "Ident") {
     report(
       cx,
       callee.pos,
@@ -114,11 +120,12 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
         "String.fromCharCode are supported",
     );
     return errorResult();
-  }
-  const b = lookup(cx, callee.name);
-  if (b === undefined) {
-    report(cx, callee.pos, "Cannot find name '" + callee.name + "'.");
-    return errorResult();
+  } else {
+    b = lookup(cx, callee.name);
+    if (b === undefined) {
+      report(cx, callee.pos, "Cannot find name '" + callee.name + "'.");
+      return errorResult();
+    }
   }
   if (b.k !== "func") {
     report(cx, callee.pos, "This expression is not callable.");

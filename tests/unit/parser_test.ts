@@ -7,7 +7,7 @@ import { Diag } from "../../src/diag.ts";
 function ty(t: TypeNode): string {
   if (t.kind === "TPrim") return t.name;
   if (t.kind === "TArray") return ty(t.elem) + "[]";
-  if (t.kind === "TRef") return t.name;
+  if (t.kind === "TRef") return (t.qualifier ? t.qualifier + "." : "") + t.name;
   if (t.kind === "TObject") return "{" + t.props.map((p) => p.name + ":" + ty(p.type)).join(" ") + "}";
   if (t.kind === "TStr") return JSON.stringify(t.value);
   if (t.kind === "TNum" || t.kind === "TBool") return String(t.value);
@@ -112,7 +112,8 @@ function p(src: string): string {
   const prog = parse(src, 0, diags);
   if (diags.length > 0) return "ERROR: " + diags.map((d) => d.message).join("; ");
   const imports = prog.imports.map((d) =>
-    "(import " + d.names.map((n) => n.name).join(" ") + " " + d.from + ")"
+    "(import " + (d.namespace ? "* as " + d.namespace.name : d.names.map((n) => n.name).join(" ")) + " " +
+    d.from + ")"
   );
   return imports.concat(prog.body.map(st)).join("\n");
 }
@@ -305,6 +306,8 @@ Deno.test("named imports and exported declarations", () => {
     p('import { a, b, } from "./m.ts";\nimport {} from "../n.ts";\nexport const x = a;'),
     "(import a b ./m.ts)\n(import  ../n.ts)\n(export const x a)",
   );
+  assertEquals(p('import * as m from "./m.ts";'), "(import * as m ./m.ts)");
+  assertEquals(p("let x: m.T = y;"), "(let x:m.T y)");
   assertEquals(p("export function f(): void {}"), "(export function f ():void )");
   assertEquals(
     p("export interface I { n: number }\nexport type T = I;"),
@@ -313,7 +316,7 @@ Deno.test("named imports and exported declarations", () => {
   for (
     const src of [
       'import x from "./m.ts";',
-      'import * as m from "./m.ts";',
+      'import * from "./m.ts";',
       'import { a as b } from "./m.ts";',
       'import type { A } from "./m.ts";',
       'import { type A } from "./m.ts";',

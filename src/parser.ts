@@ -265,8 +265,15 @@ function parsePrimaryType(st: ParseState): TypeNode {
     }
     if (!RESERVED.includes(n) && !UNSUPPORTED_TYPE_NAMES.includes(n)) {
       st.i += 1;
-      if (isPunct(st, "<")) err(st, cur(st).pos, "generics are not supported");
-      return { kind: "TRef", name: n, pos: t.pos };
+      let qualifier: string | undefined = undefined;
+      let name = n;
+      if (isPunct(st, ".")) {
+        st.i += 1;
+        qualifier = n;
+        name = bindingName(st);
+      }
+      if (!st.failed && isPunct(st, "<")) err(st, cur(st).pos, "generics are not supported");
+      return { kind: "TRef", name: name, qualifier: qualifier, pos: t.pos };
     }
   }
   err(st, t.pos, "unsupported type: " + describe(t));
@@ -1225,16 +1232,29 @@ function parseTypeDecl(st: ParseState): TypeDecl {
   };
 }
 
-// `import { a, b } from "./m.ts";`. Precondition: the current token is `import`.
+// `import { a, b } from "./m.ts";` or `import * as m from "./m.ts";`. Precondition: the current token
+// is `import`.
 function parseImport(st: ParseState): ImportDecl {
   const pos = cur(st).pos;
   st.i += 1;
   if (isKeyword(st, "type")) err(st, cur(st).pos, "type-only imports are not supported");
+  const names: ImportName[] = [];
+  let namespace: ImportName | undefined = undefined;
+  if (!st.failed && isPunct(st, "*")) {
+    st.i += 1;
+    if (!st.failed && !isKeyword(st, "as")) {
+      err(st, cur(st).pos, "expected 'as' but found " + describe(cur(st)));
+    }
+    if (!st.failed) st.i += 1;
+    const t = cur(st);
+    const name = bindingName(st);
+    namespace = { name: name, pos: t.pos };
+    return importFrom(st, names, namespace, pos);
+  }
   if (!st.failed && !isPunct(st, "{")) {
-    err(st, cur(st).pos, 'only named imports are supported (import { a } from "./m.ts";)');
+    err(st, cur(st).pos, 'only named and namespace imports are supported (import { a } from "./m.ts";)');
   }
   if (!st.failed) st.i += 1;
-  const names: ImportName[] = [];
   while (!st.failed && !isPunct(st, "}")) {
     const t = cur(st);
     if (t.kind === "ident" && t.text === "type" && next(st).kind === "ident") {
@@ -1246,6 +1266,16 @@ function parseImport(st: ParseState): ImportDecl {
     if (!isPunct(st, "}")) expectPunct(st, ",");
   }
   expectPunct(st, "}");
+  return importFrom(st, names, namespace, pos);
+}
+
+// The `from "./m.ts";` part of an import declaration
+function importFrom(
+  st: ParseState,
+  names: ImportName[],
+  namespace: ImportName | undefined,
+  pos: number,
+): ImportDecl {
   if (!st.failed && !isKeyword(st, "from")) {
     err(st, cur(st).pos, "expected 'from' but found " + describe(cur(st)));
   }
@@ -1256,7 +1286,7 @@ function parseImport(st: ParseState): ImportDecl {
   }
   if (!st.failed) st.i += 1;
   expectSemicolon(st);
-  return { names: names, from: spec.value, fromPos: spec.pos, pos: pos };
+  return { names: names, namespace: namespace, from: spec.value, fromPos: spec.pos, pos: pos };
 }
 
 // `export` followed by a function, const, interface or type declaration. Precondition: the current

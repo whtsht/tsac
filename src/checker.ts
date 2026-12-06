@@ -31,7 +31,7 @@ import { Type, typeEquals, UNDEFINED, union } from "./types.ts";
 import { acceptsUndefined } from "./checker/call.ts";
 import { Cx, ModuleScope, report, Scope, TopCall } from "./checker/context.ts";
 import { newEnv } from "./checker/env.ts";
-import { newVarSym, predeclare } from "./checker/names.ts";
+import { declares, newVarSym, predeclare } from "./checker/names.ts";
 import { registerTypes, resolveType, resolveTypes } from "./checker/resolve.ts";
 import { checkIntrinsic } from "./checker/intrinsics.ts";
 import { checkStmt } from "./checker/stmt.ts";
@@ -156,7 +156,9 @@ export function check(modules: Module[], diags: Diag[]): TProgram {
     if (m !== undefined && scope !== undefined) {
       for (let j = 0; j < m.prog.imports.length; j++) {
         const d = m.prog.imports[j];
-        row.push(d !== undefined && (d.names.length === 0 || scope.used.has(j)));
+        row.push(
+          d !== undefined && ((d.names.length === 0 && d.namespace === undefined) || scope.used.has(j)),
+        );
       }
     }
     kept.push(row);
@@ -287,17 +289,6 @@ function checkProgram(
   return { prog: { funcs: funcs, main: main, globals: globals }, scopes: scopes };
 }
 
-// Whether stmts declare name at the top level, as a type if types is true and as a value otherwise;
-// only exported declarations count if exportedOnly is true
-function declares(stmts: Stmt[], name: string, types: boolean, exportedOnly: boolean): boolean {
-  for (const s of stmts) {
-    if (s.kind !== "TypeDecl" && s.kind !== "FuncDecl" && s.kind !== "VarDecl") continue;
-    if (s.name !== name || (s.kind === "TypeDecl") !== types) continue;
-    if (!exportedOnly || s.exported) return true;
-  }
-  return false;
-}
-
 // Checks the import declarations of module i, records the imported names and registers the imported
 // types. The imported values are registered by importValues once they are declared.
 function importNames(cx: Cx, modules: Module[], scopes: ModuleScope[], i: number): void {
@@ -311,6 +302,17 @@ function importNames(cx: Cx, modules: Module[], scopes: ModuleScope[], i: number
     const targetScope = scopes[m.deps[j] ?? -1];
     if (d === undefined || target === undefined || targetScope === undefined) continue;
     const from = target.prog.body;
+    const ns = d.namespace;
+    if (ns !== undefined) {
+      if (declares(m.prog.body, ns.name, true, false) || declares(m.prog.body, ns.name, false, false)) {
+        report(cx, ns.pos, "Import declaration conflicts with local declaration of '" + ns.name + "'.");
+      } else if (scope.imports.has(ns.name)) {
+        report(cx, ns.pos, "Duplicate identifier '" + ns.name + "'.");
+      } else {
+        scope.imports.set(ns.name, j);
+        scope.top.names.set(ns.name, { k: "ns", mod: targetScope, body: from, from: d.from });
+      }
+    }
     for (const n of d.names) {
       if (declares(m.prog.body, n.name, true, false) || declares(m.prog.body, n.name, false, false)) {
         report(cx, n.pos, "Import declaration conflicts with local declaration of '" + n.name + "'.");
@@ -345,6 +347,8 @@ function importValues(modules: Module[], scopes: ModuleScope[], i: number): void
   const scope = scopes[i];
   if (m === undefined || scope === undefined) return;
   for (const [name, j] of scope.imports) {
+    const decl = m.prog.imports[j];
+    if (decl !== undefined && decl.namespace !== undefined) continue;
     const d = m.deps[j] ?? -1;
     const target = modules[d];
     const targetScope = scopes[d];

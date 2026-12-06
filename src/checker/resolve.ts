@@ -24,6 +24,7 @@ import {
   UNKNOWN,
 } from "../types.ts";
 import { Cx, NEVER, report, TypeEntry } from "./context.ts";
+import { declares } from "./names.ts";
 
 // Names that tsc does not allow as interface or type alias names
 const BUILTIN_TYPE_NAMES: string[] = [
@@ -175,10 +176,25 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
   }
   if (t.kind === "TObject") return [{ k: "obj", obj: newObjType(cx, undefined, t) }];
   if (t.kind === "TRef") {
-    const entry = cx.mod.types.get(t.name);
-    if (entry === undefined) {
-      report(cx, t.pos, "Cannot find name '" + t.name + "'.");
-      return NUMBER;
+    let entry: TypeEntry | undefined = undefined;
+    if (t.qualifier === undefined) {
+      entry = cx.mod.types.get(t.name);
+      if (entry === undefined) {
+        report(cx, t.pos, "Cannot find name '" + t.name + "'.");
+        return NUMBER;
+      }
+    } else {
+      // A local variable does not hide a namespace import in a type
+      const ns = cx.mod.top.names.get(t.qualifier);
+      if (ns === undefined || ns.k !== "ns") {
+        report(cx, t.pos, "Cannot find namespace '" + t.qualifier + "'.");
+        return NUMBER;
+      }
+      if (declares(ns.body, t.name, true, true)) entry = ns.mod.types.get(t.name);
+      if (entry === undefined) {
+        report(cx, t.pos, "Namespace '\"" + ns.from + "\"' has no exported member '" + t.name + "'.");
+        return NUMBER;
+      }
     }
     if (entry.type !== undefined) return entry.type;
     if (entry.resolving) {

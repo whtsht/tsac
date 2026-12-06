@@ -1,4 +1,4 @@
-// tsac runtime: host operations, the intrinsic functions of src/sys.ts
+// tsac runtime: host operations, the intrinsic functions (src/checker/intrinsics.ts)
 // Declares pipe2, which creates pipes that are closed on exec
 #define _GNU_SOURCE
 #include "internal.h"
@@ -8,14 +8,31 @@
 #include <poll.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static int saved_argc;
 static char **saved_argv;
 
+// The time origin of performance.now(): the start of the process
+static struct timespec time_origin;
+
 void tsac_host_init(int argc, char **argv) {
   saved_argc = argc;
   saved_argv = argv;
+  clock_gettime(CLOCK_MONOTONIC, &time_origin);
+}
+
+double tsac_sys_now_micros(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return (double)(now.tv_sec - time_origin.tv_sec) * 1e6 + (double)(now.tv_nsec - time_origin.tv_nsec) / 1e3;
+}
+
+void tsac_sys_write(TsString *text) {
+  size_t len;
+  char *data = tsac_utf8_encode(text, &len);
+  tsac_out_bytes(data, len);
 }
 
 // The UTF-8 encoding of a path; NULL when it contains a NUL character, which no file name can contain

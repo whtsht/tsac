@@ -1,4 +1,5 @@
-// Intrinsic functions: the functions of src/sys.ts that depend on Deno. tsac compiles a function marked
+// Intrinsic functions: functions that depend on Deno, such as those of src/sys.ts and of the host module
+// of the benchmarks (benchmarks/awfy/host.ts). tsac compiles a function marked
 // `// @tsac-intrinsic` into a call to a runtime function (runtime/tsac.h, "Host operations") that
 // behaves as the body does under `deno run -A`. The declaration is accepted only if its tokens from
 // `function` to the closing brace equal those of the declaration below with the same name, so each
@@ -46,6 +47,16 @@ const INTRINSICS: IntrinsicDef[] = [
     name: "printErr",
     source: "function printErr(text: string): void { console.error(text); }",
     fn: "tsac_sys_print_err",
+  },
+  {
+    name: "write",
+    source: "function write(text: string): void { Deno.stdout.writeSync(new TextEncoder().encode(text)); }",
+    fn: "tsac_sys_write",
+  },
+  {
+    name: "nowMicros",
+    source: "function nowMicros(): number { return performance.now() * 1000; }",
+    fn: "tsac_sys_now_micros",
   },
   {
     name: "exit",

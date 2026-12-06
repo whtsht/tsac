@@ -12,7 +12,8 @@ export type TypeNode =
   // `left & right`; resolveTypeNode accepts only the form that selects members of a union
   | { kind: "TIntersect"; left: TypeNode; right: TypeNode; pos: number }
   // A reference to an interface or a type alias
-  | { kind: "TRef"; name: string; pos: number }
+  // qualifier is the namespace import of `ns.T`, undefined for a plain name
+  | { kind: "TRef"; name: string; qualifier: string | undefined; pos: number }
   | { kind: "TObject"; props: PropSig[]; pos: number }
   // Literal types: `"a"`, `1`, `-1`, `true`
   | { kind: "TStr"; value: string; pos: number }
@@ -161,6 +162,8 @@ export interface SwitchClause {
 // `import { a, b } from "./m.ts";` (from is the module specifier as written)
 export interface ImportDecl {
   names: ImportName[];
+  // The local name of `import * as name`; names is then empty
+  namespace: ImportName | undefined;
   from: string;
   fromPos: number;
   pos: number;

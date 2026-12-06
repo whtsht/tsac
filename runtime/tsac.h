@@ -286,7 +286,7 @@ void tsac_log_end(void);
 int tsac_format_number(double v, char *buf);
 
 // ---- Host operations ----
-// The intrinsic functions of src/sys.ts (see src/checker/intrinsics.ts). Each behaves as the body of
+// The intrinsic functions (see src/checker/intrinsics.ts). Each behaves as the body of
 // the TypeScript function does under `deno run -A`; the conditions that Deno's documentation leaves
 // open were measured with Deno 2.9.8. Paths and texts are converted to UTF-8 with U+FFFD in place of
 // a lone surrogate, and bytes are decoded as UTF-8 by the WHATWG decoder, which replaces each maximal
@@ -304,6 +304,11 @@ bool tsac_sys_write_text_file(TsString *path, TsString *text);
 TsArray *tsac_sys_args(void);
 // console.error with one string
 void tsac_sys_print_err(TsString *text);
+// Deno.stdout.writeSync(new TextEncoder().encode(text)): writes text without a newline. The bytes go
+// through the buffer of console.log, so the two keep their order.
+void tsac_sys_write(TsString *text);
+// performance.now() * 1000: microseconds since the start of the process, from the monotonic clock
+double tsac_sys_now_micros(void);
 // Deno.exit
 _Noreturn void tsac_sys_exit(double code);
 // Deno.cwd()

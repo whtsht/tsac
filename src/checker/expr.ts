@@ -26,6 +26,7 @@ import { afterAssign, checkIndex, checkMember, checkTarget } from "./access.ts";
 import { checkCall, rejectUnknown } from "./call.ts";
 import { checkCoalesce, checkConditional, condAsValue } from "./cond.ts";
 import {
+  Binding,
   Checked,
   coerce,
   coerceTo,
@@ -60,12 +61,30 @@ function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
     }
     return errorResult();
   }
+  return checkBinding(cx, b, name, isImported(cx, name), pos, env);
+}
+
+// A reference to the binding b, written as text (a name, or `ns.name` for a member of a namespace
+// import). imported tells whether the binding comes from another module.
+export function checkBinding(
+  cx: Cx,
+  b: Binding,
+  text: string,
+  imported: boolean,
+  pos: number,
+  env: Env,
+): Checked {
+  const name = text;
   if (b.k === "func") {
     report(cx, pos, "functions cannot be used as values (not supported)");
     return errorResult();
   }
+  if (b.k === "ns") {
+    report(cx, pos, "a namespace import can only be used to read its members ('" + text + ".name')");
+    return errorResult();
+  }
   const sym = b.sym;
-  if (!sym.ready && isImported(cx, name)) {
+  if (!sym.ready && imported) {
     report(
       cx,
       pos,

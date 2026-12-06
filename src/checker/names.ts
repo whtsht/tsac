@@ -1,8 +1,53 @@
 // Scopes and variable symbols.
 
-import { Stmt } from "../ast.ts";
+import { Expr, Stmt } from "../ast.ts";
 import { VarSym } from "../tir.ts";
 import { Binding, Cx, NEVER, report, Scope } from "./context.ts";
+
+// Whether stmts declare name at the top level, as a type if types is true and as a value otherwise;
+// only exported declarations count if exportedOnly is true
+export function declares(stmts: Stmt[], name: string, types: boolean, exportedOnly: boolean): boolean {
+  for (const s of stmts) {
+    if (s.kind !== "TypeDecl" && s.kind !== "FuncDecl" && s.kind !== "VarDecl") continue;
+    if (s.name !== name || (s.kind === "TypeDecl") !== types) continue;
+    if (!exportedOnly || s.exported) return true;
+  }
+  return false;
+}
+
+// The binding of `ns.name` when e is that expression and ns is a namespace import: the value that the
+// module exports as name. Reports an error and returns undefined when there is no such value. Returns
+// undefined without a report, and sets isNamespace to false, when the object of e is not a namespace.
+export interface NamespaceMember {
+  isNamespace: boolean;
+  binding: Binding | undefined;
+}
+
+export function namespaceMember(cx: Cx, e: Expr & { kind: "Member" }): NamespaceMember {
+  const obj = e.object;
+  if (obj.kind !== "Ident") return { isNamespace: false, binding: undefined };
+  const ns = lookup(cx, obj.name);
+  if (ns === undefined || ns.k !== "ns") return { isNamespace: false, binding: undefined };
+  if (!declares(ns.body, e.name, false, true)) {
+    report(
+      cx,
+      e.pos,
+      "Property '" + e.name + "' does not exist on type 'typeof import(\"" + ns.from + "\")'.",
+    );
+    return { isNamespace: true, binding: undefined };
+  }
+  const b = ns.mod.top.names.get(e.name);
+  if (b === undefined) {
+    report(
+      cx,
+      e.pos,
+      "'" + obj.name + "." + e.name + "' is read before the module that declares it has been " +
+        "evaluated (JavaScript throws a ReferenceError; in an import cycle, a module can be evaluated " +
+        "before a module it imports)",
+    );
+  }
+  return { isNamespace: true, binding: b };
+}
 
 // Finds the binding of name. A reference to an imported binding marks its import declaration as
 // used (ModuleScope.used).

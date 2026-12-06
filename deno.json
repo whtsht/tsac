@@ -13,9 +13,10 @@
     "lineWidth": 110
   },
   "tasks": {
-    "test": "deno test -A tests/unit && deno run -A tests/runner.ts",
+    "test": "deno test -A tests/unit && deno run -A tests/runner.ts && deno run -A tests/selfhost.ts",
     "test:unit": "deno test -A tests/unit",
-    "test:e2e": "deno run -A tests/runner.ts"
+    "test:e2e": "deno run -A tests/runner.ts",
+    "test:selfhost": "deno run -A tests/selfhost.ts"
   },
   "exclude": ["out/"]
 }

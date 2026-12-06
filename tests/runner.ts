@@ -18,37 +18,13 @@
 // A subdirectory of these directories is one test of a program with several modules; its main.ts is the
 // entry module (and holds the headers of a reject test).
 
-const root = new URL("..", import.meta.url).pathname;
+import { listTests, root, run, runJobs } from "./common.ts";
+
 const outDir = root + "out/tests/";
-
-interface Outcome {
-  code: number;
-  stdout: string;
-  stderr: string;
-}
-
-async function run(cmd: string, args: string[]): Promise<Outcome> {
-  const out = await new Deno.Command(cmd, { args: args, cwd: root, env: { NO_COLOR: "1" } }).output();
-  const dec = new TextDecoder();
-  return { code: out.code, stdout: dec.decode(out.stdout), stderr: dec.decode(out.stderr) };
-}
 
 function exceptionKind(stderr: string): string {
   const m = /Uncaught (?:\(in promise\) )?(\w+)/.exec(stderr);
   return m === null ? "" : (m[1] ?? "");
-}
-
-function listTests(dir: string): string[] {
-  const files: string[] = [];
-  try {
-    for (const e of Deno.readDirSync(root + dir)) {
-      if (e.isFile && e.name.endsWith(".ts")) files.push(dir + "/" + e.name);
-      if (e.isDirectory) files.push(dir + "/" + e.name + "/main.ts");
-    }
-  } catch {
-    return [];
-  }
-  return files.sort();
 }
 
 async function testCast(file: string): Promise<string[]> {
@@ -129,20 +105,8 @@ async function main(): Promise<void> {
   for (const f of listTests("tests/throw")) jobs.push({ file: f, run: () => testRun(f, true) });
   for (const f of listTests("tests/cast")) jobs.push({ file: f, run: () => testCast(f) });
   for (const f of listTests("tests/reject")) jobs.push({ file: f, run: () => testReject(f) });
-  const results: { file: string; errors: string[] }[] = [];
-  let next = 0;
-  const workers: Promise<void>[] = [];
-  for (let w = 0; w < 8; w++) {
-    workers.push((async () => {
-      while (next < jobs.length) {
-        const job = jobs[next];
-        next += 1;
-        if (job === undefined) break;
-        results.push({ file: job.file, errors: await job.run() });
-      }
-    })());
-  }
-  await Promise.all(workers);
+  const errors = await runJobs(jobs.map((j) => j.run), 8);
+  const results = jobs.map((j, i) => ({ file: j.file, errors: errors[i] ?? [] }));
   results.sort((a, b) => a.file < b.file ? -1 : 1);
   let failed = 0;
   for (const r of results) {

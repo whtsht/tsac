@@ -58,7 +58,15 @@ export function newFuncSym(
   }
   let out: Type | undefined = undefined;
   if (ret !== undefined && !(ret.kind === "TPrim" && ret.name === "void")) out = resolveType(cx, ret);
-  return { name: name, params: syms, required: required, ret: out, cname: cname, vslot: undefined };
+  return {
+    name: name,
+    params: syms,
+    required: required,
+    ret: out,
+    cname: cname,
+    vslot: undefined,
+    env: undefined,
+  };
 }
 
 // The instance type of class c of the current module, once its type is resolved

@@ -98,6 +98,18 @@ uint32_t tsac_shape_offset(const TsShape *shape, uint32_t name);
 
 typedef struct TsMap TsMap;
 
+// A function value. The generated code defines, for each arrow function that captures values, a struct
+// that starts with this member and holds the captured values. fn points to the C function, which takes the
+// function value as its first parameter; the generated code casts fn to the type of that function before
+// calling it.
+typedef struct TsFunc {
+  void (*fn)(void);
+} TsFunc;
+
+// Allocates a function value of size bytes calling fn; the caller stores the captured values.
+// has_pointers tells whether a captured value is a pointer that the garbage collector must scan.
+TsFunc *tsac_func_new(size_t size, void (*fn)(void), bool has_pointers);
+
 // Value of a type whose members have different representations (a union such as
 // `number | undefined`). The tag tells which payload member is valid; for TSAC_TAG_UNDEFINED none is.
 typedef struct TsValue {
@@ -109,6 +121,7 @@ typedef struct TsValue {
     TsArray *arr;
     TsObject *obj;
     TsMap *map;
+    TsFunc *fn;
   } u;
 } TsValue;
 
@@ -123,6 +136,7 @@ typedef struct TsValue {
 // A hole: an index below the length of an array that has no element. Holes are stored only in arrays
 // whose elements are TsValue (element types that include undefined); reading one gives undefined.
 #define TSAC_TAG_HOLE 8u
+#define TSAC_TAG_FUNCTION 9u
 
 #define TSAC_UNDEFINED ((TsValue){TSAC_TAG_UNDEFINED, {.num = 0}})
 #define TSAC_NULL ((TsValue){TSAC_TAG_NULL, {.num = 0}})
@@ -135,6 +149,7 @@ static inline TsValue tsac_box_str(TsString *v) { return (TsValue){TSAC_TAG_STRI
 static inline TsValue tsac_box_arr(TsArray *v) { return (TsValue){TSAC_TAG_ARRAY, {.arr = v}}; }
 static inline TsValue tsac_box_obj(TsObject *v) { return (TsValue){TSAC_TAG_OBJECT, {.obj = v}}; }
 static inline TsValue tsac_box_map(TsMap *v) { return (TsValue){TSAC_TAG_MAP, {.map = v}}; }
+static inline TsValue tsac_box_fn(TsFunc *v) { return (TsValue){TSAC_TAG_FUNCTION, {.fn = v}}; }
 
 // parseInt(s, radix); radix is 0 when omitted
 double tsac_parse_int(TsString *s, double radix);

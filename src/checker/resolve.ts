@@ -9,6 +9,7 @@ import {
   boolLit,
   derivesFrom,
   findProp,
+  FnParam,
   mapOf,
   NULL,
   NUMBER,
@@ -278,6 +279,19 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
     return mapOf(key, value);
   }
   if (t.kind === "TObject") return [{ k: "obj", obj: newObjType(cx, undefined, t, false) }];
+  if (t.kind === "TFunc") {
+    // tsc resolves the types of a function type lazily, like array element types
+    cx.arrayDepth += 1;
+    const params: FnParam[] = [];
+    for (const p of t.params) {
+      if (p.optional) report(cx, p.pos, "optional parameters of function types are not supported yet");
+      params.push({ name: p.name, type: resolveTypeNode(cx, p.type) });
+    }
+    const r = t.ret;
+    const ret = r.kind === "TPrim" && r.name === "void" ? undefined : resolveTypeNode(cx, r);
+    cx.arrayDepth -= 1;
+    return [{ k: "fn", params: params, ret: ret }];
+  }
   if (t.kind === "TRef") {
     let entry: TypeEntry | undefined = undefined;
     if (t.qualifier === undefined) {

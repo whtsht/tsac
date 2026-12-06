@@ -3,6 +3,7 @@
 import { Expr, Stmt } from "../ast.ts";
 import { VarSym } from "../tir.ts";
 import { Binding, Cx, NEVER, report, Scope } from "./context.ts";
+import { captureVar } from "./closure.ts";
 
 // Whether stmts declare name at the top level, as a type if types is true and as a value otherwise (a
 // class declares both); only exported declarations count if exportedOnly is true
@@ -51,19 +52,37 @@ export function namespaceMember(cx: Cx, e: Expr & { kind: "Member" }): Namespace
 }
 
 // Finds the binding of name. A reference to an imported binding marks its import declaration as
-// used (ModuleScope.used).
+// used (ModuleScope.used). A variable declared outside of the arrow functions whose bodies contain the
+// reference is captured (see captureVar).
 export function lookup(cx: Cx, name: string): Binding | undefined {
   let s: Scope | undefined = cx.scope;
+  let crossed = 0;
   while (s !== undefined) {
     const b = s.names.get(name);
     if (b !== undefined) {
       const decl = s.parent === undefined ? cx.mod.imports.get(name) : undefined;
       if (decl !== undefined) cx.mod.used.set(decl, true);
+      if (crossed > 0 && b.k === "var") return captureVar(cx, b, crossed);
       return b;
     }
+    const c = cx.closures[cx.closures.length - 1 - crossed];
+    if (c !== undefined && c.scope === s) crossed += 1;
     s = s.parent;
   }
   return undefined;
+}
+
+// The number of arrow functions whose bodies contain the reference to name and do not declare name
+export function closuresCrossed(cx: Cx, name: string): number {
+  let s: Scope | undefined = cx.scope;
+  let crossed = 0;
+  while (s !== undefined) {
+    if (s.names.has(name)) return crossed;
+    const c = cx.closures[cx.closures.length - 1 - crossed];
+    if (c !== undefined && c.scope === s) crossed += 1;
+    s = s.parent;
+  }
+  return crossed;
 }
 
 export function isImported(cx: Cx, name: string): boolean {
@@ -100,7 +119,7 @@ export function newVarSym(
 }
 
 // tsc's isConstantVariable, or a parameter or `let` variable for which isSymbolAssigned is false
-function isConstantSym(cx: Cx, sym: VarSym): boolean {
+export function isConstantSym(cx: Cx, sym: VarSym): boolean {
   return sym.isConst || !cx.assigned.has("" + sym.declPos);
 }
 

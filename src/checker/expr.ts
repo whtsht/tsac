@@ -45,7 +45,8 @@ import {
 import { varType } from "./env.ts";
 import { checkArrayLit, checkObjectLit } from "./literal.ts";
 import { checkNew } from "./map.ts";
-import { isImported, lookup } from "./names.ts";
+import { closuresCrossed, isImported, lookup } from "./names.ts";
+import { checkArrow, uncapturedMessage } from "./closure.ts";
 import { invarianceNote, layoutOf, resolveType } from "./resolve.ts";
 
 function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
@@ -116,6 +117,13 @@ export function checkBinding(
     return errorResult();
   }
   const sym = b.sym;
+  if (cx.closures.length > 0) {
+    const message = uncapturedMessage(cx, sym, closuresCrossed(cx, text), text);
+    if (message !== undefined) {
+      report(cx, pos, message);
+      return errorResult();
+    }
+  }
   if (!sym.ready && imported) {
     report(cx, pos, notEvaluatedMessage(text));
     return errorResult();
@@ -124,10 +132,11 @@ export function checkBinding(
     report(cx, pos, "Block-scoped variable '" + text + "' used before its declaration.");
     return errorResult();
   }
-  if (sym.isTopLevel && cx.func !== undefined) {
+  // The C function of an arrow function in the top-level code reads top-level variables as globals
+  if (sym.isTopLevel && (cx.func !== undefined || cx.closures.length > 0)) {
     // A const cannot be assigned, so calls cannot change its value; a let would need the narrowing
     // of the top-level code to be discarded at calls, which tsc does not do
-    if (!sym.isConst) {
+    if (!sym.isConst && cx.func !== undefined) {
       report(cx, pos, "referencing top-level 'let' variables from functions is not supported yet");
       return errorResult();
     }
@@ -153,6 +162,7 @@ function toStr(cx: Cx, r: Checked, pos: number): TExpr {
   if (hasMember(r.ty, "arr")) report(cx, pos, "converting an array to a string is not supported");
   if (hasMember(r.ty, "obj")) report(cx, pos, "converting an object to a string is not supported");
   if (hasMember(r.ty, "map")) report(cx, pos, "converting a Map to a string is not supported");
+  if (hasMember(r.ty, "fn")) report(cx, pos, "converting a function to a string is not supported");
   return { k: "tostr", e: r.e };
 }
 
@@ -167,6 +177,7 @@ export function checkValue(cx: Cx, e: Expr, env: Env, expected: Type | undefined
   if (u.kind === "Binary" && u.op === "??") return checkCoalesce(cx, u, env, expected);
   if (u.kind === "Cond") return checkConditional(cx, u, env, expected);
   if (u.kind === "New") return checkNew(cx, u, env, expected);
+  if (u.kind === "Arrow") return checkArrow(cx, u, env, expected);
   return checkExpr(cx, e, env, false);
 }
 
@@ -367,6 +378,8 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return checkConditional(cx, e, env, undefined);
     case "New":
       return checkNew(cx, e, env, undefined);
+    case "Arrow":
+      return checkArrow(cx, e, env, undefined);
     case "As": {
       const target = resolveType(cx, e.type);
       // As in tsc, the operand of a type assertion has the target as its contextual type
@@ -384,6 +397,7 @@ function memberTag(m: Member): number {
   if (m.k === "str") return 3;
   if (m.k === "arr") return 4;
   if (m.k === "map") return 6;
+  if (m.k === "fn") return 9;
   return 5;
 }
 
@@ -421,6 +435,10 @@ function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
   if (failed(r)) return rejected;
   if (mentionsObject(r.ty) || mentionsObject(target)) {
     report(cx, pos, "'as' with object types other than classes, or with Map types, is not supported yet");
+    return rejected;
+  }
+  if (mentionsFn(r.ty) || mentionsFn(target)) {
+    report(cx, pos, "'as' with function types is not supported yet");
     return rejected;
   }
   const source = widen(r.ty);
@@ -543,6 +561,13 @@ function mentionsObject(t: Type): boolean {
 function classInArrays(t: Type): boolean {
   for (const m of t) {
     if (m.k === "arr" && (hasMember(m.elem, "obj") || classInArrays(m.elem))) return true;
+  }
+  return false;
+}
+
+function mentionsFn(t: Type): boolean {
+  for (const m of t) {
+    if (m.k === "fn" || (m.k === "arr" && mentionsFn(m.elem))) return true;
   }
   return false;
 }

@@ -28,13 +28,22 @@ export type Member =
   | { k: "arr"; elem: Type }
   | { k: "map"; key: Type; value: Type }
   | { k: "obj"; obj: ObjType }
+  // A function type; ret undefined means void
+  | { k: "fn"; params: FnParam[]; ret: Type | undefined }
   | { k: "null" }
   | { k: "undef" }
   | { k: "unknown" };
 
-type MemberKind = "num" | "bool" | "str" | "arr" | "map" | "obj" | "null" | "undef" | "unknown";
+type MemberKind = "num" | "bool" | "str" | "arr" | "map" | "obj" | "fn" | "null" | "undef" | "unknown";
 
 export type Type = Member[];
+
+// A parameter of a function type. The name only appears in printed types; function types are related by
+// their parameter types.
+export interface FnParam {
+  name: string;
+  type: Type;
+}
 
 interface Prop {
   name: string;
@@ -386,9 +395,10 @@ function memberOrder(m: Member): number {
   if (m.k === "arr") return 6;
   if (m.k === "map") return 7;
   if (m.k === "obj") return 8;
-  if (m.k === "null") return 9;
-  if (m.k === "undef") return 10;
-  return 11;
+  if (m.k === "fn") return 9;
+  if (m.k === "null") return 10;
+  if (m.k === "undef") return 11;
+  return 12;
 }
 
 function memberEquals(a: Member, b: Member): boolean {
@@ -398,7 +408,24 @@ function memberEquals(a: Member, b: Member): boolean {
   if (a.k === "arr" && b.k === "arr") return typeEquals(a.elem, b.elem);
   if (a.k === "map" && b.k === "map") return typeEquals(a.key, b.key) && typeEquals(a.value, b.value);
   if (a.k === "obj" && b.k === "obj") return objRelated(a.obj, b.obj, "same");
+  if (a.k === "fn" && b.k === "fn") return fnEquals(a, b);
   return a.k === b.k && (a.k === "null" || a.k === "undef" || a.k === "unknown");
+}
+
+// Function types are related only by identity of their parameter and return types. tsc relates
+// parameter types contravariantly, but parameters of different representations would need a
+// converting function.
+function fnEquals(a: Member & { k: "fn" }, b: Member & { k: "fn" }): boolean {
+  if (a.params.length !== b.params.length) return false;
+  for (let i = 0; i < a.params.length; i++) {
+    const p = a.params[i];
+    const q = b.params[i];
+    if (p === undefined || q === undefined || !typeEquals(p.type, q.type)) return false;
+  }
+  const r = a.ret;
+  const t = b.ret;
+  if (r === undefined || t === undefined) return r === t;
+  return typeEquals(r, t);
 }
 
 function isBaseMember(m: Member): boolean {
@@ -416,7 +443,9 @@ function compareMembers(a: Member, b: Member): number {
   if (a.k === "str" && b.k === "str" && a.lit !== undefined && b.lit !== undefined) {
     return a.lit < b.lit ? -1 : a.lit > b.lit ? 1 : 0;
   }
-  if ((a.k === "arr" && b.k === "arr") || (a.k === "map" && b.k === "map")) {
+  if (
+    (a.k === "arr" && b.k === "arr") || (a.k === "map" && b.k === "map") || (a.k === "fn" && b.k === "fn")
+  ) {
     const x = typeToString([a]);
     const y = typeToString([b]);
     return x < y ? -1 : x > y ? 1 : 0;
@@ -521,6 +550,7 @@ function memberAssignable(m: Member, t: Type): boolean {
     if (m.k === "arr" && x.k === "arr" && typeEquals(m.elem, x.elem)) return true;
     if (m.k === "map" && x.k === "map" && memberEquals(m, x)) return true;
     if (m.k === "obj" && x.k === "obj" && objRelated(m.obj, x.obj, "eq")) return true;
+    if (m.k === "fn" && x.k === "fn" && fnEquals(m, x)) return true;
     if (m.k === "null" && x.k === "null") return true;
     if (m.k === "undef" && x.k === "undef") return true;
   }
@@ -541,7 +571,7 @@ export function widen(t: Type): Type {
     if (m.k === "num") out.push({ k: "num", lit: undefined });
     else if (m.k === "str") out.push({ k: "str", lit: undefined });
     else if (
-      m.k === "arr" || m.k === "map" || m.k === "obj" || m.k === "null" || m.k === "undef" ||
+      m.k === "arr" || m.k === "map" || m.k === "obj" || m.k === "fn" || m.k === "null" || m.k === "undef" ||
       m.k === "unknown"
     ) {
       out.push(m);
@@ -565,6 +595,7 @@ function membersComparable(a: Member, b: Member): boolean {
   if (a.k === "obj" && b.k === "obj") {
     return objRelated(a.obj, b.obj, "covariant") || objRelated(b.obj, a.obj, "covariant");
   }
+  if (a.k === "fn" && b.k === "fn") return fnEquals(a, b);
   return a.k === b.k && (a.k === "null" || a.k === "undef");
 }
 
@@ -630,7 +661,7 @@ function isTruthyMember(m: Member): boolean | undefined {
   if (m.k === "unknown") return undefined;
   if (m.k === "bool") return m.lit;
   if (m.k === "str") return m.lit === undefined ? undefined : m.lit.length > 0;
-  if (m.k === "arr" || m.k === "map" || m.k === "obj") return true;
+  if (m.k === "arr" || m.k === "map" || m.k === "obj" || m.k === "fn") return true;
   if (m.lit === undefined) return undefined;
   return m.lit !== 0 && m.lit === m.lit;
 }
@@ -650,6 +681,7 @@ function typeofName(m: Member): string {
   if (m.k === "bool") return "boolean";
   if (m.k === "str") return "string";
   if (m.k === "undef") return "undefined";
+  if (m.k === "fn") return "function";
   return "object";
 }
 
@@ -788,7 +820,7 @@ function membersToString(t: Type, aliases: string[]): string {
   for (const m of t) {
     if (m.k !== "arr") continue;
     const elem = typeToString(m.elem);
-    parts.push(elem.includes(" | ") ? "(" + elem + ")[]" : elem + "[]");
+    parts.push(elem.includes(" | ") || isFnType(m.elem) ? "(" + elem + ")[]" : elem + "[]");
   }
   for (const m of t) {
     if (m.k === "map") parts.push("Map<" + typeToString(m.key) + ", " + typeToString(m.value) + ">");
@@ -797,9 +829,26 @@ function membersToString(t: Type, aliases: string[]): string {
   for (const m of t) {
     if (m.k === "obj") parts.push(objToString(m.obj));
   }
+  // tsc writes a function type in a union with parentheses
+  for (const m of t) {
+    if (m.k === "fn") parts.push(t.length + aliases.length > 1 ? "(" + fnToString(m) + ")" : fnToString(m));
+  }
   if (hasMember(t, "null")) parts.push("null");
   if (hasMember(t, "undef")) parts.push("undefined");
   return parts.join(" | ");
+}
+
+function isFnType(t: Type): boolean {
+  const only = t[0];
+  return t.length === 1 && only !== undefined && only.k === "fn";
+}
+
+// A function type as tsc prints it: `(x: number, y: string) => void`
+function fnToString(m: Member & { k: "fn" }): string {
+  const params: string[] = [];
+  for (const p of m.params) params.push(p.name + ": " + typeToString(p.type));
+  const ret = m.ret;
+  return "(" + params.join(", ") + ") => " + (ret === undefined ? "void" : typeToString(ret));
 }
 
 // The anonymous object types whose properties are being printed. A property can refer to part of the

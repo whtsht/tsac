@@ -1,6 +1,6 @@
-// Calls of functions (including namespace members and intrinsic functions), of console.log, Math
-// functions, String.fromCharCode and parseInt, and of methods of strings, arrays and classes. Also
-// `new Array`.
+// Calls of functions (including namespace members and intrinsic functions), of function values, of
+// console.log, Math functions, String.fromCharCode and parseInt, and of methods of strings, arrays and
+// classes. Also `new Array`.
 
 import { Expr } from "../ast.ts";
 import { FuncSym, MathFn, repOfType, StrFn, strFnRep, TExpr, VarSym } from "../tir.ts";
@@ -10,11 +10,13 @@ import {
   assignable,
   BOOLEAN,
   findProp,
+  FnParam,
   hasMember,
   isNumberType,
   NUMBER,
   STRING,
   Type,
+  typeEquals,
   typeToString,
   UNDEFINED,
   union,
@@ -40,6 +42,7 @@ import { checkMapMethod } from "./map.ts";
 import { holesAllowed } from "./access.ts";
 import { checkStaticCall, classNamed, classOf, findMethod, reportMisplacedSuper } from "./class.ts";
 import { lookup, namespaceMember } from "./names.ts";
+import { checkFnCall, onlyFn } from "./closure.ts";
 import { invarianceNote, resolveType } from "./resolve.ts";
 
 function isBuiltinObject(cx: Cx, e: Expr, name: string): boolean {
@@ -120,13 +123,9 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     if (ns.binding === undefined) return errorResult();
     b = ns.binding;
   } else if (callee.kind !== "Ident") {
-    report(
-      cx,
-      callee.pos,
-      "only calls of declared functions and of methods are supported (calling a function value is not " +
-        "supported)",
-    );
-    return errorResult();
+    const f = checkExpr(cx, callee, env, false);
+    if (failed(f)) return errorResult();
+    return checkFnCall(cx, f, e.args, e.pos, env);
   } else if (callee.name === "super") {
     reportMisplacedSuper(cx, callee.pos);
     return errorResult();
@@ -136,6 +135,11 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
       report(cx, callee.pos, "Cannot find name '" + callee.name + "'.");
       return errorResult();
     }
+  }
+  if (b.k === "var") {
+    const f = checkExpr(cx, callee, env, false);
+    if (failed(f)) return errorResult();
+    return checkFnCall(cx, f, e.args, e.pos, env);
   }
   if (b.k !== "func") {
     report(cx, callee.pos, "This expression is not callable.");
@@ -248,7 +252,7 @@ function checkClassMethodCall(
 
 function isPrimitiveType(t: Type): boolean {
   for (const m of t) {
-    if (m.k === "arr" || m.k === "map" || m.k === "obj" || m.k === "unknown") return false;
+    if (m.k === "arr" || m.k === "map" || m.k === "obj" || m.k === "fn" || m.k === "unknown") return false;
   }
   return true;
 }
@@ -422,6 +426,7 @@ function checkArrayMethod(
     invalidateElements(cx, env);
     return { e: { k: "arrfn", fn: "pop", elem: rep, args: args }, ty: union(elem, UNDEFINED), rep: "val" };
   }
+  if (name === "forEach") return checkForEach(cx, e, obj, elem, env);
   if (name === "concat") {
     const arrTy = arrayOf(elem);
     const a = onlyArg(cx, e, "concat");
@@ -467,6 +472,42 @@ function checkArrayMethod(
     };
   }
   return undefined;
+}
+
+// Array.prototype.forEach on an array with element type elem. tsc also accepts a second argument, the
+// value of `this` in the callback. The callback may declare fewer parameters than the value, the index
+// and the array, and may return a value, which is discarded.
+function checkForEach(cx: Cx, e: Expr & { kind: "Call" }, obj: Checked, elem: Type, env: Env): Checked {
+  const a = onlyArg(cx, e, "forEach");
+  if (a === undefined) return errorResult();
+  const params: FnParam[] = [
+    { name: "value", type: elem },
+    { name: "index", type: NUMBER },
+    { name: "array", type: arrayOf(elem) },
+  ];
+  const expected: Type = [{ k: "fn", params: params, ret: undefined }];
+  const r = checkValue(cx, a, env, expected);
+  if (failed(r)) return errorResult();
+  const ft = onlyFn(r.ty);
+  let ok = ft !== undefined && ft.params.length <= params.length;
+  if (ft !== undefined) {
+    for (let i = 0; i < ft.params.length; i++) {
+      const p = ft.params[i];
+      const q = params[i];
+      if (p === undefined || q === undefined || !typeEquals(p.type, q.type)) ok = false;
+    }
+  }
+  if (ft === undefined || !ok) {
+    report(
+      cx,
+      a.pos,
+      "Argument of type '" + typeToString(r.ty) + "' is not assignable to parameter of type '" +
+        typeToString(expected) + "'.",
+    );
+    return errorResult();
+  }
+  invalidateAll(cx, env);
+  return { e: { k: "foreach", elem: repOfType(elem), arr: obj.e, f: r.e, type: ft }, ty: NEVER, rep: "void" };
 }
 
 // new Array<T>(len), for an element type T that includes undefined: an array of len holes

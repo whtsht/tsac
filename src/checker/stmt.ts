@@ -546,3 +546,64 @@ function checkForOf(cx: Cx, s: Stmt & { kind: "ForOf" }, env: Env, out: TStmt[])
   }
   return l.after;
 }
+
+function hasReturn(stmts: Stmt[]): boolean {
+  for (const s of stmts) {
+    if (stmtHasReturn(s)) return true;
+  }
+  return false;
+}
+
+function stmtHasReturn(s: Stmt): boolean {
+  switch (s.kind) {
+    case "Return":
+      return true;
+    case "If":
+      return stmtHasReturn(s.then) || (s.else !== undefined && stmtHasReturn(s.else));
+    case "While":
+    case "For":
+    case "ForOf":
+      return stmtHasReturn(s.body);
+    case "Block":
+      return hasReturn(s.body);
+    case "Switch":
+      for (const c of s.clauses) {
+        if (hasReturn(c.body)) return true;
+      }
+      return false;
+    default:
+      return false;
+  }
+}
+
+// The end of the body stmts of a function with return type ret (undefined for void), reached with env.
+// tsc (checkAllCodePathsInNonVoidFunctionReturnOrThrow): a function returning exactly undefined needs no
+// return statement; otherwise one without any return statement must not reach its end, and one with
+// return statements may reach its end if its return type accepts undefined. In that case the return of
+// undefined is appended to body.
+export function checkFunctionEnd(
+  cx: Cx,
+  env: Env,
+  stmts: Stmt[],
+  ret: Type | undefined,
+  pos: number,
+  body: TStmt[],
+): void {
+  if (env.dead || ret === undefined) return;
+  const explicit = hasReturn(stmts);
+  if (typeEquals(ret, UNDEFINED) || (explicit && acceptsUndefined(ret))) {
+    body.push({ k: "return", e: { k: "undef" } });
+  } else if (!explicit) {
+    report(
+      cx,
+      pos,
+      "A function whose declared type is neither 'undefined', 'void', nor 'any' must return a value.",
+    );
+  } else {
+    report(
+      cx,
+      pos,
+      "Function lacks ending return statement and return type does not include 'undefined'.",
+    );
+  }
+}

@@ -27,8 +27,6 @@ import { ClassDecl, FuncDecl, Stmt } from "./ast.ts";
 import { Diag } from "./diag.ts";
 import { evaluationOrder, Module } from "./modules.ts";
 import { FuncSym, TFunc, TProgram, TStmt, VarSym } from "./tir.ts";
-import { typeEquals, UNDEFINED } from "./types.ts";
-import { acceptsUndefined } from "./checker/call.ts";
 import { Cx, ModuleScope, report, Scope, TopCall } from "./checker/context.ts";
 import { newEnv } from "./checker/env.ts";
 import { declares, declaresAny, predeclare } from "./checker/names.ts";
@@ -44,7 +42,7 @@ import {
 } from "./checker/class.ts";
 import { registerTypes, resolveTypes } from "./checker/resolve.ts";
 import { checkIntrinsic } from "./checker/intrinsics.ts";
-import { checkStmt } from "./checker/stmt.ts";
+import { checkFunctionEnd, checkStmt } from "./checker/stmt.ts";
 
 function declareFunction(cx: Cx, top: Scope, f: FuncDecl, cname: string): void {
   if (top.names.has(f.name)) {
@@ -52,35 +50,6 @@ function declareFunction(cx: Cx, top: Scope, f: FuncDecl, cname: string): void {
     return;
   }
   top.names.set(f.name, { k: "func", fn: newFuncSym(cx, f.name, f.params, f.ret, cname, undefined, f.pos) });
-}
-
-function hasReturn(stmts: Stmt[]): boolean {
-  for (const s of stmts) {
-    if (stmtHasReturn(s)) return true;
-  }
-  return false;
-}
-
-function stmtHasReturn(s: Stmt): boolean {
-  switch (s.kind) {
-    case "Return":
-      return true;
-    case "If":
-      return stmtHasReturn(s.then) || (s.else !== undefined && stmtHasReturn(s.else));
-    case "While":
-    case "For":
-    case "ForOf":
-      return stmtHasReturn(s.body);
-    case "Block":
-      return hasReturn(s.body);
-    case "Switch":
-      for (const c of s.clauses) {
-        if (hasReturn(c.body)) return true;
-      }
-      return false;
-    default:
-      return false;
-  }
 }
 
 // dir is the directory of the module (Module.dir)
@@ -143,28 +112,7 @@ function checkBody(cx: Cx, top: Scope, fn: FuncSym, stmts: Stmt[], pos: number):
     report(cx, pos, "Constructors for derived classes must contain a 'super' call.");
   }
   checkCtorEnd(cx, env, undefined);
-  // tsc (checkAllCodePathsInNonVoidFunctionReturnOrThrow): a function returning exactly undefined
-  // needs no return statement; otherwise one without any return statement must not reach its end,
-  // and one with return statements may reach its end if its return type accepts undefined
-  const ret = fn.ret;
-  if (!env.dead && ret !== undefined) {
-    const explicit = hasReturn(stmts);
-    if (typeEquals(ret, UNDEFINED) || (explicit && acceptsUndefined(ret))) {
-      body.push({ k: "return", e: { k: "undef" } });
-    } else if (!explicit) {
-      report(
-        cx,
-        pos,
-        "A function whose declared type is neither 'undefined', 'void', nor 'any' must return a value.",
-      );
-    } else {
-      report(
-        cx,
-        pos,
-        "Function lacks ending return statement and return type does not include 'undefined'.",
-      );
-    }
-  }
+  checkFunctionEnd(cx, env, stmts, fn.ret, pos, body);
   cx.scope = top;
   cx.func = undefined;
   cx.ret = undefined;
@@ -267,6 +215,8 @@ function checkProgram(
     invalidations: 0,
     classes: new Map(),
     ctor: undefined,
+    closures: [],
+    arrows: 0,
   };
   for (const i of order) {
     const m = modules[i];

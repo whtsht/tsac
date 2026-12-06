@@ -15,6 +15,8 @@ export type TypeNode =
   // qualifier is the namespace import of `ns.T`, undefined for a plain name
   | { kind: "TRef"; name: string; qualifier: string | undefined; pos: number }
   | { kind: "TObject"; props: PropSig[]; pos: number }
+  // A function type `(x: T) => R`
+  | { kind: "TFunc"; params: Param[]; ret: TypeNode; pos: number }
   // Literal types: `"a"`, `1`, `-1`, `true`
   | { kind: "TStr"; value: string; pos: number }
   | { kind: "TNum"; value: number; pos: number }
@@ -80,7 +82,24 @@ export type Expr =
   | { kind: "Index"; object: Expr; index: Expr; pos: number }
   | { kind: "As"; expr: Expr; type: TypeNode; pos: number }
   // `cond ? then : else`; pos is that of `?`
-  | { kind: "Cond"; cond: Expr; then: Expr; else: Expr; pos: number };
+  | { kind: "Cond"; cond: Expr; then: Expr; else: Expr; pos: number }
+  // An arrow function: body is the block of `(params) => { ... }`, and expr the expression of
+  // `(params) => expr`; exactly one of them is defined. ret is the return type annotation, if any.
+  | {
+    kind: "Arrow";
+    params: ArrowParam[];
+    ret: TypeNode | undefined;
+    body: Stmt[] | undefined;
+    expr: Expr | undefined;
+    pos: number;
+  };
+
+// A parameter of an arrow function; type is undefined without a type annotation
+export interface ArrowParam {
+  name: string;
+  type: TypeNode | undefined;
+  pos: number;
+}
 
 export interface VarDecl {
   kind: "VarDecl";

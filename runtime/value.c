@@ -17,6 +17,8 @@ bool tsac_val_eq(TsValue a, TsValue b) {
     return a.u.obj == b.u.obj;
   case TSAC_TAG_MAP:
     return a.u.map == b.u.map;
+  case TSAC_TAG_FUNCTION:
+    return a.u.fn == b.u.fn;
   default:
     return a.u.arr == b.u.arr;
   }
@@ -44,6 +46,7 @@ static TsString str_number = {6, {'n', 'u', 'm', 'b', 'e', 'r'}};
 static TsString str_boolean = {7, {'b', 'o', 'o', 'l', 'e', 'a', 'n'}};
 static TsString str_string = {6, {'s', 't', 'r', 'i', 'n', 'g'}};
 static TsString str_object = {6, {'o', 'b', 'j', 'e', 'c', 't'}};
+static TsString str_function = {8, {'f', 'u', 'n', 'c', 't', 'i', 'o', 'n'}};
 
 TsString *tsac_typeof(TsValue v) {
   switch (v.tag) {
@@ -55,6 +58,8 @@ TsString *tsac_typeof(TsValue v) {
     return &str_boolean;
   case TSAC_TAG_STRING:
     return &str_string;
+  case TSAC_TAG_FUNCTION:
+    return &str_function;
   default:
     return &str_object;
   }
@@ -128,6 +133,6 @@ TsString *tsac_str_from_val(TsValue v) {
   case TSAC_TAG_STRING:
     return v.u.str;
   default:
-    tsac_internal_error("string conversion of an array, an object or a map");
+    tsac_internal_error("string conversion of an array, an object, a map or a function");
   }
 }

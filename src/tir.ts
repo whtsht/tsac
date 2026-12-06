@@ -4,13 +4,16 @@
 
 import { Member, Narrowing, Type } from "./types.ts";
 
+export type FnMember = Member & { k: "fn" };
+
 // C representation of a value. "str" is a pointer to an immutable UTF-16 string (TsString *).
 // "arr" is a pointer to a mutable array (TsArray *) whose elements are stored unboxed in the
 // representation of the element type. "val" is a tagged value (TsValue), used for types whose
 // members have different representations, such as `number | undefined`. "obj" is a pointer to an
 // object (TsObject *), whose properties are stored unboxed in the representation of their types.
-// "map" is a pointer to a map (TsMap *), whose values are stored as tagged values.
-export type Rep = "f64" | "bool" | "str" | "arr" | "obj" | "map" | "val" | "void";
+// "map" is a pointer to a map (TsMap *), whose values are stored as tagged values. "fn" is a pointer to a
+// function value (TsFunc *).
+export type Rep = "f64" | "bool" | "str" | "arr" | "obj" | "map" | "fn" | "val" | "void";
 
 // Storage layout of objects: the properties in storage order with their representations. Every
 // object starts with a pointer to the shape of its layout. Objects with equal layouts (equal id)
@@ -57,7 +60,9 @@ export interface VarSym {
   // Declared type (annotation, or the widened type of the initializer for `let`)
   declared: Type;
   isConst: boolean;
-  // Functions can read top-level const variables but cannot reference top-level let variables yet
+  // Functions can read top-level const variables but cannot reference top-level let variables yet.
+  // Arrow functions in the top-level code can also read top-level let variables that are never assigned
+  // after their declaration.
   isTopLevel: boolean;
   // False until the declaration has been checked (detects use before declaration)
   ready: boolean;
@@ -85,6 +90,10 @@ export interface FuncSym {
   // method of the slot takes the C parameters of root; a method that declares fewer parameters than
   // root ignores the others.
   vslot: { index: number; root: FuncSym } | undefined;
+  // For the function of an arrow function: the variables of its body that hold the captured values.
+  // The values are stored after the function pointer in the function value, which the C function takes
+  // as its first parameter, and are copied into these variables when the function starts.
+  env: VarSym[] | undefined;
 }
 
 // The bitwise operators convert their operands to 32-bit integers with ToInt32. The shift count and
@@ -187,6 +196,16 @@ export type TExpr =
   // A call of method fn, whose receiver is args[0]. It runs the method in slot fn.vslot of the vtable of
   // the receiver's class: fn or a method that overrides it.
   | { k: "method"; fn: FuncSym; args: TExpr[] }
+  // An arrow function: a new function value whose C function is fn, with the body body, and whose
+  // captured values are caps, in the order of fn.env
+  | { k: "closure"; fn: FuncSym; caps: TExpr[]; body: TStmt[] }
+  // A call of the function value f with the parameter types and the return type of type; f is evaluated
+  // before the arguments
+  | { k: "fcall"; f: TExpr; type: FnMember; args: TExpr[] }
+  // Array.prototype.forEach: calls f, whose type takes the first type.params.length of the element, the
+  // index and the array, for each index below the length at the start that is still below the length and
+  // is not a hole. The array is evaluated before f.
+  | { k: "foreach"; elem: Rep; arr: TExpr; f: TExpr; type: FnMember }
   | { k: "log"; args: TExpr[] }
   | { k: "math"; fn: MathFn; args: TExpr[] };
 
@@ -301,6 +320,7 @@ function repOfMember(m: Member): Rep {
   if (m.k === "arr") return "arr";
   if (m.k === "obj") return "obj";
   if (m.k === "map") return "map";
+  if (m.k === "fn") return "fn";
   return "val";
 }
 
@@ -389,7 +409,12 @@ export function repOf(e: TExpr): Rep {
     case "call":
     case "method":
       return repOfType(e.fn.ret);
+    case "closure":
+      return "fn";
+    case "fcall":
+      return repOfType(e.type.ret);
     case "log":
+    case "foreach":
       return "void";
   }
 }
@@ -420,6 +445,8 @@ export function hasSideEffect(e: TExpr): boolean {
     case "update":
     case "call":
     case "method":
+    case "fcall":
+    case "foreach":
     case "log":
     // A string concatenation throws a RangeError when the result exceeds the maximum string length.
     case "append":
@@ -483,5 +510,8 @@ export function hasSideEffect(e: TExpr): boolean {
       return hasSideEffect(e.l) || hasSideEffect(e.r);
     case "math":
       return anySideEffect(e.args);
+    // The captured values are variables
+    case "closure":
+      return false;
   }
 }

@@ -18,6 +18,7 @@ import {
   ArithOp,
   ArrFn,
   ClassDesc,
+  FnMember,
   FuncSym,
   hasSideEffect,
   Layout,
@@ -48,6 +49,10 @@ interface EmitState {
   layoutDecls: string[];
   // Property name -> number used in shapes
   propNames: Map<string, number>;
+  // The C functions of the arrow functions whose function values the emitted code creates, with their
+  // bodies, in the order they were reached; done counts those already emitted
+  arrows: { fn: FuncSym; body: TStmt[] }[];
+  arrowsDone: number;
 }
 
 function cType(rep: Rep): string {
@@ -57,12 +62,13 @@ function cType(rep: Rep): string {
   if (rep === "arr") return "TsArray*";
   if (rep === "obj") return "TsObject*";
   if (rep === "map") return "TsMap*";
+  if (rep === "fn") return "TsFunc*";
   if (rep === "val") return "TsValue";
   return "void";
 }
 
 function hasPointers(rep: Rep): boolean {
-  return rep === "str" || rep === "arr" || rep === "obj" || rep === "map" || rep === "val";
+  return rep === "str" || rep === "arr" || rep === "obj" || rep === "map" || rep === "fn" || rep === "val";
 }
 
 // Suffix of the runtime functions specialized for a representation (tsac_box_num etc.)
@@ -73,6 +79,7 @@ function repName(rep: Rep): string {
   if (rep === "arr") return "arr";
   if (rep === "obj") return "obj";
   if (rep === "map") return "map";
+  if (rep === "fn") return "fn";
   return "val";
 }
 
@@ -81,6 +88,7 @@ function typeofRep(rep: Rep): string {
   if (rep === "f64") return "number";
   if (rep === "bool") return "boolean";
   if (rep === "str") return "string";
+  if (rep === "fn") return "function";
   return "object";
 }
 
@@ -91,6 +99,7 @@ function typeofTags(name: string): string[] {
   if (name === "boolean") return ["TSAC_TAG_BOOLEAN"];
   if (name === "string") return ["TSAC_TAG_STRING"];
   if (name === "object") return ["TSAC_TAG_ARRAY", "TSAC_TAG_OBJECT", "TSAC_TAG_MAP", "TSAC_TAG_NULL"];
+  if (name === "function") return ["TSAC_TAG_FUNCTION"];
   return [];
 }
 
@@ -107,6 +116,7 @@ function payload(rep: Rep): string {
   if (rep === "str") return "str";
   if (rep === "obj") return "obj";
   if (rep === "map") return "map";
+  if (rep === "fn") return "fn";
   return "arr";
 }
 
@@ -815,6 +825,28 @@ function expr(st: EmitState, e: TExpr): string {
       const s = sequence(st, e.args);
       return withDecls(s.decls, mathCall(e.fn, s.vals));
     }
+    case "closure":
+      return closure(st, e.fn, e.caps, e.body);
+    case "fcall": {
+      // The function value is evaluated once, before the arguments
+      const f = temp(st);
+      const s = sequence(st, e.args);
+      return "({ TsFunc* " + f + " = " + expr(st, e.f) + "; " + s.decls + "((" + fnPointerType(e.type) + ")" +
+        f + "->fn)(" + [f].concat(s.vals).join(", ") + "); })";
+    }
+    case "foreach": {
+      const a = temp(st);
+      const f = temp(st);
+      const n = temp(st);
+      const k = temp(st);
+      const args = [f, elemRef(a, e.elem, k), "(double)" + k, a].slice(0, e.type.params.length + 1);
+      // A hole is not an element, and the callback is not called for it
+      const hole = e.elem === "val" ? " || " + elemRef(a, e.elem, k) + ".tag == TSAC_TAG_HOLE" : "";
+      return "({ TsArray* " + a + " = " + expr(st, e.arr) + "; TsFunc* " + f + " = " + expr(st, e.f) +
+        "; uint32_t " + n + " = " + a + "->len; for (uint32_t " + k + " = 0; " + k + " < " + n + "; " + k +
+        "++) { if (" + k + " >= " + a + "->len" + hole + ") continue; ((" + fnPointerType(e.type) + ")" + f +
+        "->fn)(" + args.join(", ") + "); } })";
+    }
     case "log": {
       // All arguments are evaluated before anything is printed
       let code = "({ ";
@@ -833,6 +865,57 @@ function expr(st: EmitState, e: TExpr): string {
       return code + "tsac_log_end(); })";
     }
   }
+}
+
+// The C type of a pointer to the C function of a value of the function type
+function fnPointerType(type: FnMember): string {
+  const params = ["TsFunc*"];
+  for (const p of type.params) params.push(cType(repOfType(p.type)));
+  return cType(repOfType(type.ret)) + " (*)(" + params.join(", ") + ")";
+}
+
+// C struct holding the function pointer and the captured values of the function values of fn
+function envStruct(fn: FuncSym): string {
+  return "TsEnv_" + fn.cname;
+}
+
+// A new function value of the arrow function whose C function is fn. A function without captured values
+// has one static function value.
+function closure(st: EmitState, fn: FuncSym, caps: TExpr[], body: TStmt[]): string {
+  const env = fn.env ?? [];
+  let known = false;
+  for (const a of st.arrows) {
+    if (a.fn === fn) known = true;
+  }
+  if (!known) {
+    st.arrows.push({ fn: fn, body: body });
+    if (env.length === 0) {
+      st.layoutDecls.push("static TsFunc tsac_fn_" + fn.cname + " = {(void (*)(void))" + fn.cname + "};");
+    } else {
+      let members = "";
+      let i = 0;
+      for (const v of env) {
+        members += " " + cType(repOfType(v.declared)) + " c" + i + ";";
+        i += 1;
+      }
+      st.layoutDecls.push("typedef struct { TsFunc base;" + members + " } " + envStruct(fn) + ";");
+    }
+  }
+  if (env.length === 0) return "(&tsac_fn_" + fn.cname + ")";
+  let pointers = false;
+  for (const v of env) {
+    if (hasPointers(repOfType(v.declared))) pointers = true;
+  }
+  const t = temp(st);
+  const struct = envStruct(fn);
+  let code = "({ " + struct + "* " + t + " = (" + struct + "*)tsac_func_new(sizeof(" + struct +
+    "), (void (*)(void))" + fn.cname + ", " + (pointers ? "true" : "false") + "); ";
+  let i = 0;
+  for (const c of caps) {
+    code += t + "->c" + i + " = " + expr(st, c) + "; ";
+    i += 1;
+  }
+  return code + "&" + t + "->base; })";
 }
 
 function line(st: EmitState, text: string): void {
@@ -1022,6 +1105,8 @@ function zeroValue(rep: Rep): string {
 
 function signature(fn: FuncSym): string {
   const params: string[] = [];
+  // The C function of an arrow function takes the function value, which holds the captured values
+  if (fn.env !== undefined) params.push("TsFunc* self");
   for (const p of fn.params) params.push(cType(repOfType(p.declared)) + " " + p.cname);
   // A method takes the parameters of the method that added its vtable slot
   const slot = fn.vslot;
@@ -1046,6 +1131,8 @@ export function emitC(prog: TProgram): string {
     classes: new Map(),
     layoutDecls: [],
     propNames: new Map(),
+    arrows: [],
+    arrowsDone: 0,
   };
   // The garbage collector scans global variables, so the values they hold stay alive
   for (const g of prog.globals) line(st, "static " + cType(repOfType(g.declared)) + " " + g.cname + ";");
@@ -1060,6 +1147,26 @@ export function emitC(prog: TProgram): string {
   line(st, "void tsac_main(void) {");
   block(st, prog.main);
   line(st, "}");
+  // Emitting the body of an arrow function can reach further arrow functions
+  while (st.arrowsDone < st.arrows.length) {
+    const a = st.arrows[st.arrowsDone];
+    st.arrowsDone += 1;
+    if (a === undefined) break;
+    line(st, "");
+    line(st, signature(a.fn) + " {");
+    st.indent += 1;
+    let i = 0;
+    for (const v of a.fn.env ?? []) {
+      line(
+        st,
+        cType(repOfType(v.declared)) + " " + v.cname + " = ((" + envStruct(a.fn) + "*)self)->c" + i + ";",
+      );
+      i += 1;
+    }
+    st.indent -= 1;
+    block(st, a.body);
+    line(st, "}");
+  }
   // String literals are collected while the code is emitted, so the header is assembled last
   let header = '// Generated by tsac\n#include "tsac.h"\n\n';
   for (const d of st.stringDecls) header += d + "\n";
@@ -1071,7 +1178,8 @@ export function emitC(prog: TProgram): string {
   }
   // The vtables in the layout declarations refer to the functions
   for (const f of prog.funcs) header += signature(f.sym) + ";\n";
-  if (prog.funcs.length > 0) header += "\n";
+  for (const a of st.arrows) header += signature(a.fn) + ";\n";
+  if (prog.funcs.length + st.arrows.length > 0) header += "\n";
   for (const d of st.layoutDecls) header += d + "\n";
   if (st.layoutDecls.length > 0) header += "\n";
   return header + st.out.join("\n") + "\n";

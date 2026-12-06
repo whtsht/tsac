@@ -97,6 +97,9 @@ function assignsTo(e: Expr, name: string): boolean {
       return assignsTo(e.expr, name);
     case "Cond":
       return assignsTo(e.cond, name) || assignsTo(e.then, name) || assignsTo(e.else, name);
+    // Creating an arrow function does not run its body
+    case "Arrow":
+      return false;
   }
 }
 

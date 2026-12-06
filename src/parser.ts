@@ -4,6 +4,7 @@
 // After the first diagnostic is recorded, `failed` is set and parsing stops.
 
 import {
+  ArrowParam,
   AssignOp,
   BinaryOp,
   ClassDecl,
@@ -217,6 +218,11 @@ function parseArrayType(st: ParseState): TypeNode {
 
 function parsePrimaryType(st: ParseState): TypeNode {
   const t = cur(st);
+  if (t.kind === "punct" && t.text === "(" && isArrowAhead(st)) {
+    const params = parseParams(st);
+    expectPunct(st, "=>");
+    return { kind: "TFunc", params: params, ret: parseType(st), pos: t.pos };
+  }
   if (t.kind === "punct" && t.text === "(") {
     st.i += 1;
     const inner = parseType(st);
@@ -436,8 +442,12 @@ function isAssignTarget(e: Expr): boolean {
 
 function parseAssign(st: ParseState): Expr {
   const t = cur(st);
-  if (t.kind === "punct" && t.text === "(" && isArrowAhead(st)) {
-    err(st, t.pos, "arrow functions are not supported");
+  if (t.kind === "punct" && t.text === "(" && (isArrowAhead(st) || isAnnotatedArrowAhead(st))) {
+    return parseArrow(st);
+  }
+  const n = next(st);
+  if (t.kind === "ident" && n.kind === "punct" && n.text === "=>" && !RESERVED.includes(t.text)) {
+    return parseArrow(st);
   }
   const left = parseCoalesce(st);
   if (st.failed) return left;
@@ -466,10 +476,95 @@ function parseAssign(st: ParseState): Expr {
       const els = parseAssign(st);
       return { kind: "Cond", cond: left, then: then, else: els, pos: op.pos };
     } else if (op.text === "=>") {
-      err(st, op.pos, "arrow functions are not supported");
+      err(st, op.pos, "only a parameter list or a single parameter name can precede '=>'");
     }
   }
   return left;
+}
+
+// An arrow function. Precondition: the current token is `(` or the name of its only parameter.
+function parseArrow(st: ParseState): Expr {
+  const pos = cur(st).pos;
+  const params: ArrowParam[] = [];
+  if (!isPunct(st, "(")) {
+    params.push({ name: bindingName(st), type: undefined, pos: pos });
+  } else {
+    st.i += 1;
+    while (!st.failed && !isPunct(st, ")")) {
+      const ppos = cur(st).pos;
+      if (isPunct(st, "...")) err(st, ppos, "rest parameters are not supported");
+      const name = bindingName(st);
+      if (!st.failed && isPunct(st, "?")) {
+        err(st, cur(st).pos, "optional parameters of arrow functions are not supported");
+      }
+      let type: TypeNode | undefined = undefined;
+      if (!st.failed && isPunct(st, ":")) {
+        st.i += 1;
+        type = parseType(st);
+      }
+      if (!st.failed && isPunct(st, "=")) err(st, cur(st).pos, "default parameter values are not supported");
+      params.push({ name: name, type: type, pos: ppos });
+      if (!isPunct(st, ")")) expectPunct(st, ",");
+    }
+    expectPunct(st, ")");
+  }
+  let ret: TypeNode | undefined = undefined;
+  if (!st.failed && isPunct(st, ":")) {
+    st.i += 1;
+    ret = parseType(st);
+  }
+  const arrowPos = cur(st).pos;
+  expectPunct(st, "=>");
+  if (st.failed) return { kind: "Num", value: 0, pos: pos };
+  if (!isPunct(st, "{")) {
+    const e = parseAssign(st);
+    return { kind: "Arrow", params: params, ret: ret, body: undefined, expr: e, pos: arrowPos };
+  }
+  // break and continue do not reach the loops around the arrow function
+  const savedLoop = st.loopDepth;
+  const savedSwitch = st.switchDepth;
+  const savedFunction = st.inFunction;
+  st.loopDepth = 0;
+  st.switchDepth = 0;
+  st.inFunction = true;
+  const body = parseBlock(st);
+  st.inFunction = savedFunction;
+  st.loopDepth = savedLoop;
+  st.switchDepth = savedSwitch;
+  return { kind: "Arrow", params: params, ret: ret, body: body, expr: undefined, pos: arrowPos };
+}
+
+// Checks whether the `)` matching the current `(` is followed by a return type annotation and `=>`. The
+// tokens after `:` are taken as the type up to `=>` when no token that cannot be part of a type comes
+// first.
+function isAnnotatedArrowAhead(st: ParseState): boolean {
+  let depth = 0;
+  let j = st.i;
+  let afterParams = false;
+  while (j < st.toks.length) {
+    const t = st.toks[j];
+    if (t === undefined || t.kind === "eof") return false;
+    if (t.kind === "punct") {
+      // Before the annotation, `<` and `>` are operators of the parameter list's expressions
+      const angle = afterParams && (t.text === "<" || t.text === ">");
+      if (t.text === "(" || t.text === "[" || t.text === "{" || (angle && t.text === "<")) depth += 1;
+      else if (t.text === ")" || t.text === "]" || t.text === "}" || (angle && t.text === ">")) {
+        depth -= 1;
+        if (depth < 0) return false;
+        if (depth === 0 && !afterParams) {
+          const n = st.toks[j + 1];
+          if (n === undefined || n.kind !== "punct" || n.text !== ":") return false;
+          afterParams = true;
+          j += 1;
+        }
+      } else if (afterParams && depth === 0) {
+        if (t.text === "=>") return true;
+        if (t.text !== "|" && t.text !== "&" && t.text !== "." && t.text !== "-") return false;
+      }
+    }
+    j += 1;
+  }
+  return false;
 }
 
 // Checks whether the `)` matching the current `(` is followed by `=>`

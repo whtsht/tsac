@@ -109,6 +109,24 @@ export interface Cx {
   // The class whose constructor is being checked. Until every property is assigned, `this` is only used
   // to read and write properties (see checkThis).
   ctor: ClassSym | undefined;
+  // The arrow functions whose bodies are being checked, the innermost last
+  closures: ClosureCtx[];
+  // Number of arrow functions checked so far, which numbers their C functions
+  arrows: number;
+}
+
+// An arrow function whose body is being checked. scope holds its parameters; a reference from the body to
+// a variable declared outside of it captures the variable (see captureVar). env is the environment where
+// the arrow function is created, ctor the value of Cx.ctor there and pos the position of `=>`. caps are
+// the variables of the body that hold the captured values, and values the expressions that compute these
+// values where the function is created.
+export interface ClosureCtx {
+  scope: Scope;
+  env: Env;
+  ctor: ClassSym | undefined;
+  pos: number;
+  caps: VarSym[];
+  values: TExpr[];
 }
 
 // The type of a class is registered with a TypeDecl of an interface with the class's properties

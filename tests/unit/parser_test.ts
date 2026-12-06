@@ -13,6 +13,9 @@ function ty(t: TypeNode): string {
   if (t.kind === "TNum" || t.kind === "TBool") return String(t.value);
   if (t.kind === "TMap") return "Map<" + ty(t.key) + "," + ty(t.value) + ">";
   if (t.kind === "TIntersect") return "(" + ty(t.left) + "&" + ty(t.right) + ")";
+  if (t.kind === "TFunc") {
+    return "(fn (" + t.params.map((p) => p.name + ":" + ty(p.type)).join(" ") + ") " + ty(t.ret) + ")";
+  }
   return "(" + t.types.map(ty).join("|") + ")";
 }
 
@@ -55,6 +58,10 @@ function ex(e: Expr): string {
     case "New":
       return "(new " + e.callee + (e.typeArgs ? "<" + e.typeArgs.map(ty).join(",") + ">" : "") +
         e.args.map((a) => " " + ex(a)).join("") + ")";
+    case "Arrow":
+      return "(=> (" + e.params.map((p) => p.name + (p.type ? ":" + ty(p.type) : "")).join(" ") + ")" +
+        (e.ret ? ":" + ty(e.ret) : "") + " " +
+        (e.body !== undefined ? "{" + e.body.map(st).join(" ") + "}" : ex(e.expr as Expr)) + ")";
   }
 }
 
@@ -274,7 +281,11 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "while (a) { l: x; }",
       "f(...xs);",
       "let {a} = b;",
-      "(x) => x;",
+      "(x?) => x;",
+      "(...xs) => 1;",
+      "(x = 1) => x;",
+      "f(x) => x;",
+      "for (;;) { () => { break; }; }",
       "x as const;",
       "let undefined = 1;",
       "1 = 2;",
@@ -340,6 +351,22 @@ Deno.test("type syntax", () => {
     p('type K = A | B & { k: "x" } & C[];'),
     '(type K (A|((B&{k:"x"})&C[])))',
   );
+});
+
+Deno.test("arrow functions and function types", () => {
+  assertEquals(p("f((x) => x + 1);"), "(call f (=> (x) (+ x 1)))");
+  assertEquals(p("f(x => x);"), "(call f (=> (x) x))");
+  assertEquals(p("let g = (a: number, b): number => a;"), "(let g (=> (a:number b):number a))");
+  assertEquals(p("let g = () => { return 1; };"), "(let g (=> () {(return 1)}))");
+  assertEquals(
+    p("let g = (x: number) => (y: number) => x * y;"),
+    "(let g (=> (x:number) (=> (y:number) (* x y))))",
+  );
+  assertEquals(p("let h = c ? (a) : b;"), "(let h (? c (paren a) b))");
+  assertEquals(p("let h = (a): A | B => a;"), "(let h (=> (a):(A|B) a))");
+  assertEquals(p("let f: (x: number) => void = g;"), "(let f:(fn (x:number) void) g)");
+  assertEquals(p("let f: ((x: E) => boolean) | null = g;"), "(let f:((fn (x:E) boolean)|null) g)");
+  assertEquals(p("let f: () => A | B = g;"), "(let f:(fn () (A|B)) g)");
 });
 
 Deno.test("named imports and exported declarations", () => {

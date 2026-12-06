@@ -40,7 +40,7 @@ import {
 } from "./env.ts";
 import { checkBinding, checkExpr, checkObjectOf } from "./expr.ts";
 import { checkThisPropRead, classOf, findMethod, isThis, markAssigned } from "./class.ts";
-import { isImported, lookup, namespaceMember } from "./names.ts";
+import { closuresCrossed, isImported, lookup, namespaceMember } from "./names.ts";
 import { layoutOf } from "./resolve.ts";
 
 export function writableVar(cx: Cx, target: Expr): VarSym | undefined {
@@ -70,6 +70,14 @@ export function writableVar(cx: Cx, target: Expr): VarSym | undefined {
     return undefined;
   }
   const sym = b.sym;
+  if (closuresCrossed(cx, target.name) > 0) {
+    report(
+      cx,
+      target.pos,
+      "assigning to a variable declared outside of the arrow function is not supported yet",
+    );
+    return undefined;
+  }
   if (!sym.ready) {
     report(cx, target.pos, "Block-scoped variable '" + target.name + "' used before its declaration.");
     return undefined;

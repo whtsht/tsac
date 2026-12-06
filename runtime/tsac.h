@@ -60,9 +60,19 @@ typedef struct TsArray {
 
 #define TSAC_ARR_DATA(a, T) ((T *)(a)->data)
 
+// A class at run time: its name, its base class (NULL for a class without one) and its vtable, which
+// holds for each method slot the function that the instances of the class run. The generated code casts
+// an entry to the type of the method's C function before calling it. vtable is NULL for a class
+// without methods. Classes are static.
+typedef struct TsClass {
+  const char *name;
+  const struct TsClass *base;
+  void (*const *vtable)(void);
+} TsClass;
+
 // Shape of an object layout: for each property, a number naming it (assigned by the compiler) and its
 // byte offset in the object. Shapes are static. The instances of a class have a shape of their own,
-// whose class_name is the class name; it is NULL for other shapes.
+// whose cls is the class; it is NULL for other shapes.
 typedef struct TsShapeField {
   uint32_t name;
   uint32_t offset;
@@ -71,7 +81,7 @@ typedef struct TsShapeField {
 typedef struct TsShape {
   uint32_t count;
   const TsShapeField *fields;
-  const char *class_name;
+  const TsClass *cls;
 } TsShape;
 
 // Header of every object. The generated code defines one struct per layout, starting with this
@@ -163,11 +173,11 @@ TsString *tsac_typeof(TsValue v);
 // that element type. Otherwise a TypeError naming the target type is thrown. Returns the value.
 TsValue tsac_check_val(TsValue v, uint32_t tags, const char *arr_type, const char *target);
 TsArray *tsac_check_arr(TsArray *a, const char *arr_type, const char *target);
-// `as` to a type whose only object member is a class with instances of the given shape: the value must
-// pass tsac_check_val and, when it is an object, have that shape
-TsValue tsac_check_instance(TsValue v, uint32_t tags, const char *arr_type, const TsShape *shape,
+// `as` to a type whose only object member is the instance type of class cls: the value must pass
+// tsac_check_val and, when it is an object, be an instance of cls or of a class derived from it
+TsValue tsac_check_instance(TsValue v, uint32_t tags, const char *arr_type, const TsClass *cls,
                             const char *target);
-TsObject *tsac_check_obj(TsObject *o, const TsShape *shape, const char *target);
+TsObject *tsac_check_obj(TsObject *o, const TsClass *cls, const char *target);
 
 // Creates an array of len elements; the caller stores the elements.
 TsArray *tsac_arr_new(uint32_t len, size_t elem_size, bool has_pointers, const char *elem_type);

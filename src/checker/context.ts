@@ -3,7 +3,7 @@
 
 import { ClassDecl, Expr, Stmt, TypeDecl, TypeNode } from "../ast.ts";
 import { Diag } from "../diag.ts";
-import { FuncSym, Rep, repOfType, TExpr, VarSym } from "../tir.ts";
+import { ClassDesc, FuncSym, Rep, repOfType, TExpr, VarSym } from "../tir.ts";
 import { hasMember, isNumberType, Narrowing, ObjType, Type, typeToString } from "../types.ts";
 
 // A namespace import (`import * as ns`) binds ns to the module whose top-level statements are body
@@ -14,17 +14,25 @@ export type Binding =
   | { k: "class"; cls: ClassSym }
   | { k: "ns"; mod: ModuleScope; body: Stmt[]; from: string };
 
-// A class: its instance type, the functions of its constructor (undefined when the class declares
-// none) and of its methods, whose first parameter is `this`, and a variable that stands for the class
-// binding in the check of top-level calls. JavaScript initializes the binding when the declaration
-// runs; the variable is never read at run time.
+// A class: its instance type, its base class, the functions of its constructor (undefined when the
+// class declares none) and of the methods it declares, whose first parameter is `this`, its run-time
+// descriptor, and a variable that stands for the class binding in the check of top-level calls.
+// JavaScript initializes the binding when the declaration runs; the variable is never read at run
+// time. init is the constructor that `new` runs: ctor, or else the one that the base class runs (a
+// class without a constructor passes its arguments to that of its base class). escape is the position
+// of the first use of `this` in ctor other than a property access, which lets other code see the
+// instance before the constructors of derived classes have assigned their properties.
 export interface ClassSym {
   name: string;
   obj: ObjType;
   decl: ClassDecl;
+  base: ClassSym | undefined;
   ctor: FuncSym | undefined;
+  init: FuncSym | undefined;
   methods: Map<string, FuncSym>;
+  desc: ClassDesc;
   sym: VarSym;
+  escape: number | undefined;
 }
 
 // A scope; the scope without a parent is the top-level scope of a module, which also holds the
@@ -105,6 +113,8 @@ export interface Cx {
 export interface TypeEntry {
   decl: TypeDecl;
   isClass: boolean;
+  // For a class declared with `extends`: the name of its base class
+  base: { name: string; pos: number } | undefined;
   // The module that declares the type, whose names the declaration refers to
   mod: ModuleScope;
   // undefined until resolved
@@ -114,7 +124,7 @@ export interface TypeEntry {
   depth: number;
 }
 
-interface PendingObj {
+export interface PendingObj {
   obj: ObjType;
   node: TypeNode & { kind: "TObject" };
   mod: ModuleScope;

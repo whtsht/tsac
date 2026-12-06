@@ -39,7 +39,7 @@ import {
   varType,
 } from "./env.ts";
 import { checkBinding, checkExpr, checkObjectOf } from "./expr.ts";
-import { checkThisPropRead, classOf, isThis, markAssigned } from "./class.ts";
+import { checkThisPropRead, classOf, findMethod, isThis, markAssigned } from "./class.ts";
 import { isImported, lookup, namespaceMember } from "./names.ts";
 import { layoutOf } from "./resolve.ts";
 
@@ -286,7 +286,7 @@ function propertyOf(cx: Cx, obj: Checked, e: Expr & { kind: "Member" }): FoundPr
   }
   const only = objs.length === 1 ? objs[0] : undefined;
   return {
-    layout: only === undefined ? undefined : layoutOf(only),
+    layout: only === undefined ? undefined : layoutOf(cx, only),
     type: type,
     rep: rep === undefined ? "f64" : rep,
     uniform: uniform,
@@ -323,7 +323,7 @@ export function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env): Che
     return { e: node, ty: ty, rep: "f64" };
   }
   const cls = classOf(cx, obj.ty);
-  if (cls !== undefined && cls.methods.has(e.name)) {
+  if (cls !== undefined && findMethod(cls, e.name) !== undefined) {
     report(cx, e.pos, "methods cannot be used as values (not supported yet); call the method instead");
     return errorResult();
   }

@@ -100,16 +100,18 @@ TsArray *tsac_check_arr(TsArray *a, const char *arr_type, const char *target) {
   return a;
 }
 
-TsObject *tsac_check_obj(TsObject *o, const TsShape *shape, const char *target) {
-  if (o->shape != shape)
-    cast_failed(o->shape->class_name == NULL ? "object" : o->shape->class_name, "", target);
-  return o;
+TsObject *tsac_check_obj(TsObject *o, const TsClass *cls, const char *target) {
+  const TsClass *own = o->shape->cls;
+  for (const TsClass *c = own; c != NULL; c = c->base) {
+    if (c == cls) return o;
+  }
+  cast_failed(own == NULL ? "object" : own->name, "", target);
 }
 
-TsValue tsac_check_instance(TsValue v, uint32_t tags, const char *arr_type, const TsShape *shape,
+TsValue tsac_check_instance(TsValue v, uint32_t tags, const char *arr_type, const TsClass *cls,
                             const char *target) {
   tsac_check_val(v, tags, arr_type, target);
-  if (v.tag == TSAC_TAG_OBJECT) tsac_check_obj(v.u.obj, shape, target);
+  if (v.tag == TSAC_TAG_OBJECT) tsac_check_obj(v.u.obj, cls, target);
   return v;
 }
 

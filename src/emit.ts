@@ -8,13 +8,16 @@
 // Array elements are stored unboxed: a number[] holds doubles, a string[] holds TsString pointers.
 // Values of union types are TsValue structs (a tag and a payload).
 // Each object layout becomes a C struct whose first member points to the layout's shape, a static
-// table of the property names (as numbers) and their offsets.
+// table of the property names (as numbers) and their offsets. The shape of the instances of a class
+// points to a static TsClass with the class's vtable; a method call goes through the vtable of the
+// receiver's class.
 // Maps are TsMap pointers; their keys are TsMapKey unions and their values TsValue structs.
 
 import { numberToString } from "./sys.ts";
 import {
   ArithOp,
   ArrFn,
+  ClassDesc,
   FuncSym,
   hasSideEffect,
   Layout,
@@ -40,6 +43,8 @@ interface EmitState {
   stringDecls: string[];
   // Layout id -> number of its C struct and shape
   layouts: Map<string, number>;
+  // Layout id of a class's instances -> number of the class's TsClass and vtable
+  classes: Map<string, number>;
   layoutDecls: string[];
   // Property name -> number used in shapes
   propNames: Map<string, number>;
@@ -238,13 +243,50 @@ function layoutNumber(st: EmitState, layout: Layout): number {
     );
     fields = "tsac_shape_" + n + "_fields";
   }
-  const className = layout.className === undefined ? "NULL" : cString(layout.className);
+  const cls = layout.cls === undefined ? "NULL" : "&tsac_class_" + classNumber(st, layout.cls);
   st.layoutDecls.push(
-    "static const TsShape tsac_shape_" + n + " = {" + layout.fields.length + ", " + fields + ", " +
-      className +
+    "static const TsShape tsac_shape_" + n + " = {" + layout.fields.length + ", " + fields + ", " + cls +
       "};",
   );
   return n;
+}
+
+// Number of the TsClass `tsac_class_<n>` of a class and of its vtable `tsac_vtable_<n>`
+function classNumber(st: EmitState, cls: ClassDesc): number {
+  const known = st.classes.get(cls.layout.id);
+  if (known !== undefined) return known;
+  const base = cls.base === undefined ? "NULL" : "&tsac_class_" + classNumber(st, cls.base);
+  const n = st.classes.size;
+  st.classes.set(cls.layout.id, n);
+  let vtable = "NULL";
+  if (cls.vtable.length > 0) {
+    const entries: string[] = [];
+    for (const fn of cls.vtable) entries.push("(void (*)(void))" + fn.cname);
+    st.layoutDecls.push("static void (*const tsac_vtable_" + n + "[])(void) = {" + entries.join(", ") + "};");
+    vtable = "tsac_vtable_" + n;
+  }
+  st.layoutDecls.push(
+    "static const TsClass tsac_class_" + n + " = {" + cString(cls.name) + ", " + base + ", " + vtable + "};",
+  );
+  return n;
+}
+
+// The layout of the class among cls and its base classes that declares property name
+function declaringLayout(cls: ClassDesc, name: string): Layout {
+  let c = cls;
+  let base = c.base;
+  while (base !== undefined && hasField(base.layout, name)) {
+    c = base;
+    base = c.base;
+  }
+  return c.layout;
+}
+
+function hasField(layout: Layout, name: string): boolean {
+  for (const f of layout.fields) {
+    if (f.name === name) return true;
+  }
+  return false;
 }
 
 // Whether objects of the layout hold a pointer that the garbage collector must scan
@@ -263,9 +305,14 @@ function fieldAddr(st: EmitState, obj: string, layout: Layout | undefined, name:
   const lookup = "(" + ct + "*)((char*)" + obj + " + tsac_shape_offset(" + obj + "->shape, " +
     propName(st, name) + "))";
   if (layout === undefined) return lookup;
+  // An object of a class type is an instance of the class or of a derived class, whose layout starts
+  // with the fields of the class. Every access to a property goes through the struct of the class that
+  // declares it, so that the C compiler sees one type for all accesses to it.
+  const cls = layout.cls;
+  if (cls !== undefined) {
+    return "&((TsObj_" + layoutNumber(st, declaringLayout(cls, name)) + "*)" + obj + ")->" + fieldName(name);
+  }
   const n = layoutNumber(st, layout);
-  // Class types are nominal, so an object of a class type is an instance of the class and has its layout
-  if (layout.className !== undefined) return "&((TsObj_" + n + "*)" + obj + ")->" + fieldName(name);
   return "(" + obj + "->shape == &tsac_shape_" + n + " ? &((TsObj_" + n + "*)" + obj + ")->" +
     fieldName(name) + " : " + lookup + ")";
 }
@@ -616,11 +663,11 @@ function expr(st: EmitState, e: TExpr): string {
       const target = cString(e.target);
       const cls = e.cls;
       if (cls !== undefined) {
-        const shape = "&tsac_shape_" + layoutNumber(st, cls);
+        const desc = "&tsac_class_" + classNumber(st, cls);
         if (repOf(e.e) === "obj") {
-          return "tsac_check_obj(" + expr(st, e.e) + ", " + shape + ", " + target + ")";
+          return "tsac_check_obj(" + expr(st, e.e) + ", " + desc + ", " + target + ")";
         }
-        return "tsac_check_instance(" + expr(st, e.e) + ", " + mask + "u, " + arrType + ", " + shape + ", " +
+        return "tsac_check_instance(" + expr(st, e.e) + ", " + mask + "u, " + arrType + ", " + desc + ", " +
           target + ")";
       }
       if (repOf(e.e) === "arr") {
@@ -740,6 +787,29 @@ function expr(st: EmitState, e: TExpr): string {
     case "call": {
       const s = sequence(st, e.args);
       return withDecls(s.decls, e.fn.cname + "(" + s.vals.join(", ") + ")");
+    }
+    case "method": {
+      const slot = e.fn.vslot;
+      const recv = e.args[0];
+      if (slot === undefined || recv === undefined) {
+        throw new Error("a method call without a slot or a receiver");
+      }
+      // The receiver is evaluated once, before the arguments
+      const r = temp(st);
+      const s = sequence(st, e.args.slice(1));
+      const types: string[] = [];
+      const vals = [r].concat(s.vals);
+      let i = 0;
+      for (const p of slot.root.params) {
+        const rep = repOfType(p.declared);
+        types.push(cType(rep));
+        // The method that runs declares fewer parameters than root and ignores the others
+        if (i >= vals.length) vals.push(zeroValue(rep));
+        i += 1;
+      }
+      const fnType = cType(repOfType(slot.root.ret)) + " (*)(" + types.join(", ") + ")";
+      return "({ TsObject* " + r + " = " + expr(st, recv) + "; " + s.decls + "((" + fnType + ")" + r +
+        "->shape->cls->vtable[" + slot.index + "])(" + vals.join(", ") + "); })";
     }
     case "math": {
       const s = sequence(st, e.args);
@@ -942,9 +1012,25 @@ function intrinsicBody(st: EmitState, fn: FuncSym, code: TIntrinsic): void {
   st.indent -= 1;
 }
 
+// A C value of the representation, passed for a parameter that the called function ignores
+function zeroValue(rep: Rep): string {
+  if (rep === "f64") return "0";
+  if (rep === "bool") return "false";
+  if (rep === "val") return "TSAC_UNDEFINED";
+  return "NULL";
+}
+
 function signature(fn: FuncSym): string {
   const params: string[] = [];
   for (const p of fn.params) params.push(cType(repOfType(p.declared)) + " " + p.cname);
+  // A method takes the parameters of the method that added its vtable slot
+  const slot = fn.vslot;
+  if (slot !== undefined) {
+    for (let i = fn.params.length; i < slot.root.params.length; i++) {
+      const p = slot.root.params[i];
+      if (p !== undefined) params.push(cType(repOfType(p.declared)) + " unused" + i);
+    }
+  }
   return "static " + cType(repOfType(fn.ret)) + " " + fn.cname + "(" +
     (params.length === 0 ? "void" : params.join(", ")) + ")";
 }
@@ -957,12 +1043,12 @@ export function emitC(prog: TProgram): string {
     strings: new Map(),
     stringDecls: [],
     layouts: new Map(),
+    classes: new Map(),
     layoutDecls: [],
     propNames: new Map(),
   };
   // The garbage collector scans global variables, so the values they hold stay alive
   for (const g of prog.globals) line(st, "static " + cType(repOfType(g.declared)) + " " + g.cname + ";");
-  for (const f of prog.funcs) line(st, signature(f.sym) + ";");
   for (const f of prog.funcs) {
     line(st, "");
     line(st, signature(f.sym) + " {");
@@ -983,6 +1069,9 @@ export function emitC(prog: TProgram): string {
     for (const [name, n] of st.propNames) names.push(n + " " + name);
     header += "// Property names in shapes: " + names.join(", ") + "\n";
   }
+  // The vtables in the layout declarations refer to the functions
+  for (const f of prog.funcs) header += signature(f.sym) + ";\n";
+  if (prog.funcs.length > 0) header += "\n";
   for (const d of st.layoutDecls) header += d + "\n";
   if (st.layoutDecls.length > 0) header += "\n";
   return header + st.out.join("\n") + "\n";

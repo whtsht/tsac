@@ -20,7 +20,7 @@ import {
   widen,
 } from "../types.ts";
 import { acceptsUndefined, rejectUnknown } from "./call.ts";
-import { checkCtorEnd } from "./class.ts";
+import { checkBaseReady, checkCtorEnd } from "./class.ts";
 import { checkCond, condValue, equalityExpr } from "./cond.ts";
 import {
   Checked,
@@ -196,6 +196,7 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
       // here.
       const b = cx.scope.names.get(s.name);
       if (b !== undefined && b.k === "class" && b.cls.decl === s) {
+        checkBaseReady(cx, b.cls);
         b.cls.sym.ready = true;
         const order = cx.topOrder.get(b.cls.sym.id);
         if (order !== undefined) cx.topDone = order + 1;

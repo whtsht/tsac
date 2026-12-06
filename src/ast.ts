@@ -63,6 +63,8 @@ export type Expr =
   | { kind: "Null"; pos: number }
   | { kind: "Str"; value: string; pos: number }
   | { kind: "Bool"; value: boolean; pos: number }
+  // `this` and `super` are identifiers named this and super. The parser produces `super` only as the
+  // callee of a call.
   | { kind: "Ident"; name: string; pos: number }
   | { kind: "Paren"; expr: Expr; pos: number }
   | { kind: "ArrayLit"; elems: Expr[]; pos: number }
@@ -122,10 +124,13 @@ export interface TypeDecl {
 }
 
 // A property declared in a class body: `declare name: T;` or `name: T;`. Neither form has an
-// initializer, so the constructor assigns the property.
+// initializer, so the constructor assigns the property. Without `declare`, JavaScript defines the
+// property with the value undefined when the constructor starts, or in a derived class when the call
+// of super returns.
 export interface ClassField {
   name: string;
   type: TypeNode;
+  declare: boolean;
   pos: number;
 }
 
@@ -134,6 +139,7 @@ export interface Method {
   params: Param[];
   ret: TypeNode;
   body: Stmt[];
+  override: boolean;
   pos: number;
 }
 
@@ -143,10 +149,12 @@ export interface Constructor {
   pos: number;
 }
 
-// `class Name { ... }`; ctor is undefined when the class declares no constructor
+// `class Name extends Base { ... }`; base is undefined without `extends`, and ctor is undefined when the
+// class declares no constructor
 export interface ClassDecl {
   kind: "ClassDecl";
   name: string;
+  base: { name: string; pos: number } | undefined;
   fields: ClassField[];
   ctor: Constructor | undefined;
   methods: Method[];

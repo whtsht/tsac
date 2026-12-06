@@ -38,7 +38,7 @@ import { invalidateAll, invalidateElements, invalidateMissingElements, invalidat
 import { checkExpr, checkValue } from "./expr.ts";
 import { checkMapMethod } from "./map.ts";
 import { holesAllowed } from "./access.ts";
-import { classOf } from "./class.ts";
+import { classOf, findMethod, reportMisplacedSuper } from "./class.ts";
 import { lookup, namespaceMember } from "./names.ts";
 import { invarianceNote, resolveType } from "./resolve.ts";
 
@@ -124,6 +124,9 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
       "only calls of declared functions and of methods are supported (calling a function value is not " +
         "supported)",
     );
+    return errorResult();
+  } else if (callee.name === "super") {
+    reportMisplacedSuper(cx, callee.pos);
     return errorResult();
   } else {
     b = lookup(cx, callee.name);
@@ -215,7 +218,7 @@ function checkClassMethodCall(
   cls: ClassSym,
   env: Env,
 ): Checked {
-  const fn = cls.methods.get(callee.name);
+  const fn = findMethod(cls, callee.name);
   if (fn === undefined) {
     if (findProp(cls.obj, callee.name) !== undefined) {
       report(
@@ -235,7 +238,7 @@ function checkClassMethodCall(
   if (args === undefined) return errorResult();
   invalidateAll(cx, env);
   return {
-    e: { k: "call", fn: fn, args: [obj.e].concat(args) },
+    e: { k: "method", fn: fn, args: [obj.e].concat(args) },
     ty: fn.ret === undefined ? NEVER : fn.ret,
     rep: repOfType(fn.ret),
   };

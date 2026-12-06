@@ -137,6 +137,7 @@ export function checkObjectLit(
     ready: true,
     aliases: [],
     nominal: false,
+    base: undefined,
   };
   cx.nextObjId += 1;
   let i = 0;
@@ -188,7 +189,7 @@ export function checkObjectLit(
     i += 1;
   }
   return {
-    e: { k: "objlit", layout: layoutOf(obj), inits: inits },
+    e: { k: "objlit", layout: layoutOf(cx, obj), inits: inits },
     ty: [{ k: "obj", obj: obj }],
     rep: "obj",
   };

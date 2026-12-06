@@ -7,6 +7,7 @@ import {
   assignableCovariant,
   BOOLEAN,
   boolLit,
+  derivesFrom,
   findProp,
   mapOf,
   NULL,
@@ -23,7 +24,7 @@ import {
   union,
   UNKNOWN,
 } from "../types.ts";
-import { Cx, NEVER, report, TypeEntry } from "./context.ts";
+import { Cx, NEVER, PendingObj, report, TypeEntry } from "./context.ts";
 import { declares } from "./names.ts";
 
 // Names that tsc does not allow as interface or type alias names
@@ -75,6 +76,7 @@ export function registerTypes(cx: Cx, stmts: Stmt[]): void {
     cx.mod.types.set(s.name, {
       decl: s,
       isClass: stmt.kind === "ClassDecl",
+      base: stmt.kind === "ClassDecl" ? stmt.base : undefined,
       mod: cx.mod,
       type: undefined,
       resolving: false,
@@ -112,7 +114,9 @@ function resolveEntry(cx: Cx, entry: TypeEntry): void {
   cx.mod = entry.mod;
   const node = entry.decl.type;
   if (node.kind === "TObject") {
-    entry.type = [{ k: "obj", obj: newObjType(cx, entry.decl.name, node, entry.isClass) }];
+    const obj = newObjType(cx, entry.decl.name, node, entry.isClass);
+    entry.type = [{ k: "obj", obj: obj }];
+    if (entry.base !== undefined) obj.base = resolveBase(cx, obj, entry.base);
     cx.mod = saved;
     return;
   }
@@ -130,6 +134,36 @@ function resolveEntry(cx: Cx, entry: TypeEntry): void {
   cx.mod = saved;
 }
 
+// The instance type of the base class of the class whose instance type is obj. The type of the class
+// is created before its base class is resolved, so a cycle of base classes ends at the class.
+function resolveBase(cx: Cx, obj: ObjType, base: { name: string; pos: number }): ObjType | undefined {
+  const entry = cx.mod.types.get(base.name);
+  if (entry === undefined) {
+    report(cx, base.pos, "Cannot find name '" + base.name + "'.");
+    return undefined;
+  }
+  if (!entry.isClass) {
+    report(
+      cx,
+      base.pos,
+      entry.decl.isInterface
+        ? "Cannot extend an interface '" + base.name + "'. Did you mean 'implements'?"
+        : "'" + base.name + "' only refers to a type, but is being used as a value here.",
+    );
+    return undefined;
+  }
+  if (entry.type === undefined) resolveEntry(cx, entry);
+  const t = entry.type;
+  if (t === undefined) return undefined;
+  const m = t[0];
+  if (m === undefined || m.k !== "obj") return undefined;
+  if (derivesFrom(m.obj, obj)) {
+    report(cx, base.pos, "Type '" + obj.name + "' recursively references itself as a base type.");
+    return undefined;
+  }
+  return m.obj;
+}
+
 function newObjType(
   cx: Cx,
   name: string | undefined,
@@ -143,6 +177,7 @@ function newObjType(
     ready: false,
     aliases: [],
     nominal: nominal,
+    base: undefined,
   };
   cx.nextObjId += 1;
   cx.pending.push({ obj: obj, node: node, mod: cx.mod });
@@ -175,8 +210,40 @@ function resolvePending(cx: Cx): void {
     }
     p.obj.ready = true;
   }
+  const done = new Map<number, boolean>();
+  for (const p of cx.pending) inheritProps(cx, p, done);
   cx.mod = saved;
   cx.pending = [];
+}
+
+// Puts the properties of the base class before the properties that the class p declares. The base class
+// is either resolved earlier or in cx.pending, where it is handled first.
+function inheritProps(cx: Cx, p: PendingObj, done: Map<number, boolean>): void {
+  if (done.has(p.obj.id)) return;
+  done.set(p.obj.id, true);
+  const base = p.obj.base;
+  if (base === undefined) return;
+  for (const q of cx.pending) {
+    if (q.obj === base) inheritProps(cx, q, done);
+  }
+  cx.mod = p.mod;
+  const props = base.props.slice();
+  for (const prop of p.obj.props) {
+    if (findProp(base, prop.name) === undefined) {
+      props.push(prop);
+      continue;
+    }
+    for (const sig of p.node.props) {
+      if (sig.name !== prop.name) continue;
+      report(
+        cx,
+        sig.pos,
+        "redeclaring property '" + prop.name + "' of base class '" + base.name + "' is not supported yet",
+      );
+      break;
+    }
+  }
+  p.obj.props = props;
 }
 
 // Resolves a type annotation, including the properties of the object types in it
@@ -367,8 +434,18 @@ function earlyPropType(cx: Cx, o: ObjType, name: string): Type | undefined {
 }
 
 // Storage layout of objects created with type o: the properties in declaration order. The instances of
-// a class have a layout of their own, so that the shape of an object tells whether it is an instance.
-export function layoutOf(o: ObjType): Layout {
+// a class have a layout of their own (see declareClass), so that the shape of an object tells its class.
+export function layoutOf(cx: Cx, o: ObjType): Layout {
+  if (o.nominal) {
+    const cls = cx.classes.get(o.id);
+    if (cls === undefined) throw new Error("class '" + o.name + "' has no layout before its declaration");
+    return cls.desc.layout;
+  }
+  return newLayout(o, "");
+}
+
+// A layout with the properties of o, whose id starts with prefix; its cls is undefined
+export function newLayout(o: ObjType, prefix: string): Layout {
   const fields: { name: string; rep: Rep }[] = [];
   const parts: string[] = [];
   for (const p of o.props) {
@@ -376,9 +453,7 @@ export function layoutOf(o: ObjType): Layout {
     fields.push({ name: p.name, rep: rep });
     parts.push(p.name + ":" + rep);
   }
-  const id = parts.join(",");
-  if (o.nominal) return { id: "class " + o.name + " #" + o.id + " " + id, fields: fields, className: o.name };
-  return { id: id, fields: fields, className: undefined };
+  return { id: prefix + parts.join(","), fields: fields, cls: undefined };
 }
 
 // Appended to "not assignable" diagnostics when tsc accepts the assignment

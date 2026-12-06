@@ -100,7 +100,6 @@ const RESERVED: string[] = [
 
 // Keywords reported as unsupported when they appear in an expression
 const UNSUPPORTED_EXPR_KEYWORDS: string[] = [
-  "super",
   "function",
   "class",
   "void",
@@ -683,6 +682,23 @@ function parsePrimary(st: ParseState): Expr {
       st.i += 1;
       return { kind: "Ident", name: "this", pos: t.pos };
     }
+    if (t.text === "super") {
+      const n = next(st);
+      if (n.kind !== "punct" || n.text !== "(") {
+        err(st, t.pos, "'super' is only supported in a call 'super(...)' in a constructor");
+        return { kind: "Num", value: 0, pos: t.pos };
+      }
+      if (!st.inClass) {
+        err(
+          st,
+          t.pos,
+          "Super calls are not permitted outside constructors or in nested functions inside constructors.",
+        );
+        return { kind: "Num", value: 0, pos: t.pos };
+      }
+      st.i += 1;
+      return { kind: "Ident", name: "super", pos: t.pos };
+    }
     if (UNSUPPORTED_EXPR_KEYWORDS.includes(t.text)) {
       err(st, t.pos, "unsupported syntax: " + t.text);
       return { kind: "Num", value: 0, pos: t.pos };
@@ -945,8 +961,15 @@ const MEMBER_MODIFIERS: string[] = [
   "abstract",
   "async",
   "accessor",
-  "override",
 ];
+
+// Whether the token after the current one can start the name of a class member, so that the current
+// token is a modifier
+function memberNameFollows(st: ParseState): boolean {
+  const n = next(st);
+  return n.kind === "ident" || n.kind === "str" || n.kind === "num" ||
+    (n.kind === "punct" && (n.text === "[" || n.text === "*" || n.text === "#"));
+}
 
 // Precondition: the current token is `class`
 function parseClass(st: ParseState): ClassDecl {
@@ -954,7 +977,21 @@ function parseClass(st: ParseState): ClassDecl {
   st.i += 1;
   const name = bindingName(st);
   if (!st.failed && isPunct(st, "<")) err(st, cur(st).pos, "generic classes are not supported yet");
-  if (!st.failed && isKeyword(st, "extends")) err(st, cur(st).pos, "class inheritance is not supported yet");
+  let base: { name: string; pos: number } | undefined = undefined;
+  if (!st.failed && isKeyword(st, "extends")) {
+    st.i += 1;
+    const b = cur(st);
+    if (b.kind !== "ident" || RESERVED.includes(b.text)) {
+      err(st, b.pos, "only a class name is supported after 'extends'");
+    } else {
+      st.i += 1;
+      base = { name: b.text, pos: b.pos };
+      if (isPunct(st, "<")) err(st, cur(st).pos, "generic base classes are not supported yet");
+      else if (isPunct(st, ".") || isPunct(st, "(")) {
+        err(st, cur(st).pos, "only a class name is supported after 'extends'");
+      }
+    }
+  }
   if (!st.failed && isKeyword(st, "implements")) err(st, cur(st).pos, "'implements' is not supported");
   expectPunct(st, "{");
   const fields: ClassField[] = [];
@@ -962,18 +999,19 @@ function parseClass(st: ParseState): ClassDecl {
   let ctor: Constructor | undefined = undefined;
   st.inClass = true;
   while (!st.failed && !isPunct(st, "}")) {
-    const t = cur(st);
     if (isPunct(st, ";")) {
       st.i += 1;
       continue;
     }
+    const isOverride = cur(st).text === "override" && memberNameFollows(st);
+    if (isOverride) st.i += 1;
+    const t = cur(st);
     if (t.kind !== "ident") {
       err(st, t.pos, "unsupported class member: " + describe(t));
       break;
     }
     const n = next(st);
-    const nameFollows = n.kind === "ident" || n.kind === "str" || n.kind === "num" ||
-      (n.kind === "punct" && (n.text === "[" || n.text === "*" || n.text === "#"));
+    const nameFollows = memberNameFollows(st);
     const isDeclare = t.text === "declare" && n.kind === "ident";
     if (!isDeclare && MEMBER_MODIFIERS.includes(t.text) && nameFollows) {
       err(st, t.pos, "'" + t.text + "' class members are not supported yet");
@@ -989,6 +1027,7 @@ function parseClass(st: ParseState): ClassDecl {
     if (!isDeclare && isPunct(st, "(")) {
       const params = parseParams(st);
       if (m.text === "constructor") {
+        if (isOverride) err(st, m.pos, "'override' modifier cannot appear on a constructor declaration.");
         if (ctor !== undefined) err(st, m.pos, "Multiple constructor implementations are not allowed.");
         if (!st.failed && isPunct(st, ":")) {
           err(st, cur(st).pos, "Type annotation cannot appear on a constructor declaration.");
@@ -1001,8 +1040,19 @@ function parseClass(st: ParseState): ClassDecl {
       }
       expectPunct(st, ":");
       const ret = parseType(st);
-      methods.push({ name: m.text, params: params, ret: ret, body: parseFunctionBody(st), pos: m.pos });
+      methods.push({
+        name: m.text,
+        params: params,
+        ret: ret,
+        body: parseFunctionBody(st),
+        override: isOverride,
+        pos: m.pos,
+      });
       continue;
+    }
+    if (isOverride) {
+      err(st, m.pos, "'override' is only supported on methods");
+      break;
     }
     if (m.text === "constructor") err(st, m.pos, "Classes may not have a field named 'constructor'.");
     if (!st.failed && isPunct(st, "?")) {
@@ -1024,13 +1074,14 @@ function parseClass(st: ParseState): ClassDecl {
       );
     }
     expectSemicolon(st);
-    fields.push({ name: m.text, type: type, pos: m.pos });
+    fields.push({ name: m.text, type: type, declare: isDeclare, pos: m.pos });
   }
   st.inClass = false;
   expectPunct(st, "}");
   return {
     kind: "ClassDecl",
     name: name,
+    base: base,
     fields: fields,
     ctor: ctor,
     methods: methods,

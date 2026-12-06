@@ -1,18 +1,20 @@
 // Expressions: dispatch on the syntax, identifiers, operators and `as`.
 
 import { AssignOp, Expr } from "../ast.ts";
-import { ArithOp, Layout, repOfType, TExpr } from "../tir.ts";
+import { ArithOp, ClassDesc, repOfType, TExpr } from "../tir.ts";
 import {
   assignable,
   assignmentReduced,
   BOOLEAN,
   boolLit,
+  derivesFrom,
   hasMember,
   isNumberType,
   Member,
   NULL,
   NUMBER,
   numLit,
+  ObjType,
   STRING,
   strLit,
   Type,
@@ -24,7 +26,7 @@ import {
 } from "../types.ts";
 import { afterAssign, checkIndex, checkMember, checkTarget } from "./access.ts";
 import { checkCall, notEvaluatedMessage, recordRead, rejectUnknown } from "./call.ts";
-import { checkThis } from "./class.ts";
+import { checkThis, checkThisReady } from "./class.ts";
 import { checkCoalesce, checkConditional, condAsValue } from "./cond.ts";
 import {
   Binding,
@@ -71,6 +73,7 @@ function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
 export function checkObjectOf(cx: Cx, e: Expr, env: Env): Checked {
   const u = unparen(e);
   if (u.kind === "Ident" && u.name === "this") {
+    if (!checkThisReady(cx, env, u.pos)) return errorResult();
     const b = lookup(cx, "this");
     if (b !== undefined) return checkBinding(cx, b, "this", false, u.pos, env);
   }
@@ -376,12 +379,20 @@ function covered(m: Member, t: Type): boolean {
   for (const x of t) {
     if (x.k === "unknown") return true;
     if (m.k === "obj" || x.k === "obj") {
-      if (m.k === "obj" && x.k === "obj" && m.obj === x.obj) return true;
+      if (m.k === "obj" && x.k === "obj" && derivesFrom(m.obj, x.obj)) return true;
     } else if (m.k === "arr" || x.k === "arr") {
       if (m.k === "arr" && x.k === "arr" && typeEquals(m.elem, x.elem)) return true;
     } else if (m.k === x.k) {
       return true;
     }
+  }
+  return false;
+}
+
+// Whether t has the instance type of a class derived from the class whose instance type is o
+function derivedIn(o: ObjType, t: Type): boolean {
+  for (const x of t) {
+    if (x.k === "obj" && derivesFrom(x.obj, o)) return true;
   }
   return false;
 }
@@ -407,6 +418,8 @@ function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
   for (const m of source) {
     if (covered(m, target)) overlap = true;
     else {
+      // An instance of a base class may be an instance of a class derived from it
+      if (m.k === "obj" && derivedIn(m.obj, target)) overlap = true;
       uncovered = true;
       if (m.k === "arr" || m.k === "unknown") uncoveredArray = true;
       if (m.k === "obj" || m.k === "unknown") uncoveredObject = true;
@@ -452,15 +465,25 @@ function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
       report(cx, pos, "'as' to a union of several array types is not supported");
       return rejected;
     }
+    if (uncoveredArray && classInArrays(target)) {
+      report(
+        cx,
+        pos,
+        "'as' to an array type whose element type includes a class is only supported from a type whose " +
+          "arrays have that element type (the run-time check compares element types by name, and two " +
+          "classes in different modules can have the same name)",
+      );
+      return rejected;
+    }
     // An object of the source type can be an instance of another class, or not an instance at all
-    let cls: Layout | undefined = undefined;
+    let cls: ClassDesc | undefined = undefined;
     for (const m of target) {
       if (m.k !== "obj" || !uncoveredObject) continue;
       if (cls !== undefined) {
         report(cx, pos, "'as' to a union of several class types is not supported yet");
         return rejected;
       }
-      cls = layoutOf(m.obj);
+      cls = layoutOf(cx, m.obj).cls;
     }
     e = { k: "cast", e: e, tags: tags, arrType: arrType, cls: cls, target: typeToString(target) };
   }
@@ -493,20 +516,20 @@ function partialKind(t: Type, all: Type): boolean {
   return first !== undefined && hasMember(t, first.k) && !assignable(all, t);
 }
 
-// Whether t has a member that `as` does not support: an object type that is not a class, a Map, or an
-// array of objects or Maps
+// Whether t has a member that `as` does not support: an object type that is not a class or a Map, also
+// as an element type of an array
 function mentionsObject(t: Type): boolean {
   for (const m of t) {
     if ((m.k === "obj" && !m.obj.nominal) || m.k === "map") return true;
-    if (m.k === "arr" && mentionsObjectElem(m.elem)) return true;
+    if (m.k === "arr" && mentionsObject(m.elem)) return true;
   }
   return false;
 }
 
-function mentionsObjectElem(t: Type): boolean {
+// Whether the element type of an array in t includes a class
+function classInArrays(t: Type): boolean {
   for (const m of t) {
-    if (m.k === "obj" || m.k === "map") return true;
-    if (m.k === "arr" && mentionsObjectElem(m.elem)) return true;
+    if (m.k === "arr" && (hasMember(m.elem, "obj") || classInArrays(m.elem))) return true;
   }
   return false;
 }

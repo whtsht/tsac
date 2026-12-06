@@ -8,15 +8,22 @@
 // constructor ends. Until every required property is assigned, `this` may only be used to read and
 // write properties: a method called on it, or code that receives it, could read a property that is
 // still undefined.
+//
+// A derived class calls the constructor of its base class with `super(...)`, which tsac accepts only as
+// a statement at the top level of the constructor, so that it runs exactly once on every path that
+// reaches the end of the constructor. The properties of the base class are assigned when it returns.
+// The constructor of a base class does not know the properties of the classes derived from it, so when
+// it lets `this` escape (see ClassSym.escape), the derived classes may only declare properties that
+// accept undefined and that JavaScript does not reset when super returns (checkBaseEscape).
 
-import { ClassDecl, Expr, Param, TypeNode } from "../ast.ts";
-import { FuncSym, TExpr, VarSym } from "../tir.ts";
-import { findProp, ObjType, Type, UNDEFINED, union } from "../types.ts";
+import { ClassDecl, Expr, Method, Param, Stmt, TypeNode } from "../ast.ts";
+import { ClassDesc, FuncSym, TExpr, VarSym } from "../tir.ts";
+import { findProp, ObjType, Type, typeEquals, UNDEFINED, union } from "../types.ts";
 import { acceptsUndefined, checkCallArgs, notEvaluatedMessage, recordCall, recordRead } from "./call.ts";
 import { Checked, ClassSym, Cx, Env, errorResult, NEVER, report, Scope, unparen } from "./context.ts";
 import { invalidateAll } from "./env.ts";
-import { isImported, newVarSym } from "./names.ts";
-import { layoutOf, resolveType } from "./resolve.ts";
+import { isImported, lookup, newVarSym } from "./names.ts";
+import { layoutOf, newLayout, resolveType } from "./resolve.ts";
 
 // A function with the given parameters; for a method or a constructor, self is the instance type, the
 // type of the first parameter `this`
@@ -51,46 +58,179 @@ export function newFuncSym(
   }
   let out: Type | undefined = undefined;
   if (ret !== undefined && !(ret.kind === "TPrim" && ret.name === "void")) out = resolveType(cx, ret);
-  return { name: name, params: syms, required: required, ret: out, cname: cname };
+  return { name: name, params: syms, required: required, ret: out, cname: cname, vslot: undefined };
 }
 
-// Declares the class c of the current module after its type is resolved; cname prefixes the C names of
-// its functions
+// The instance type of class c of the current module, once its type is resolved
+function instanceType(cx: Cx, c: ClassDecl): ObjType | undefined {
+  // registerTypes has reported the error when the type is not this class's
+  const entry = cx.mod.types.get(c.name);
+  if (entry === undefined || !entry.isClass || entry.decl.pos !== c.pos || entry.type === undefined) {
+    return undefined;
+  }
+  const m = entry.type[0];
+  if (m === undefined || m.k !== "obj") return undefined;
+  return m.obj;
+}
+
+// Whether the base class of class c of the current module, if it has one, is declared, so that c can
+// be declared
+export function baseDeclared(cx: Cx, c: ClassDecl): boolean {
+  const o = instanceType(cx, c);
+  if (o === undefined || o.base === undefined) return true;
+  return cx.classes.has(o.base.id);
+}
+
+// Declares the class c of the current module after its type and its base class are resolved; cname
+// prefixes the C names of its functions
 export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): void {
   if (top.names.has(c.name)) {
     report(cx, c.pos, "Duplicate identifier '" + c.name + "'.");
     return;
   }
-  // registerTypes has reported the error when the type is not this class's
-  const entry = cx.mod.types.get(c.name);
-  if (entry === undefined || !entry.isClass || entry.decl.pos !== c.pos || entry.type === undefined) return;
-  const m = entry.type[0];
-  if (m === undefined || m.k !== "obj") return;
-  const self: Type = [m];
+  const obj = instanceType(cx, c);
+  if (obj === undefined) return;
+  const self: Type = [{ k: "obj", obj: obj }];
+  const base = obj.base === undefined ? undefined : cx.classes.get(obj.base.id);
+  // The base class is not declared when its module comes later in an import cycle, or when its
+  // declaration has an error that is reported
+  const b = c.base;
+  if (obj.base !== undefined && base === undefined && b !== undefined && cx.mod.imports.has(b.name)) {
+    report(cx, b.pos, notEvaluatedMessage(b.name));
+  }
+  for (const f of c.fields) {
+    if (base !== undefined && findMethod(base, f.name) !== undefined) {
+      report(
+        cx,
+        f.pos,
+        "Class '" + c.name + "' defines instance member property '" + f.name + "', but extended class '" +
+          base.name + "' defines it as instance member function.",
+      );
+    }
+  }
+  let vtable: FuncSym[] = [];
+  if (base !== undefined) vtable = base.desc.vtable.slice();
   const methods = new Map<string, FuncSym>();
   for (const f of c.methods) {
-    if (methods.has(f.name) || findProp(m.obj, f.name) !== undefined) {
+    if (methods.has(f.name) || findProp(obj, f.name) !== undefined) {
       report(cx, f.pos, "Duplicate identifier '" + f.name + "'.");
       continue;
     }
-    methods.set(
-      f.name,
-      newFuncSym(cx, c.name + "." + f.name, f.params, f.ret, cname + "_m_" + f.name, self, f.pos),
-    );
+    const fn = newFuncSym(cx, c.name + "." + f.name, f.params, f.ret, cname + "_m_" + f.name, self, f.pos);
+    methods.set(f.name, fn);
+    const overridden = base === undefined ? undefined : findMethod(base, f.name);
+    checkOverrideModifier(cx, c, f, base, overridden !== undefined);
+    const slot = overridden === undefined ? undefined : overridden.vslot;
+    if (overridden === undefined || slot === undefined) {
+      fn.vslot = { index: vtable.length, root: fn };
+      vtable.push(fn);
+      continue;
+    }
+    checkOverride(cx, fn, overridden, f.pos);
+    fn.vslot = { index: slot.index, root: slot.root };
+    const next: FuncSym[] = [];
+    for (const g of vtable) next.push(next.length === slot.index ? fn : g);
+    vtable = next;
+    // A call of the overridden method can run this one (see checkTopLevelCalls)
+    const calls = cx.calls.get(overridden.cname);
+    if (calls === undefined) cx.calls.set(overridden.cname, [fn.cname]);
+    else calls.push(fn.cname);
   }
-  const ctor = c.ctor;
+  const layout = newLayout(obj, "class " + c.name + " #" + obj.id + " ");
+  const desc: ClassDesc = {
+    name: c.name,
+    base: base === undefined ? undefined : base.desc,
+    layout: layout,
+    vtable: vtable,
+  };
+  layout.cls = desc;
+  const decl = c.ctor;
+  const ctor = decl === undefined
+    ? undefined
+    : newFuncSym(cx, "new " + c.name, decl.params, undefined, cname + "_new", self, decl.pos);
   const cls: ClassSym = {
     name: c.name,
-    obj: m.obj,
+    obj: obj,
     decl: c,
-    ctor: ctor === undefined
-      ? undefined
-      : newFuncSym(cx, "new " + c.name, ctor.params, undefined, cname + "_new", self, ctor.pos),
+    base: base,
+    ctor: ctor,
+    init: ctor !== undefined ? ctor : base === undefined ? undefined : base.init,
     methods: methods,
+    desc: desc,
     sym: newVarSym(cx, c.name, true, true, c.pos),
+    escape: undefined,
   };
-  cx.classes.set(m.obj.id, cls);
+  cx.classes.set(obj.id, cls);
   top.names.set(c.name, { k: "class", cls: cls });
+}
+
+// tsc's checks of the `override` modifier with noImplicitOverride, which Deno enables
+function checkOverrideModifier(
+  cx: Cx,
+  c: ClassDecl,
+  f: Method,
+  base: ClassSym | undefined,
+  overrides: boolean,
+): void {
+  if (f.override && c.base === undefined) {
+    report(
+      cx,
+      f.pos,
+      "This member cannot have an 'override' modifier because its containing class '" + c.name +
+        "' does not extend another class.",
+    );
+  } else if (f.override && !overrides && base !== undefined) {
+    report(
+      cx,
+      f.pos,
+      "This member cannot have an 'override' modifier because it is not declared in the base class '" +
+        base.name + "'.",
+    );
+  } else if (!f.override && overrides && base !== undefined) {
+    report(
+      cx,
+      f.pos,
+      "This member must have an 'override' modifier because it overrides a member in the base class '" +
+        base.name + "'.",
+    );
+  }
+}
+
+// A method that overrides another must have the parameter types and the return type of the overridden
+// method, and may declare fewer parameters. tsc relates the types of the two methods by assignability;
+// tsac requires identical types so that both methods take the same C parameters.
+function checkOverride(cx: Cx, fn: FuncSym, overridden: FuncSym, pos: number): void {
+  let same = fn.params.length <= overridden.params.length;
+  // The first parameter is `this`, whose type is the class
+  for (let i = 1; same && i < fn.params.length; i++) {
+    const p = fn.params[i];
+    const q = overridden.params[i];
+    if (p === undefined || q === undefined || !typeEquals(p.declared, q.declared)) same = false;
+  }
+  const r = fn.ret;
+  const s = overridden.ret;
+  if (r === undefined || s === undefined) {
+    if (r !== s) same = false;
+  } else if (!typeEquals(r, s)) same = false;
+  if (same) return;
+  report(
+    cx,
+    pos,
+    "method '" + fn.name + "' must have the parameter types and the return type of the method '" +
+      overridden.name + "' that it overrides, and may declare fewer parameters (tsac does not support " +
+      "overriding methods with other types yet)",
+  );
+}
+
+// The method name of class cls, declared in the class or inherited from a base class
+export function findMethod(cls: ClassSym, name: string): FuncSym | undefined {
+  let c: ClassSym | undefined = cls;
+  while (c !== undefined) {
+    const fn = c.methods.get(name);
+    if (fn !== undefined) return fn;
+    c = c.base;
+  }
+  return undefined;
 }
 
 // The class whose instance type is t, if t is one
@@ -106,6 +246,10 @@ export function classOf(cx: Cx, t: Type): ClassSym | undefined {
 function initKey(name: string): string {
   return "@" + name;
 }
+
+// The key in Env.vars recorded when the constructor of a derived class has called super. A property
+// name is an identifier, so no initKey is equal to it.
+const SUPER_KEY = "@super()";
 
 export function isThis(e: Expr): boolean {
   const u = unparen(e);
@@ -141,10 +285,20 @@ export function checkThisPropRead(cx: Cx, env: Env, name: string, pos: number): 
   report(cx, pos, "Property '" + name + "' is used before being assigned.");
 }
 
+// Any use of `this` in a constructor. JavaScript throws a ReferenceError when the constructor of a
+// derived class uses `this` before it calls super. Returns false when the use is reported.
+export function checkThisReady(cx: Cx, env: Env, pos: number): boolean {
+  const c = cx.ctor;
+  if (c === undefined || c.decl.base === undefined || env.dead || env.vars.has(SUPER_KEY)) return true;
+  report(cx, pos, "'super' must be called before accessing 'this' in the constructor of a derived class.");
+  return false;
+}
+
 // A use of `this` other than a property access in a constructor
 export function checkThis(cx: Cx, env: Env, pos: number): void {
   const c = cx.ctor;
-  if (c === undefined) return;
+  if (c === undefined || !checkThisReady(cx, env, pos)) return;
+  if (c.escape === undefined) c.escape = pos;
   const p = unassigned(c, env);
   if (p === undefined) return;
   report(
@@ -156,10 +310,20 @@ export function checkThis(cx: Cx, env: Env, pos: number): void {
   );
 }
 
-// The end of a constructor, or a return statement in one
+// The end of a constructor, or a return statement in one. A constructor of a derived class without a
+// call of super is reported by checkBody.
 export function checkCtorEnd(cx: Cx, env: Env, returnPos: number | undefined): void {
   const c = cx.ctor;
   if (c === undefined) return;
+  if (returnPos !== undefined && c.decl.base !== undefined && !env.dead && !env.vars.has(SUPER_KEY)) {
+    report(
+      cx,
+      returnPos,
+      "the constructor of a derived class must call 'super' before it returns (JavaScript throws a " +
+        "ReferenceError)",
+    );
+    return;
+  }
   for (const f of c.decl.fields) {
     if (!isRequired(c.obj, f.name) || isAssigned(env, f.name)) continue;
     if (returnPos === undefined) reportUnassigned(cx, f.name, f.pos);
@@ -188,6 +352,122 @@ function reportUnassigned(cx: Cx, name: string, pos: number): void {
   );
 }
 
+// The properties that a class derived from a class whose constructor lets `this` escape declares must
+// accept undefined and be declared with `declare`: the escaped instance can be read before the
+// constructor of the derived class assigns its properties, and JavaScript resets a property declared
+// without `declare` to undefined when super returns, which could discard a value written meanwhile.
+export function checkBaseEscape(cx: Cx, cls: ClassSym): void {
+  let b = cls.base;
+  while (b !== undefined && b.escape === undefined) b = b.base;
+  if (b === undefined) return;
+  for (const f of cls.decl.fields) {
+    if (f.declare && !isRequired(cls.obj, f.name)) continue;
+    report(
+      cx,
+      f.pos,
+      "property '" + f.name + "' must be declared with 'declare' and accept undefined, because the " +
+        "constructor of base class '" + b.name + "' lets 'this' escape before the constructor of '" +
+        cls.name + "' runs (tsac allows other code to see the instance only when it cannot read a " +
+        "property that is not yet assigned)",
+    );
+  }
+}
+
+// Whether s is a call of super written as a statement
+export function superCallOf(s: Stmt): (Expr & { kind: "Call" }) | undefined {
+  if (s.kind !== "ExprStmt") return undefined;
+  const e = s.expr;
+  if (e.kind !== "Call") return undefined;
+  const callee = e.callee;
+  return callee.kind === "Ident" && callee.name === "super" ? e : undefined;
+}
+
+// A call of super written as a statement at the top level of the constructor of cx.ctor. It calls the
+// constructor that the base class runs, if any, and assigns the properties of the base class.
+export function checkSuperCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): TExpr | undefined {
+  const c = cx.ctor;
+  if (c === undefined) return undefined;
+  if (c.decl.base === undefined) {
+    report(cx, e.callee.pos, "'super' can only be referenced in a derived class.");
+    return undefined;
+  }
+  if (!env.dead && env.vars.has(SUPER_KEY)) {
+    report(
+      cx,
+      e.callee.pos,
+      "'super' is called more than once in the constructor (JavaScript throws a ReferenceError when it " +
+        "is called again)",
+    );
+    return undefined;
+  }
+  const base = c.base;
+  const init = base === undefined ? undefined : base.init;
+  let out: TExpr | undefined = undefined;
+  if (init === undefined) {
+    if (e.args.length > 0) {
+      report(cx, e.pos, "Expected 0 arguments, but got " + e.args.length + ".");
+      return undefined;
+    }
+  } else {
+    const args = checkCallArgs(cx, e.args, e.pos, env, init.params.slice(1), init.required - 1);
+    if (args === undefined) return undefined;
+    const self = lookup(cx, "this");
+    if (self === undefined || self.k !== "var") return undefined;
+    recordCall(cx, init, e.pos);
+    invalidateAll(cx, env);
+    const recv: TExpr[] = [{ k: "var", sym: self.sym }];
+    out = { k: "call", fn: init, args: recv.concat(args) };
+  }
+  if (!env.dead) {
+    env.vars.set(SUPER_KEY, NEVER);
+    if (base !== undefined) {
+      for (const p of base.obj.props) markAssigned(env, p.name);
+    }
+  }
+  return out;
+}
+
+// A use of super other than a call written as a statement at the top level of a constructor
+export function reportMisplacedSuper(cx: Cx, pos: number): void {
+  const c = cx.ctor;
+  if (c === undefined) {
+    report(
+      cx,
+      pos,
+      "Super calls are not permitted outside constructors or in nested functions inside constructors.",
+    );
+  } else if (c.decl.base === undefined) {
+    report(cx, pos, "'super' can only be referenced in a derived class.");
+  } else {
+    report(
+      cx,
+      pos,
+      "a call of 'super' must be a statement at the top level of the constructor (tsac requires this so " +
+        "that the constructor calls it exactly once before it uses 'this')",
+    );
+  }
+}
+
+// JavaScript evaluates the base class of a class when the class declaration runs
+export function checkBaseReady(cx: Cx, cls: ClassSym): void {
+  const base = cls.base;
+  const b = cls.decl.base;
+  if (base === undefined || b === undefined) return;
+  // Marks the import of the base class as used, so that its module is evaluated first
+  lookup(cx, b.name);
+  if (base.sym.ready) {
+    recordRead(cx, base.sym);
+    return;
+  }
+  report(
+    cx,
+    b.pos,
+    isImported(cx, b.name)
+      ? notEvaluatedMessage(b.name)
+      : "Class '" + b.name + "' used before its declaration.",
+  );
+}
+
 // `new C(args)`. JavaScript initializes the binding of a class when its declaration runs, so the same
 // rules as for a top-level const apply (see checkBinding).
 export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, cls: ClassSym, env: Env): Checked {
@@ -205,7 +485,7 @@ export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, cls: ClassSym, 
     return errorResult();
   }
   recordRead(cx, sym);
-  const ctor = cls.ctor;
+  const ctor = cls.init;
   let args: TExpr[] = [];
   if (ctor === undefined) {
     if (e.args.length > 0) {
@@ -220,7 +500,7 @@ export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, cls: ClassSym, 
     invalidateAll(cx, env);
   }
   return {
-    e: { k: "new", layout: layoutOf(cls.obj), init: ctor, args: args },
+    e: { k: "new", layout: layoutOf(cx, cls.obj), init: ctor, args: args },
     ty: [{ k: "obj", obj: cls.obj }],
     rep: "obj",
   };

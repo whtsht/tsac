@@ -99,10 +99,18 @@ function st(s: Stmt): string {
       const fn = (name: string, params: Param[], ret: string, body: Stmt[]) =>
         "(" + name + " (" + params.map((p) => p.name + (p.optional ? "?" : "") + ":" + ty(p.type)).join(" ") +
         ")" + ret + " " + body.map(st).join(" ") + ")";
-      const members = s.fields.map((f) => "(" + f.name + ":" + ty(f.type) + ")")
+      const members = s.fields.map((f) =>
+        "(" + (f.declare ? "declare " : "") + f.name + ":" + ty(f.type) + ")"
+      )
         .concat(s.ctor === undefined ? [] : [fn("constructor", s.ctor.params, "", s.ctor.body)])
-        .concat(s.methods.map((m) => fn(m.name, m.params, ":" + ty(m.ret), m.body)));
-      return "(" + (s.exported ? "export " : "") + "class " + s.name + members.map((m) => " " + m).join("") +
+        .concat(
+          s.methods.map((m) =>
+            fn((m.override ? "override " : "") + m.name, m.params, ":" + ty(m.ret), m.body)
+          ),
+        );
+      const base = s.base === undefined ? "" : " extends " + s.base.name;
+      return "(" + (s.exported ? "export " : "") + "class " + s.name + base +
+        members.map((m) => " " + m).join("") +
         ")";
     }
     case "Empty":
@@ -226,7 +234,11 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "a && b ?? c;",
       "x?.y;",
       "x!;",
-      "class A extends B {}",
+      "class A extends B<T> {}",
+      "class A extends b.B {}",
+      "class A { override x: number; }",
+      "class A { m(): void { super.m(); } }",
+      "super();",
       "class A<T> {}",
       "class A { static x: number; }",
       "class A { private x: number; }",
@@ -364,10 +376,14 @@ Deno.test("class declarations", () => {
       "export class A { declare x: number; y: string; constructor(x: number) { this.x = x; } " +
         "get(i?: number): number { return this.x; } static(): void {} }",
     ),
-    "(export class A (x:number) (y:string) (constructor (x:number) (= (. this x) x)) " +
+    "(export class A (declare x:number) (y:string) (constructor (x:number) (= (. this x) x)) " +
       "(get (i?:number):number (return (. this x))) (static ():void ))",
   );
-  assertEquals(p("class A { declare function: A | null; ; }"), "(class A (function:(A|null)))");
+  assertEquals(p("class A { declare function: A | null; ; }"), "(class A (declare function:(A|null)))");
+  assertEquals(
+    p("class B extends A { constructor() { super(1); } override m(): void {} override(): void {} }"),
+    "(class B extends A (constructor () (call super 1)) (override m ():void ) (override ():void ))",
+  );
 });
 
 Deno.test("positions are offset by the base of the file", () => {

@@ -32,7 +32,16 @@ import { acceptsUndefined } from "./checker/call.ts";
 import { Cx, ModuleScope, report, Scope, TopCall } from "./checker/context.ts";
 import { newEnv } from "./checker/env.ts";
 import { declares, declaresAny, predeclare } from "./checker/names.ts";
-import { checkCtorEnd, checkNoCtor, declareClass, newFuncSym } from "./checker/class.ts";
+import {
+  baseDeclared,
+  checkBaseEscape,
+  checkCtorEnd,
+  checkNoCtor,
+  checkSuperCall,
+  declareClass,
+  newFuncSym,
+  superCallOf,
+} from "./checker/class.ts";
 import { registerTypes, resolveTypes } from "./checker/resolve.ts";
 import { checkIntrinsic } from "./checker/intrinsics.ts";
 import { checkStmt } from "./checker/stmt.ts";
@@ -89,6 +98,7 @@ function checkClassBodies(cx: Cx, top: Scope, c: ClassDecl, funcs: TFunc[]): voi
   const b = top.names.get(c.name);
   if (b === undefined || b.k !== "class" || b.cls.decl !== c) return;
   const cls = b.cls;
+  checkBaseEscape(cx, cls);
   const ctor = c.ctor;
   const init = cls.ctor;
   if (ctor === undefined || init === undefined) checkNoCtor(cx, cls);
@@ -113,7 +123,21 @@ function checkBody(cx: Cx, top: Scope, fn: FuncSym, stmts: Stmt[], pos: number):
   predeclare(cx, scope, stmts, false);
   const body: TStmt[] = [];
   let env = newEnv();
-  for (const s of stmts) env = checkStmt(cx, s, env, body);
+  let supers = 0;
+  for (const s of stmts) {
+    const call = cx.ctor === undefined ? undefined : superCallOf(s);
+    if (call === undefined) {
+      env = checkStmt(cx, s, env, body);
+      continue;
+    }
+    supers += 1;
+    const e = checkSuperCall(cx, call, env);
+    if (e !== undefined) body.push({ k: "expr", e: e });
+  }
+  const c = cx.ctor;
+  if (c !== undefined && c.decl.base !== undefined && supers === 0) {
+    report(cx, pos, "Constructors for derived classes must contain a 'super' call.");
+  }
   checkCtorEnd(cx, env, undefined);
   // tsc (checkAllCodePathsInNonVoidFunctionReturnOrThrow): a function returning exactly undefined
   // needs no return statement; otherwise one without any return statement must not reach its end,
@@ -260,10 +284,28 @@ function checkProgram(
     const scope = scopes[i];
     if (m === undefined || scope === undefined) continue;
     enter(cx, scope);
+    let deferred: ClassDecl[] = [];
     for (const s of m.prog.body) {
       if (s.kind === "FuncDecl") declareFunction(cx, scope.top, s, "f" + i + "_" + s.name);
-      if (s.kind === "ClassDecl") declareClass(cx, scope.top, s, "c" + i + "_" + s.name);
+      if (s.kind !== "ClassDecl") continue;
+      if (baseDeclared(cx, s)) declareClass(cx, scope.top, s, "c" + i + "_" + s.name);
+      else deferred.push(s);
     }
+    // A class declared before its base class in the same module, which checkBaseReady reports, is
+    // declared after it
+    let progress = true;
+    while (progress) {
+      progress = false;
+      const rest: ClassDecl[] = [];
+      for (const c of deferred) {
+        if (baseDeclared(cx, c)) {
+          declareClass(cx, scope.top, c, "c" + i + "_" + c.name);
+          progress = true;
+        } else rest.push(c);
+      }
+      deferred = rest;
+    }
+    for (const c of deferred) declareClass(cx, scope.top, c, "c" + i + "_" + c.name);
     predeclare(cx, scope.top, m.prog.body, true);
   }
   for (const i of order) importValues(modules, scopes, i);

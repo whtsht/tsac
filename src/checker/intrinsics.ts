@@ -154,7 +154,7 @@ export function checkIntrinsic(
       );
       return undefined;
     }
-    return { k: "command", layout: layoutOf(m.obj) };
+    return { k: "command", layout: layoutOf(cx, m.obj) };
   }
   return { k: "runtime", fn: def.fn };
 }

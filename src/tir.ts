@@ -15,11 +15,22 @@ export type Rep = "f64" | "bool" | "str" | "arr" | "obj" | "map" | "val" | "void
 // Storage layout of objects: the properties in storage order with their representations. Every
 // object starts with a pointer to the shape of its layout. Objects with equal layouts (equal id)
 // share one shape, whatever their types. The instances of a class have a layout of their own, whose
-// className is the class name; it is undefined for other layouts.
+// cls is the class; it is undefined for other layouts.
 export interface Layout {
   id: string;
   fields: Field[];
-  className: string | undefined;
+  cls: ClassDesc | undefined;
+}
+
+// A class at run time. The layout of a derived class starts with the fields of the layout of its base
+// class, in the same order. vtable lists, for each slot, the method that the instances of the class
+// run for it: the slots of the base class come first, with the methods that override theirs, and then
+// the slots of the methods that the class adds.
+export interface ClassDesc {
+  name: string;
+  base: ClassDesc | undefined;
+  layout: Layout;
+  vtable: FuncSym[];
 }
 
 interface Field {
@@ -70,6 +81,10 @@ export interface FuncSym {
   // undefined means `void`
   ret: Type | undefined;
   cname: string;
+  // For a method: its slot in the vtables of the classes. root is the method that added the slot. Every
+  // method of the slot takes the C parameters of root; a method that declares fewer parameters than
+  // root ignores the others.
+  vslot: { index: number; root: FuncSym } | undefined;
 }
 
 // The bitwise operators convert their operands to 32-bit integers with ToInt32. The shift count and
@@ -120,14 +135,14 @@ export type TExpr =
   | { k: "typeis"; e: TExpr; name: string }
   // Run-time check of `e as T`: e (a tagged value, an array or an object) must have one of the tags in
   // `tags`, when arrType is given, an array must have that element type, and when cls is given, an
-  // object must have that layout, the layout of a class's instances. Otherwise a TypeError is thrown.
+  // object must be an instance of cls or of a class derived from it. Otherwise a TypeError is thrown.
   // The result is e unchanged.
   | {
     k: "cast";
     e: TExpr;
     tags: number[];
     arrType: string | undefined;
-    cls: Layout | undefined;
+    cls: ClassDesc | undefined;
     target: string;
   }
   // Conversion of a number, boolean or tagged value to a string (ToString)
@@ -169,6 +184,9 @@ export type TExpr =
   | { k: "and"; l: TExpr; r: TExpr }
   | { k: "or"; l: TExpr; r: TExpr }
   | { k: "call"; fn: FuncSym; args: TExpr[] }
+  // A call of method fn, whose receiver is args[0]. It runs the method in slot fn.vslot of the vtable of
+  // the receiver's class: fn or a method that overrides it.
+  | { k: "method"; fn: FuncSym; args: TExpr[] }
   | { k: "log"; args: TExpr[] }
   | { k: "math"; fn: MathFn; args: TExpr[] };
 
@@ -369,6 +387,7 @@ export function repOf(e: TExpr): Rep {
     case "assign":
       return lvalueRep(e.target);
     case "call":
+    case "method":
       return repOfType(e.fn.ret);
     case "log":
       return "void";
@@ -400,6 +419,7 @@ export function hasSideEffect(e: TExpr): boolean {
     case "compound":
     case "update":
     case "call":
+    case "method":
     case "log":
     // A string concatenation throws a RangeError when the result exceeds the maximum string length.
     case "append":

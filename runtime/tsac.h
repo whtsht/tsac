@@ -54,6 +54,10 @@ typedef struct TsArray {
   // Element type as text (a static string, e.g. "number" or "string | undefined"); arrays have
   // invariant element types, so `as` compares it for equality
   const char *elem_type;
+  // Properties whose names are not array indices (such as a[-1] or a[0.5]), keyed by number, or NULL
+  // when there are none. Only arrays whose element type includes undefined are assigned to by index,
+  // so only they have such properties.
+  struct TsMap *props;
 } TsArray;
 
 #define TSAC_ARR_DATA(a, T) ((T *)(a)->data)
@@ -111,9 +115,15 @@ typedef struct TsValue {
 #define TSAC_TAG_OBJECT 5u
 #define TSAC_TAG_MAP 6u
 #define TSAC_TAG_NULL 7u
+// A hole: an index below the length of an array that has no element. Holes are stored only in arrays
+// whose elements are TsValue (element types that include undefined); reading one gives undefined.
+#define TSAC_TAG_HOLE 8u
 
 #define TSAC_UNDEFINED ((TsValue){TSAC_TAG_UNDEFINED, {.num = 0}})
 #define TSAC_NULL ((TsValue){TSAC_TAG_NULL, {.num = 0}})
+#define TSAC_HOLE ((TsValue){TSAC_TAG_HOLE, {.num = 0}})
+
+static inline TsValue tsac_unhole(TsValue v) { return v.tag == TSAC_TAG_HOLE ? TSAC_UNDEFINED : v; }
 
 static inline TsValue tsac_box_num(double v) { return (TsValue){TSAC_TAG_NUMBER, {.num = v}}; }
 static inline TsValue tsac_box_bool(bool v) { return (TsValue){TSAC_TAG_BOOLEAN, {.boolean = v}}; }
@@ -181,6 +191,23 @@ int64_t tsac_arr_index(TsArray *a, double i);
 // tsac_arr_index for a read that the checker has proven to name an existing element; aborts with an
 // internal error when the element does not exist.
 uint32_t tsac_arr_checked_index(TsArray *a, double i);
+// The functions below are for arrays whose elements are TsValue.
+// a[i]: the element, the property named ToString(i), or undefined (also for a hole)
+TsValue tsac_arr_get(TsArray *a, double i);
+// a[i] = v. When i is an array index (an integer 0 <= i < 2^32 - 1) at or past the end, the length
+// becomes i + 1 and the indices between the old length and i become holes. Other numbers name
+// properties.
+void tsac_arr_set(TsArray *a, double i, TsValue v);
+// new Array(len): len holes; throws a RangeError when len is not an integer 0 <= len < 2^32
+TsArray *tsac_arr_new_holes(double len, const char *elem_type);
+// a.length = len: removes the elements at len and above or appends holes; throws a RangeError when
+// len is not an integer 0 <= len < 2^32
+void tsac_arr_set_length(TsArray *a, double len);
+// Array.prototype.fill with value, start and end given. Returns a.
+TsArray *tsac_arr_fill_f64(TsArray *a, double v, double start, double end);
+TsArray *tsac_arr_fill_bool(TsArray *a, bool v, double start, double end);
+TsArray *tsac_arr_fill_ptr(TsArray *a, void *v, double start, double end);
+TsArray *tsac_arr_fill_val(TsArray *a, TsValue v, double start, double end);
 
 // Map whose keys are all numbers or all strings, compared with SameValueZero (+0 and -0 are one key,
 // and so are all NaNs). The layout follows V8's OrderedHashMap: entries are appended in insertion

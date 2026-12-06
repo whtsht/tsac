@@ -198,6 +198,10 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
     case "Update": {
       const tgt = checkTarget(cx, e.target, env);
       if (tgt === undefined) return errorResult();
+      if (tgt.lv.k === "elem" || tgt.lv.k === "arrlen") {
+        report(cx, e.pos, e.op + " on an array element or length is not supported yet");
+        return errorResult();
+      }
       if (!isNumberType(tgt.current)) {
         report(cx, e.pos, "An arithmetic operand must be of type 'number'.");
       } else if (repOfType(tgt.declared) !== "f64" || !assignable(NUMBER, tgt.declared)) {
@@ -257,6 +261,11 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
           ty: v.ty,
           rep: repOfType(tgt.declared),
         };
+      }
+      if (tgt.lv.k === "elem" || tgt.lv.k === "arrlen") {
+        report(cx, e.pos, "compound assignment to an array element or length is not supported yet");
+        checkExpr(cx, e.value, env, false);
+        return errorResult();
       }
       if (repOfType(tgt.declared) === "val") {
         const what = tgt.sym === undefined ? "a property" : "a variable";

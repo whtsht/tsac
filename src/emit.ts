@@ -256,6 +256,7 @@ function fieldAddr(st: EmitState, obj: string, layout: Layout | undefined, name:
 // object and compute the property's address; it must run before the assigned value is evaluated.
 function lvalue(st: EmitState, lv: LValue): { pre: string; ref: string } {
   if (lv.k === "var") return { pre: "", ref: lv.sym.cname };
+  if (lv.k !== "prop") throw new Error("an element or a length is not a C lvalue");
   const o = temp(st);
   const p = temp(st);
   const pre = "TsObject* " + o + " = " + expr(st, lv.obj) + "; " + cType(lv.rep) + "* " + p + " = " +
@@ -377,6 +378,9 @@ function arrFnName(fn: ArrFn, elem: Rep): string {
   if (fn === "includes") return elem === "str" ? "tsac_arr_includes_str" : "tsac_arr_includes_f64";
   if (fn === "concat") return "tsac_arr_concat";
   if (fn === "slice") return "tsac_arr_slice";
+  if (fn === "fill") {
+    return "tsac_arr_fill_" + (elem === "f64" || elem === "bool" || elem === "val" ? elem : "ptr");
+  }
   return "tsac_arr_pop";
 }
 
@@ -426,9 +430,23 @@ function expr(st: EmitState, e: TExpr): string {
     case "var":
       return e.sym.cname;
     case "assign": {
+      const target = e.target;
+      if (target.k === "elem" || target.k === "arrlen") {
+        const a = temp(st);
+        const v = temp(st);
+        let code = "({ TsArray* " + a + " = " + expr(st, target.arr) + "; ";
+        if (target.k === "elem") {
+          const i = temp(st);
+          code += "double " + i + " = " + expr(st, target.index) + "; TsValue " + v + " = " +
+            expr(st, e.value) + "; tsac_arr_set(" + a + ", " + i + ", " + v + "); ";
+        } else {
+          code += "double " + v + " = " + expr(st, e.value) + "; tsac_arr_set_length(" + a + ", " + v + "); ";
+        }
+        return code + v + "; })";
+      }
       // The value is evaluated before the store; a store inside the value must not be unsequenced
       // with the outer store (`x = (x = 5) + 1`)
-      const lv = lvalue(st, e.target);
+      const lv = lvalue(st, target);
       if (!hasSideEffect(e.value)) return withPre(lv.pre, "(" + lv.ref + " = " + expr(st, e.value) + ")");
       const t = temp(st);
       return withPre(
@@ -581,17 +599,21 @@ function expr(st: EmitState, e: TExpr): string {
     }
     case "arrlen":
       return "((double)" + expr(st, e.e) + "->len)";
+    case "newarr":
+      return "tsac_arr_new_holes(" + expr(st, e.len) + ", " + cString(e.elemType) + ")";
     case "index": {
       // The array is stored in a temporary so that it is evaluated once and before the index
       const arr = temp(st);
       const decl = "TsArray* " + arr + " = " + expr(st, e.arr) + "; ";
+      // An array of TsValue can have holes and properties that are not elements
+      if (e.elem === "val") return "({ " + decl + "tsac_arr_get(" + arr + ", " + expr(st, e.index) + "); })";
       if (e.checked) {
         const at = "tsac_arr_checked_index(" + arr + ", " + expr(st, e.index) + ")";
         return "({ " + decl + elemRef(arr, e.elem, at) + "; })";
       }
       const k = temp(st);
       const elem = elemRef(arr, e.elem, k);
-      const value = e.elem === "val" ? elem : "tsac_box_" + repName(e.elem) + "(" + elem + ")";
+      const value = "tsac_box_" + repName(e.elem) + "(" + elem + ")";
       return "({ " + decl + "int64_t " + k + " = tsac_arr_index(" + arr + ", " + expr(st, e.index) + "); " +
         k +
         " < 0 ? TSAC_UNDEFINED : " + value + "; })";
@@ -640,7 +662,9 @@ function expr(st: EmitState, e: TExpr): string {
         const arr = temp(st);
         const k = temp(st);
         const elem = elemRef(arr, e.elem, k);
-        const value = e.elem === "val" ? elem : "tsac_box_" + repName(e.elem) + "(" + elem + ")";
+        const value = e.elem === "val"
+          ? "tsac_unhole(" + elem + ")"
+          : "tsac_box_" + repName(e.elem) + "(" + elem + ")";
         return "({ TsArray* " + arr + " = " + expr(st, recv) + "; int64_t " + k + " = tsac_arr_pop(" + arr +
           "); " + k + " < 0 ? TSAC_UNDEFINED : " + value + "; })";
       }
@@ -737,7 +761,11 @@ function stmt(st: EmitState, s: TStmt): void {
       line(st, "TsArray* " + arr + " = " + expr(st, s.iter) + ";");
       line(st, "for (uint32_t " + index + " = 0; " + index + " < " + arr + "->len; " + index + "++) {");
       st.indent += 1;
-      line(st, cType(elem) + " " + s.sym.cname + " = " + elemRef(arr, elem, index) + ";");
+      const read = elemRef(arr, elem, index);
+      line(
+        st,
+        cType(elem) + " " + s.sym.cname + " = " + (elem === "val" ? "tsac_unhole(" + read + ")" : read) + ";",
+      );
       for (const b of s.body) stmt(st, b);
       st.indent -= 1;
       line(st, "}");

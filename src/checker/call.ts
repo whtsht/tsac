@@ -8,6 +8,7 @@ import {
   assignable,
   BOOLEAN,
   hasMember,
+  isNumberType,
   NUMBER,
   STRING,
   Type,
@@ -31,8 +32,9 @@ import {
 import { invalidateAll, invalidateElements, invalidateMissingElements, invalidateProperty } from "./env.ts";
 import { checkExpr, checkValue } from "./expr.ts";
 import { checkMapMethod } from "./map.ts";
+import { holesAllowed } from "./access.ts";
 import { lookup } from "./names.ts";
-import { invarianceNote } from "./resolve.ts";
+import { invarianceNote, resolveType } from "./resolve.ts";
 
 function isBuiltinObject(cx: Cx, e: Expr, name: string): boolean {
   return e.kind === "Ident" && e.name === name && lookup(cx, name) === undefined;
@@ -296,7 +298,7 @@ function argTo(cx: Cx, pos: number, r: Checked, param: Type): TExpr {
   return coerceTo(r, param);
 }
 
-// Array.prototype.includes, pop, concat and slice on an array with element type elem. Returns
+// Array.prototype.includes, pop, concat, slice and fill on an array with element type elem. Returns
 // undefined for other methods.
 function checkArrayMethod(
   cx: Cx,
@@ -346,7 +348,81 @@ function checkArrayMethod(
     if (args === undefined) return errorResult();
     return { e: { k: "arrfn", fn: "slice", elem: rep, args: args }, ty: arrayOf(elem), rep: "arr" };
   }
+  if (name === "fill") {
+    // fill replaces elements and holes below the length, so it creates no holes
+    const first = e.args[0];
+    if (first === undefined || e.args.length > 3) {
+      report(cx, e.pos, "Expected 1-3 arguments, but got " + e.args.length + ".");
+      return errorResult();
+    }
+    const value = argTo(cx, first.pos, checkValue(cx, first, env, elem), elem);
+    const rest: Expr & { kind: "Call" } = {
+      kind: "Call",
+      callee: e.callee,
+      args: e.args.slice(1),
+      pos: e.pos,
+    };
+    const defaults: TExpr[] = [{ k: "num", v: 0 }, { k: "num", v: Infinity }];
+    const range = checkArgs(cx, rest, env, undefined, [NUMBER, NUMBER], 0, defaults);
+    if (range === undefined) return errorResult();
+    invalidateElements(cx, env);
+    return {
+      e: { k: "arrfn", fn: "fill", elem: rep, args: [obj.e, value].concat(range) },
+      ty: arrayOf(elem),
+      rep: "arr",
+    };
+  }
   return undefined;
+}
+
+// new Array<T>(len), for an element type T that includes undefined: an array of len holes
+export function checkNewArray(
+  cx: Cx,
+  e: Expr & { kind: "New" },
+  env: Env,
+  expected: Type | undefined,
+): Checked {
+  let elem: Type | undefined = undefined;
+  if (e.typeArgs !== undefined) {
+    const arg = e.typeArgs[0];
+    if (e.typeArgs.length !== 1 || arg === undefined) {
+      report(cx, e.pos, "Expected 1 type arguments, but got " + e.typeArgs.length + ".");
+      return errorResult();
+    }
+    elem = resolveType(cx, arg);
+  } else if (expected !== undefined) {
+    elem = arrayElem(expected);
+  }
+  if (elem === undefined) {
+    report(
+      cx,
+      e.pos,
+      "'new Array(length)' needs a type argument or an expected array type (without them, tsc gives it " +
+        "the type 'any[]')",
+    );
+    return errorResult();
+  }
+  const a = e.args[0];
+  if (a === undefined || e.args.length > 1) {
+    report(cx, e.pos, "only 'new Array(length)' is supported");
+    return errorResult();
+  }
+  const len = checkExpr(cx, a, env, false);
+  if (failed(len)) return errorResult();
+  if (!isNumberType(len.ty)) {
+    report(cx, a.pos, "the length of 'new Array(length)' must be of type 'number'");
+    return errorResult();
+  }
+  if (!holesAllowed(elem)) {
+    report(
+      cx,
+      e.pos,
+      "'new Array(length)' is only supported for element types that include undefined (it creates " +
+        "holes, which read as undefined)",
+    );
+    return errorResult();
+  }
+  return { e: { k: "newarr", len: len.e, elemType: typeToString(elem) }, ty: arrayOf(elem), rep: "arr" };
 }
 
 function checkMethodCall(

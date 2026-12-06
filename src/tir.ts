@@ -30,7 +30,12 @@ export interface Field {
 // undefined and the property is always looked up. rep is the representation of the property.
 export type LValue =
   | { k: "var"; sym: VarSym }
-  | { k: "prop"; obj: TExpr; layout: Layout | undefined; name: string; rep: Rep };
+  | { k: "prop"; obj: TExpr; layout: Layout | undefined; name: string; rep: Rep }
+  // An element of an array whose elements are TsValue. The array and the index are evaluated before
+  // the value.
+  | { k: "elem"; arr: TExpr; index: TExpr }
+  // The length of an array whose elements are TsValue
+  | { k: "arrlen"; arr: TExpr };
 
 export interface VarSym {
   id: number;
@@ -115,6 +120,8 @@ export type TExpr =
   // Array literal; elements are evaluated in order. elem is the representation of the element type;
   // elemType is the element type as text, kept in the array for the checks of `as`
   | { k: "arrlit"; elem: Rep; elemType: string; elems: TExpr[] }
+  // new Array(len) for an element type that includes undefined: len holes
+  | { k: "newarr"; len: TExpr; elemType: string }
   | { k: "arrlen"; e: TExpr }
   // arr[index]; arr is evaluated before index. elem is the representation of the element type.
   // Unchecked (checked false): the result is a tagged value, undefined when arr has no element at
@@ -168,7 +175,7 @@ export function strFnRep(fn: StrFn): Rep {
 // Array.prototype methods with the receiver as the first argument: "includes" (the search element, on
 // arrays of numbers or strings), "pop" (none; the result is a tagged value), "concat" (one array of
 // the same type) and "slice" (start and end, both given).
-export type ArrFn = "includes" | "pop" | "concat" | "slice";
+export type ArrFn = "includes" | "pop" | "concat" | "slice" | "fill";
 
 export function arrFnRep(fn: ArrFn): Rep {
   if (fn === "includes") return "bool";
@@ -256,7 +263,10 @@ function repOfMember(m: Member): Rep {
 }
 
 export function lvalueRep(lv: LValue): Rep {
-  return lv.k === "var" ? repOfType(lv.sym.declared) : lv.rep;
+  if (lv.k === "var") return repOfType(lv.sym.declared);
+  if (lv.k === "elem") return "val";
+  if (lv.k === "arrlen") return "f64";
+  return lv.rep;
 }
 
 // A union of arrays with different element types is still an array pointer, and a union of object
@@ -286,6 +296,7 @@ export function repOf(e: TExpr): Rep {
     case "push":
       return "f64";
     case "arrlit":
+    case "newarr":
       return "arr";
     case "objlit":
       return "obj";
@@ -404,7 +415,10 @@ export function hasSideEffect(e: TExpr): boolean {
       return e.fn === "set" || e.fn === "delete" || anySideEffect(e.args);
     case "arrfn":
       // concat throws a RangeError when the resulting array exceeds the maximum array length.
-      return e.fn === "pop" || e.fn === "concat" || anySideEffect(e.args);
+      return e.fn === "pop" || e.fn === "concat" || e.fn === "fill" || anySideEffect(e.args);
+    // new Array throws a RangeError for an invalid length
+    case "newarr":
+      return true;
     case "index":
       return hasSideEffect(e.arr) || hasSideEffect(e.index);
     case "arith":

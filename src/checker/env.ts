@@ -181,8 +181,8 @@ export function refNarrowing(ref: Ref, how: Narrow): Narrowing {
 }
 
 // The references that a call can change: those that contain a property access or an element access.
-// Only variables are not changed by calls; a call can write any property and can remove elements with
-// pop.
+// Only variables are not changed by calls. A call can write any property and any element of an array
+// whose element type includes undefined, and can remove elements.
 function isChangedByCalls(key: string): boolean {
   return key.includes(".") || key.includes("[");
 }

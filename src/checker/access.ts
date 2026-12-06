@@ -28,6 +28,7 @@ import {
   report,
 } from "./context.ts";
 import {
+  invalidateElements,
   invalidateProperty,
   narrowRef,
   onlyArrayElem,
@@ -89,20 +90,33 @@ interface Target {
 // For a property, the object expression is checked here, before the assigned value, as JavaScript
 // evaluates it first
 export function checkTarget(cx: Cx, target: Expr, env: Env): Target | undefined {
-  if (target.kind === "Index") {
-    report(cx, target.pos, "assignment to elements is not supported yet");
-    return undefined;
-  }
+  if (target.kind === "Index") return elementTarget(cx, target, env);
   if (target.kind === "Member") {
     const obj = checkExpr(cx, target.object, env, false);
     if (failed(obj)) return undefined;
     if (obj.rep === "arr" && target.name === "length") {
-      report(
-        cx,
-        target.pos,
-        "assignment to 'length' is not supported (it can create holes or remove elements)",
-      );
-      return undefined;
+      const recvErr = receiverError(obj);
+      if (recvErr !== undefined) {
+        report(cx, target.pos, recvErr);
+        return undefined;
+      }
+      const elem = onlyArrayElem(obj.ty);
+      if (elem === undefined || !holesAllowed(elem)) {
+        report(
+          cx,
+          target.pos,
+          "assignment to 'length' is only supported on arrays whose element type includes undefined " +
+            "(a larger length creates holes, which read as undefined)",
+        );
+        return undefined;
+      }
+      return {
+        lv: { k: "arrlen", arr: obj.e },
+        declared: NUMBER,
+        current: NUMBER,
+        sym: undefined,
+        ref: narrowRef(cx, target, env),
+      };
     }
     if ((obj.rep === "str" && target.name === "length") || (obj.rep === "map" && target.name === "size")) {
       report(cx, target.pos, "Cannot assign to '" + target.name + "' because it is a read-only property.");
@@ -140,8 +154,59 @@ export function checkTarget(cx: Cx, target: Expr, env: Env): Target | undefined 
   };
 }
 
+// Whether an array with this element type may have holes: assignments to its elements and its length
+// and new Array(len) are accepted. A hole reads as undefined, which unknown absorbs.
+export function holesAllowed(elem: Type): boolean {
+  return hasMember(elem, "undef") || hasMember(elem, "unknown");
+}
+
+// a[i] = v on an array whose element type includes undefined. The array and the index are checked
+// here, before the value, as JavaScript evaluates them first.
+function elementTarget(cx: Cx, target: Expr & { kind: "Index" }, env: Env): Target | undefined {
+  const obj = checkExpr(cx, target.object, env, false);
+  const index = checkExpr(cx, target.index, env, false);
+  if (failed(obj) || failed(index)) return undefined;
+  const recvErr = receiverError(obj);
+  if (recvErr !== undefined) {
+    report(cx, target.pos, recvErr);
+    return undefined;
+  }
+  const elem = onlyArrayElem(obj.ty);
+  if (obj.rep !== "arr" || elem === undefined) {
+    const what = obj.rep === "arr" ? "a union of array types" : "type '" + typeToString(widen(obj.ty)) + "'";
+    report(cx, target.pos, "assignment to elements of " + what + " is not supported");
+    return undefined;
+  }
+  if (!isNumberType(index.ty)) {
+    report(cx, target.index.pos, "an index must be of type 'number' (got '" + typeToString(index.ty) + "')");
+    return undefined;
+  }
+  if (!holesAllowed(elem)) {
+    report(
+      cx,
+      target.pos,
+      "assignment to elements is only supported on arrays whose element type includes undefined " +
+        "(an assignment past the end creates holes, which read as undefined)",
+    );
+    return undefined;
+  }
+  const ref = narrowRef(cx, target, env);
+  return {
+    lv: { k: "elem", arr: obj.e, index: index.e },
+    declared: elem,
+    current: ref === undefined ? elem : refType(env, ref),
+    sym: undefined,
+    ref: ref,
+  };
+}
+
 export function afterAssign(cx: Cx, env: Env, target: Target, t: Type): void {
   if (target.lv.k === "prop") invalidateProperty(cx, env, target.lv.name);
+  if (target.lv.k === "elem" || target.lv.k === "arrlen") {
+    // The write can reach an element of any array, or remove elements and append holes
+    invalidateProperty(cx, env, "length");
+    invalidateElements(cx, env);
+  }
   if (target.sym !== undefined) setVar(env, target.sym, t);
   else if (target.ref !== undefined) setKey(env, target.ref.key, t);
 }
@@ -247,9 +312,9 @@ export function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env): Che
 }
 
 // a[i] reads an element of type T | undefined (noUncheckedIndexedAccess), or the narrowed type of
-// the element reference. A narrowed type without undefined means that the element exists: elements
-// are never replaced, and the narrowing is discarded by push and pop, which add and remove elements,
-// and by calls, which can call them.
+// the element reference. A narrowed type without undefined means that the element exists. The
+// narrowing is discarded by element and length assignments, fill and pop, which replace or remove
+// elements, by push, which adds them, and by calls, which can do any of these.
 export function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env): Checked {
   const obj = checkExpr(cx, e.object, env, false);
   const index = checkExpr(cx, e.index, env, false);

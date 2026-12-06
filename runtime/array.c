@@ -8,6 +8,7 @@ TsArray *tsac_arr_new(uint32_t len, size_t elem_size, bool has_pointers, const c
   a->elem_size = (uint32_t)elem_size;
   a->has_pointers = has_pointers;
   a->elem_type = elem_type;
+  a->props = NULL;
   a->data = len == 0 ? NULL : tsac_gc_alloc((size_t)len * elem_size, has_pointers);
   return a;
 }
@@ -124,3 +125,87 @@ uint32_t tsac_arr_checked_index(TsArray *a, double i) {
   if (k < 0) tsac_internal_error("read of an element that does not exist");
   return (uint32_t)k;
 }
+
+TsValue tsac_arr_get(TsArray *a, double i) {
+  int64_t k = tsac_arr_index(a, i);
+  if (k >= 0) return tsac_unhole(TSAC_ARR_DATA(a, TsValue)[k]);
+  // props holds no array index, so looking up an index past the end gives undefined
+  if (a->props == NULL) return TSAC_UNDEFINED;
+  return tsac_map_get(a->props, (TsMapKey){.num = i});
+}
+
+// Lengths above TSAC_ARR_MAX_LEN are valid in JavaScript (V8 then stores the array as a dictionary);
+// tsac does not support them.
+static _Noreturn void unsupported_length(void) {
+  tsac_out_flush();
+  fprintf(stderr, "tsac: unsupported: an array length above %u\n", TSAC_ARR_MAX_LEN);
+  exit(1);
+}
+
+// Gives a length len >= a->len, storing holes in the new positions
+static void grow_with_holes(TsArray *a, uint64_t len) {
+  if (len > TSAC_ARR_MAX_LEN) unsupported_length();
+  if (len > a->cap) {
+    void *data = tsac_gc_alloc((size_t)len * sizeof(TsValue), true);
+    if (a->len > 0) memcpy(data, a->data, (size_t)a->len * sizeof(TsValue));
+    a->data = data;
+    a->cap = (uint32_t)len;
+  }
+  TsValue *d = TSAC_ARR_DATA(a, TsValue);
+  for (uint32_t k = a->len; k < len; k++) d[k] = TSAC_HOLE;
+  a->len = (uint32_t)len;
+}
+
+void tsac_arr_set(TsArray *a, double i, TsValue v) {
+  // -0 names index 0. The comparisons are false for NaN.
+  if (i >= 0 && i < 4294967295.0 && (double)(uint32_t)i == i) {
+    uint32_t k = (uint32_t)i;
+    if (k >= a->len) grow_with_holes(a, (uint64_t)k + 1);
+    TSAC_ARR_DATA(a, TsValue)[k] = v;
+    return;
+  }
+  if (a->props == NULL) a->props = tsac_map_new(false);
+  a->props = tsac_map_set(a->props, (TsMapKey){.num = i}, v);
+}
+
+static uint32_t valid_length(double len) {
+  if (!(len >= 0 && len < 4294967296.0 && (double)(uint32_t)len == len)) {
+    tsac_throw("RangeError", "Invalid array length");
+  }
+  return (uint32_t)len;
+}
+
+TsArray *tsac_arr_new_holes(double len, const char *elem_type) {
+  uint32_t n = valid_length(len);
+  if (n > TSAC_ARR_MAX_LEN) unsupported_length();
+  TsArray *a = tsac_arr_new(n, sizeof(TsValue), true, elem_type);
+  TsValue *d = TSAC_ARR_DATA(a, TsValue);
+  for (uint32_t k = 0; k < n; k++) d[k] = TSAC_HOLE;
+  return a;
+}
+
+void tsac_arr_set_length(TsArray *a, double len) {
+  uint32_t n = valid_length(len);
+  if (n >= a->len) {
+    grow_with_holes(a, n);
+    return;
+  }
+  // The removed elements are overwritten so that the garbage collector does not keep their values
+  TsValue *d = TSAC_ARR_DATA(a, TsValue);
+  for (uint32_t k = n; k < a->len; k++) d[k] = TSAC_HOLE;
+  a->len = n;
+}
+
+#define DEFINE_FILL(NAME, T)                                                                       \
+  TsArray *tsac_arr_fill_##NAME(TsArray *a, T v, double start, double end) {                       \
+    uint32_t from = tsac_relative_pos(start, a->len);                                              \
+    uint32_t to = tsac_relative_pos(end, a->len);                                                  \
+    T *d = TSAC_ARR_DATA(a, T);                                                                    \
+    for (uint32_t k = from; k < to; k++) d[k] = v;                                                 \
+    return a;                                                                                      \
+  }
+
+DEFINE_FILL(f64, double)
+DEFINE_FILL(bool, bool)
+DEFINE_FILL(ptr, void *)
+DEFINE_FILL(val, TsValue)

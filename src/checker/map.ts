@@ -17,6 +17,7 @@ import {
 } from "../types.ts";
 import { Checked, coerce, coerceTo, Cx, Env, errorResult, failed, report } from "./context.ts";
 import { invalidateProperty } from "./env.ts";
+import { checkNewArray } from "./call.ts";
 import { checkExpr, checkValue } from "./expr.ts";
 import { lookup } from "./names.ts";
 import { invarianceNote, resolveType } from "./resolve.ts";
@@ -35,8 +36,9 @@ function mapExpr(fn: MapFn, args: TExpr[], m: MapArgs, ty: Type): Checked {
 // `new Map(src)` copies a map: tsc infers the type arguments from src, which tsac requires to be a Map
 // of the result type.
 export function checkNew(cx: Cx, e: Expr & { kind: "New" }, env: Env, expected: Type | undefined): Checked {
+  if (e.callee === "Array" && lookup(cx, "Array") === undefined) return checkNewArray(cx, e, env, expected);
   if (e.callee !== "Map" || lookup(cx, "Map") !== undefined) {
-    report(cx, e.pos, "'new' is only supported with the built-in Map");
+    report(cx, e.pos, "'new' is only supported with the built-in Map and Array");
     return errorResult();
   }
   let m: MapArgs | undefined = undefined;

@@ -291,17 +291,15 @@ function parseTypeArgs(st: ParseState): TypeNode[] {
 function expectTypeArgsEnd(st: ParseState): void {
   const t = cur(st);
   if (t.kind === "punct" && t.text.length > 1 && t.text.charAt(0) === ">") {
+    // t is the token at st.toks[st.i] (cur returns a new token only for kind eof), and no other code
+    // keeps a reference to it, so updating its fields replaces the token
     const rest = t.text.slice(1);
-    st.toks[st.i] = {
-      kind: "punct",
-      text: rest,
-      value: rest,
-      num: 0,
-      pos: t.pos + 1,
-      end: t.end,
-      nlBefore: false,
-      marked: false,
-    };
+    t.text = rest;
+    t.value = rest;
+    t.num = 0;
+    t.pos = t.pos + 1;
+    t.nlBefore = false;
+    t.marked = false;
     return;
   }
   expectPunct(st, ">");

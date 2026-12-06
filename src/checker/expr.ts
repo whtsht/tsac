@@ -1,7 +1,7 @@
 // Expressions: dispatch on the syntax, identifiers, operators and `as`.
 
-import { Expr } from "../ast.ts";
-import { repOfType, TExpr } from "../tir.ts";
+import { AssignOp, Expr } from "../ast.ts";
+import { ArithOp, repOfType, TExpr } from "../tir.ts";
 import {
   assignable,
   assignmentReduced,
@@ -124,6 +124,20 @@ export function checkValue(cx: Cx, e: Expr, env: Env, expected: Type | undefined
   return checkExpr(cx, e, env, false);
 }
 
+function compoundOp(op: AssignOp): ArithOp {
+  if (op === "+=") return "+";
+  if (op === "-=") return "-";
+  if (op === "*=") return "*";
+  if (op === "/=") return "/";
+  if (op === "%=") return "%";
+  if (op === "&=") return "&";
+  if (op === "|=") return "|";
+  if (op === "^=") return "^";
+  if (op === "<<=") return "<<";
+  if (op === ">>=") return ">>";
+  return ">>>";
+}
+
 function operatorError(cx: Cx, pos: number, op: string, l: Type, r: Type): void {
   report(
     cx,
@@ -165,6 +179,10 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
         return { e: { k: "typeof", e: r.e }, ty: TYPEOF_RESULT, rep: "str" };
       }
       const r = checkExpr(cx, e.operand, env, false);
+      if (e.op === "~") {
+        requireNumber(cx, r, e.pos);
+        return { e: { k: "bitnot", e: r.e }, ty: NUMBER, rep: "f64" };
+      }
       if (e.op === "+") {
         if (!isNumberType(r.ty)) report(cx, e.pos, "unary '+' is only supported on numbers");
         return { e: r.e, ty: NUMBER, rep: "f64" };
@@ -276,8 +294,11 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       const v = checkExpr(cx, e.value, env, false);
       requireNumber(cx, v, e.value.pos);
       afterAssign(cx, env, tgt, assignmentReduced(tgt.declared, NUMBER));
-      const aop = e.op === "+=" ? "+" : e.op === "-=" ? "-" : e.op === "*=" ? "*" : e.op === "/=" ? "/" : "%";
-      return { e: { k: "compound", target: tgt.lv, op: aop, value: v.e }, ty: NUMBER, rep: "f64" };
+      return {
+        e: { k: "compound", target: tgt.lv, op: compoundOp(e.op), value: v.e },
+        ty: NUMBER,
+        rep: "f64",
+      };
     }
     case "Call":
       return checkCall(cx, e, env);

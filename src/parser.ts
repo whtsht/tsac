@@ -361,13 +361,13 @@ function binaryInfo(t: Token): BinInfo | undefined {
   const p = t.text;
   if (p === "||") return { prec: 2, supported: true };
   if (p === "&&") return { prec: 3, supported: true };
-  if (p === "|") return { prec: 4, supported: false };
-  if (p === "^") return { prec: 5, supported: false };
-  if (p === "&") return { prec: 6, supported: false };
+  if (p === "|") return { prec: 4, supported: true };
+  if (p === "^") return { prec: 5, supported: true };
+  if (p === "&") return { prec: 6, supported: true };
   if (p === "===" || p === "!==") return { prec: 7, supported: true };
   if (p === "==" || p === "!=") return { prec: 7, supported: false };
   if (p === "<" || p === ">" || p === "<=" || p === ">=") return { prec: 8, supported: true };
-  if (p === "<<" || p === ">>" || p === ">>>") return { prec: 9, supported: false };
+  if (p === "<<" || p === ">>" || p === ">>>") return { prec: 9, supported: true };
   if (p === "+" || p === "-") return { prec: 10, supported: true };
   if (p === "*" || p === "/" || p === "%") return { prec: 11, supported: true };
   if (p === "**") return { prec: 12, supported: false };
@@ -388,6 +388,12 @@ function toBinaryOp(p: string): BinaryOp | undefined {
   if (p === "!==") return "!==";
   if (p === "&&") return "&&";
   if (p === "||") return "||";
+  if (p === "&") return "&";
+  if (p === "|") return "|";
+  if (p === "^") return "^";
+  if (p === "<<") return "<<";
+  if (p === ">>") return ">>";
+  if (p === ">>>") return ">>>";
   return undefined;
 }
 
@@ -398,10 +404,16 @@ function toAssignOp(p: string): AssignOp | undefined {
   if (p === "*=") return "*=";
   if (p === "/=") return "/=";
   if (p === "%=") return "%=";
+  if (p === "&=") return "&=";
+  if (p === "|=") return "|=";
+  if (p === "^=") return "^=";
+  if (p === "<<=") return "<<=";
+  if (p === ">>=") return ">>=";
+  if (p === ">>>=") return ">>>=";
   return undefined;
 }
 
-const UNSUPPORTED_ASSIGN: string[] = ["**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "&&=", "||=", "??="];
+const UNSUPPORTED_ASSIGN: string[] = ["**=", "&&=", "||=", "??="];
 
 function parseExpr(st: ParseState): Expr {
   if (isPunct(st, ",")) {
@@ -532,11 +544,11 @@ function parseBinary(st: ParseState, minPrec: number): Expr {
 function parseUnary(st: ParseState): Expr {
   const t = cur(st);
   if (t.kind === "punct") {
-    if (t.text === "!" || t.text === "-" || t.text === "+") {
+    if (t.text === "!" || t.text === "-" || t.text === "+" || t.text === "~") {
       st.i += 1;
       const operand = parseUnary(st);
       if (!st.failed && isPunct(st, "**")) err(st, cur(st).pos, "unsupported operator: **");
-      const op = t.text === "!" ? "!" : t.text === "-" ? "-" : "+";
+      const op = t.text === "!" ? "!" : t.text === "-" ? "-" : t.text === "~" ? "~" : "+";
       return { kind: "Unary", op: op, operand: operand, pos: t.pos };
     }
     if (t.text === "++" || t.text === "--") {
@@ -544,10 +556,6 @@ function parseUnary(st: ParseState): Expr {
       const target = parseUnary(st);
       if (!st.failed && !isAssignTarget(target)) err(st, t.pos, t.text + " has an invalid operand");
       return { kind: "Update", op: t.text === "++" ? "++" : "--", prefix: true, target: target, pos: t.pos };
-    }
-    if (t.text === "~") {
-      err(st, t.pos, "unsupported operator: ~");
-      return { kind: "Num", value: 0, pos: t.pos };
     }
   }
   if (t.kind === "ident" && t.text === "typeof") {
@@ -1029,7 +1037,6 @@ const UNSUPPORTED_STMT_KEYWORDS: string[] = [
   "var",
   "do",
   "try",
-  "throw",
   "class",
   "import",
   "export",
@@ -1138,6 +1145,17 @@ function parseStatement(st: ParseState, topLevel: boolean): Stmt {
       const value = parseExpr(st);
       expectSemicolon(st);
       return { kind: "Return", value: value, pos: t.pos };
+    }
+    if (k === "throw") {
+      st.i += 1;
+      // ECMAScript does not allow a line terminator between throw and its expression
+      if (cur(st).nlBefore) {
+        err(st, cur(st).pos, "a newline after 'throw' is not allowed; put the expression on the same line");
+        return { kind: "Empty", pos: t.pos };
+      }
+      const value = parseExpr(st);
+      expectSemicolon(st);
+      return { kind: "Throw", value: value, pos: t.pos };
     }
     if (k === "break" || k === "continue") {
       st.i += 1;

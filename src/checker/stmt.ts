@@ -37,7 +37,7 @@ import {
 } from "./context.ts";
 import { cloneEnv, deadEnv, envEquals, joinEnvs, narrowIn, narrowRef, setVar } from "./env.ts";
 import { checkExpr, checkValue } from "./expr.ts";
-import { newVarSym, predeclare } from "./names.ts";
+import { lookup, newVarSym, predeclare } from "./names.ts";
 import { invarianceNote, resolveType } from "./resolve.ts";
 
 function withScope(cx: Cx): Scope {
@@ -233,6 +233,8 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
     }
     case "ForOf":
       return checkForOf(cx, s, env, out);
+    case "Throw":
+      return checkThrow(cx, s, env, out);
     case "Return": {
       let value: TExpr | undefined = undefined;
       const ret = cx.ret;
@@ -297,6 +299,31 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
     case "Empty":
       return env;
   }
+}
+
+// try/catch is not supported, so a thrown exception ends the program. Only Error objects are thrown,
+// with a message that is a string.
+function checkThrow(cx: Cx, s: Stmt & { kind: "Throw" }, env: Env, out: TStmt[]): Env {
+  const v = unparen(s.value);
+  if (
+    v.kind !== "New" || v.callee !== "Error" || lookup(cx, "Error") !== undefined || v.typeArgs !== undefined
+  ) {
+    report(cx, s.value.pos, "only 'throw new Error(message)' is supported");
+    return deadEnv();
+  }
+  if (v.args.length > 1) {
+    report(cx, v.pos, "Expected 0-1 arguments, but got " + v.args.length + ".");
+    return deadEnv();
+  }
+  const a = v.args[0];
+  let message: TExpr | undefined = undefined;
+  if (a !== undefined) {
+    const r = checkExpr(cx, a, env, false);
+    if (r.rep !== "str" && !failed(r)) report(cx, a.pos, "the message of an Error must be a string");
+    message = r.e;
+  }
+  out.push({ k: "throw", message: message });
+  return deadEnv();
 }
 
 // tsc narrows the discriminant reference in each clause (narrowTypeBySwitchOnDiscriminant) and, when

@@ -47,9 +47,15 @@ export type BinaryOp =
   | "!=="
   | "&&"
   | "||"
-  | "??";
-export type AssignOp = "=" | "+=" | "-=" | "*=" | "/=" | "%=";
-export type UnaryOp = "-" | "+" | "!" | "typeof";
+  | "??"
+  | "&"
+  | "|"
+  | "^"
+  | "<<"
+  | ">>"
+  | ">>>";
+export type AssignOp = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" | ">>>=";
+export type UnaryOp = "-" | "+" | "!" | "~" | "typeof";
 
 export type Expr =
   | { kind: "Num"; value: number; pos: number }
@@ -131,6 +137,7 @@ export type Stmt =
   }
   | { kind: "ForOf"; decl: "let" | "const"; binding: ForOfBinding; iter: Expr; body: Stmt; pos: number }
   | { kind: "Return"; value: Expr | undefined; pos: number }
+  | { kind: "Throw"; value: Expr; pos: number }
   | { kind: "Break"; pos: number }
   | { kind: "Continue"; pos: number }
   | { kind: "Block"; body: Stmt[]; pos: number }

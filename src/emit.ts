@@ -19,6 +19,7 @@ import {
   Layout,
   LValue,
   MapFn,
+  MathFn,
   Rep,
   repOf,
   repOfType,
@@ -379,8 +380,34 @@ function arrFnName(fn: ArrFn, elem: Rep): string {
   return "tsac_arr_pop";
 }
 
+// C's floor, sqrt and fabs give the results that ECMAScript specifies. C's round, fmax and fmin differ
+// from Math.round, Math.max and Math.min for halves, NaN and signed zeros, so the runtime implements
+// these three.
+function mathCall(fn: MathFn, args: string[]): string {
+  if (fn === "max" || fn === "min") {
+    if (args.length === 0) return fn === "max" ? "(-INFINITY)" : "INFINITY";
+    let acc = args[0] ?? "";
+    for (let i = 1; i < args.length; i++) acc = "tsac_math_" + fn + "(" + acc + ", " + (args[i] ?? "") + ")";
+    return acc;
+  }
+  const arg = args[0] ?? "";
+  if (fn === "abs") return "fabs(" + arg + ")";
+  if (fn === "round") return "tsac_math_round(" + arg + ")";
+  return fn + "(" + arg + ")";
+}
+
 function arith(op: string, l: string, r: string): string {
   if (op === "%") return "fmod(" + l + ", " + r + ")";
+  if (op === "&" || op === "|" || op === "^") {
+    return "((double)(tsac_to_int32(" + l + ") " + op + " tsac_to_int32(" + r + ")))";
+  }
+  // The shift count is the right operand modulo 32. A left shift is done on uint32_t, where C defines
+  // the bits shifted out; converting the result to int32_t keeps the low 32 bits (GCC defines the
+  // conversion of an out-of-range value, and >> on a negative int32_t, as two's complement).
+  const count = "(tsac_to_uint32(" + r + ") & 31)";
+  if (op === "<<") return "((double)(int32_t)((uint32_t)tsac_to_int32(" + l + ") << " + count + "))";
+  if (op === ">>") return "((double)(tsac_to_int32(" + l + ") >> " + count + "))";
+  if (op === ">>>") return "((double)(tsac_to_uint32(" + l + ") >> " + count + "))";
   return "(" + l + " " + op + " " + r + ")";
 }
 
@@ -445,6 +472,8 @@ function expr(st: EmitState, e: TExpr): string {
     }
     case "neg":
       return "(-" + expr(st, e.e) + ")";
+    case "bitnot":
+      return "((double)~tsac_to_int32(" + expr(st, e.e) + "))";
     case "not":
       return "(!" + expr(st, e.e) + ")";
     case "arith": {
@@ -625,8 +654,10 @@ function expr(st: EmitState, e: TExpr): string {
       const s = sequence(st, e.args);
       return withDecls(s.decls, e.fn.cname + "(" + s.vals.join(", ") + ")");
     }
-    case "math":
-      return e.fn + "(" + expr(st, e.arg) + ")";
+    case "math": {
+      const s = sequence(st, e.args);
+      return withDecls(s.decls, mathCall(e.fn, s.vals));
+    }
     case "log": {
       // All arguments are evaluated before anything is printed
       let code = "({ ";
@@ -741,6 +772,9 @@ function stmt(st: EmitState, s: TStmt): void {
     }
     case "return":
       line(st, s.e === undefined ? "return;" : "return " + expr(st, s.e) + ";");
+      return;
+    case "throw":
+      line(st, "tsac_throw_error(" + (s.message === undefined ? "NULL" : expr(st, s.message)) + ");");
       return;
     case "break":
       line(st, "break;");

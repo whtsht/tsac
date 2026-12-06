@@ -62,7 +62,9 @@ export interface FuncSym {
   cname: string;
 }
 
-export type ArithOp = "+" | "-" | "*" | "/" | "%";
+// The bitwise operators convert their operands to 32-bit integers with ToInt32. The shift count and
+// the left operand of >>> are converted with ToUint32.
+export type ArithOp = "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>" | ">>>";
 export type CmpOp = "<" | "<=" | ">" | ">=" | "===" | "!==";
 
 export type TExpr =
@@ -79,6 +81,7 @@ export type TExpr =
   | { k: "append"; target: LValue; value: TExpr }
   | { k: "update"; target: LValue; op: "++" | "--"; prefix: boolean }
   | { k: "neg"; e: TExpr }
+  | { k: "bitnot"; e: TExpr }
   | { k: "not"; e: TExpr }
   | { k: "arith"; op: ArithOp; l: TExpr; r: TExpr }
   // Operands have the same representation (f64, bool, str or val); val operands are compared
@@ -135,7 +138,10 @@ export type TExpr =
   | { k: "or"; l: TExpr; r: TExpr }
   | { k: "call"; fn: FuncSym; args: TExpr[] }
   | { k: "log"; args: TExpr[] }
-  | { k: "math"; fn: "floor" | "sqrt"; arg: TExpr };
+  | { k: "math"; fn: MathFn; args: TExpr[] };
+
+// floor, sqrt, abs and round take one argument. max and min take any number of arguments.
+export type MathFn = "floor" | "sqrt" | "abs" | "round" | "max" | "min";
 
 // String.prototype methods with the receiver as the first argument and every optional argument given
 // (slice: start, end; startsWith, includes and indexOf: search, position), String.fromCharCode with
@@ -193,6 +199,9 @@ export type TStmt =
   // body are visited, entries deleted before they are reached are not. key and value, when given, are
   // the variables bound to the key and the value of each entry.
   | { k: "mapforof"; key: VarSym | undefined; value: VarSym | undefined; iter: TExpr; body: TStmt[] }
+  // The exception is never caught because try/catch is not supported, so the statement ends the
+  // program. message is undefined for new Error().
+  | { k: "throw"; message: TExpr | undefined }
   | { k: "return"; e: TExpr | undefined }
   | { k: "break" }
   | { k: "continue" }
@@ -265,6 +274,7 @@ export function repOf(e: TExpr): Rep {
   switch (e.k) {
     case "num":
     case "neg":
+    case "bitnot":
     case "arith":
     case "update":
     case "math":
@@ -355,6 +365,7 @@ export function hasSideEffect(e: TExpr): boolean {
     case "cast":
       return true;
     case "neg":
+    case "bitnot":
     case "not":
     case "tostr":
     case "strlen":
@@ -396,6 +407,6 @@ export function hasSideEffect(e: TExpr): boolean {
     case "or":
       return hasSideEffect(e.l) || hasSideEffect(e.r);
     case "math":
-      return hasSideEffect(e.arg);
+      return anySideEffect(e.args);
   }
 }

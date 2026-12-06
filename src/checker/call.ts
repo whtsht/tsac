@@ -1,7 +1,7 @@
 // Calls of functions, of console.log, Math and String functions, and of methods of strings and arrays.
 
 import { Expr } from "../ast.ts";
-import { repOfType, StrFn, strFnRep, TExpr } from "../tir.ts";
+import { MathFn, repOfType, StrFn, strFnRep, TExpr } from "../tir.ts";
 import {
   arrayElem,
   arrayOf,
@@ -65,20 +65,22 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     }
     return { e: { k: "log", args: args }, ty: NEVER, rep: "void" };
   }
-  if (
-    callee.kind === "Member" && isBuiltinObject(cx, callee.object, "Math") &&
-    (callee.name === "floor" || callee.name === "sqrt")
-  ) {
-    const mathFn = callee.name;
-    if (e.args.length !== 1) {
-      report(cx, e.pos, "Expected 1 arguments, but got " + e.args.length + ".");
-      return errorResult();
+  if (callee.kind === "Member" && isBuiltinObject(cx, callee.object, "Math")) {
+    const mathFn = mathFunction(callee.name);
+    if (mathFn !== undefined) {
+      const variadic = mathFn === "max" || mathFn === "min";
+      if (!variadic && e.args.length !== 1) {
+        report(cx, e.pos, "Expected 1 arguments, but got " + e.args.length + ".");
+        return errorResult();
+      }
+      const args: TExpr[] = [];
+      for (const a of e.args) {
+        const r = checkExpr(cx, a, env, false);
+        requireNumber(cx, r, a.pos);
+        args.push(r.e);
+      }
+      return { e: { k: "math", fn: mathFn, args: args }, ty: NUMBER, rep: "f64" };
     }
-    const a = e.args[0];
-    if (a === undefined) return errorResult();
-    const r = checkExpr(cx, a, env, false);
-    requireNumber(cx, r, a.pos);
-    return { e: { k: "math", fn: mathFn, arg: r.e }, ty: NUMBER, rep: "f64" };
   }
   if (
     callee.kind === "Member" && isBuiltinObject(cx, callee.object, "String") && callee.name === "fromCharCode"
@@ -157,6 +159,12 @@ function isPrimitiveType(t: Type): boolean {
 }
 
 // Whether a function with this return type may end without a value (tsc 5.1 and later)
+function mathFunction(name: string): MathFn | undefined {
+  if (name === "floor" || name === "sqrt" || name === "abs" || name === "round") return name;
+  if (name === "max" || name === "min") return name;
+  return undefined;
+}
+
 export function acceptsUndefined(t: Type): boolean {
   return hasMember(t, "undef") || hasMember(t, "unknown");
 }

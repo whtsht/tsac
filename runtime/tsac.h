@@ -120,6 +120,25 @@ static inline TsValue tsac_box_arr(TsArray *v) { return (TsValue){TSAC_TAG_ARRAY
 static inline TsValue tsac_box_obj(TsObject *v) { return (TsValue){TSAC_TAG_OBJECT, {.obj = v}}; }
 static inline TsValue tsac_box_map(TsMap *v) { return (TsValue){TSAC_TAG_MAP, {.map = v}}; }
 
+// Math.round, Math.max and Math.min of two numbers
+double tsac_math_round(double x);
+double tsac_math_max(double a, double b);
+double tsac_math_min(double a, double b);
+
+// ToUint32 for a value outside the int32_t range, NaN or an infinity
+uint32_t tsac_to_uint32_slow(double v);
+
+// ToInt32 and ToUint32 convert the operands of the bitwise operators. The cast truncates a value in
+// the int32_t range toward zero. NaN fails both comparisons and takes the slow path.
+static inline int32_t tsac_to_int32(double v) {
+  if (v > -2147483649.0 && v < 2147483648.0) return (int32_t)v;
+  return (int32_t)tsac_to_uint32_slow(v);
+}
+static inline uint32_t tsac_to_uint32(double v) {
+  if (v > -2147483649.0 && v < 2147483648.0) return (uint32_t)(int32_t)v;
+  return tsac_to_uint32_slow(v);
+}
+
 // Strict equality (IsStrictlyEqual): numbers by value, strings by contents, arrays, objects and maps
 // by identity
 bool tsac_val_eq(TsValue a, TsValue b);
@@ -214,6 +233,8 @@ TsMapEntry *tsac_map_next(TsMapIter *it);
 
 // Reports an uncaught exception the way Deno does and exits with code 1.
 _Noreturn void tsac_throw(const char *kind, const char *message);
+// Ends the program with an uncaught Error. message is NULL for new Error().
+_Noreturn void tsac_throw_error(TsString *message);
 // Reached when no case of a switch that the checker has proven exhaustive matches; aborts with an
 // internal error.
 _Noreturn void tsac_unreachable(void);

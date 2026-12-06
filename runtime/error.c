@@ -13,6 +13,19 @@ _Noreturn void tsac_throw(const char *kind, const char *message) {
   exit(1);
 }
 
+_Noreturn void tsac_throw_error(TsString *message) {
+  tsac_out_flush();
+  // V8 prints only the name of an Error whose message is empty
+  if (message == NULL || message->len == 0) {
+    fprintf(stderr, "error: Uncaught Error\n");
+  } else {
+    size_t len;
+    char *text = tsac_utf8_encode(message, &len);
+    fprintf(stderr, "error: Uncaught Error: %s\n", text);
+  }
+  exit(1);
+}
+
 // ---- Internal errors ----
 
 _Noreturn void tsac_internal_error(const char *what) {

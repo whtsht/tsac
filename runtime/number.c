@@ -167,3 +167,38 @@ double tsac_sys_number_from_string(TsString *text) {
   if (strcmp(u, "Infinity") == 0) return t[0] == '-' ? -INFINITY : INFINITY;
   return is_unsigned_decimal(u) ? strtod(t, NULL) : NAN;
 }
+
+uint32_t tsac_to_uint32_slow(double v) {
+  if (!isfinite(v)) return 0;
+  // fmod computes the remainder of the integer trunc(v) modulo 2^32 exactly. A negative remainder is
+  // moved into [0, 2^32).
+  double m = fmod(trunc(v), 4294967296.0);
+  if (m < 0) m += 4294967296.0;
+  return (uint32_t)m;
+}
+
+// ---- Math ----
+
+double tsac_math_round(double x) {
+  // Math.round rounds halves toward +Infinity and keeps the sign of zero. Values in [-0.5, 0) give -0.
+  if (!isfinite(x) || x == 0) return x;
+  if (x > 0 && x < 0.5) return 0.0;
+  if (x < 0 && x >= -0.5) return -0.0;
+  // x - floor(x) is exact, so halves are recognized without rounding errors
+  double r = floor(x);
+  if (x - r >= 0.5) r += 1;
+  return r;
+}
+
+double tsac_math_max(double a, double b) {
+  if (isnan(a) || isnan(b)) return NAN;
+  // +0 is larger than -0
+  if (a == 0 && b == 0) return signbit(a) ? b : a;
+  return a > b ? a : b;
+}
+
+double tsac_math_min(double a, double b) {
+  if (isnan(a) || isnan(b)) return NAN;
+  if (a == 0 && b == 0) return signbit(a) ? a : b;
+  return a < b ? a : b;
+}

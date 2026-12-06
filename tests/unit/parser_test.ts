@@ -82,6 +82,8 @@ function st(s: Stmt): string {
         ex(s.iter) + " " + st(s.body) + ")";
     case "Return":
       return s.value ? "(return " + ex(s.value) + ")" : "(return)";
+    case "Throw":
+      return "(throw " + ex(s.value) + ")";
     case "Break":
       return "(break)";
     case "Continue":
@@ -128,6 +130,11 @@ Deno.test("operator precedence and associativity", () => {
   assertEquals(p("a ?? b ?? c;"), "(?? (?? a b) c)");
   assertEquals(p("(a || b) ?? c;"), "(?? (paren (|| a b)) c)");
   assertEquals(p("a ?? b === c;"), "(?? a (=== b c))");
+  assertEquals(p("a | b ^ c & d === e;"), "(| a (^ b (& c (=== d e))))");
+  assertEquals(p("a << b + c < d >>> e;"), "(< (<< a (+ b c)) (>>> d e))");
+  assertEquals(p("a >> b >> c;"), "(>> (>> a b) c)");
+  assertEquals(p("~-a & b;"), "(& (~ (- a)) b)");
+  assertEquals(p("a |= b <<= c;"), "(|= a (<<= b c))");
 });
 
 Deno.test("as has relational precedence and is left-associative", () => {
@@ -162,6 +169,7 @@ Deno.test("statements", () => {
     "(for (let i 0) (< i n) (+= i 1) {(continue)})\n(for _ _ _ (break))",
   );
   assertEquals(p("for (const v of xs) { while (v) break; }"), "(for-of const v xs {(while v (break))})");
+  assertEquals(p('throw new Error("e");'), '(throw (new Error "e"))');
   assertEquals(
     p("switch (x.k) { case 'a': case -1: f(); break; default: { let y = 1; } } switch (x) {}"),
     '(switch (. x k) (case "a") (case (- 1) (call f) (break)) (default {(let y 1)}))\n(switch x)',
@@ -196,7 +204,6 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "let a = 1, b = 2;",
       "x == y;",
       "x ** 2;",
-      "x | 1;",
       "a ? b;",
       "a ? b, c : d;",
       "(a ? b : c) = 1;",
@@ -210,7 +217,7 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "switch (x) { default: break; default: }",
       "switch (x) { x; }",
       "switch (x) { case 1: continue; }",
-      "throw x;",
+      "throw\nx;",
       "try {} catch {}",
       "function f(x): void {}",
       "function f(x: number) {}",

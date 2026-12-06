@@ -41,14 +41,23 @@ export interface Prop {
   type: Type;
 }
 
+// A type alias whose type is not a single object type literal, such as `type T = { k: "a" } | { k: "b" }`
+export interface TypeAlias {
+  name: string;
+  type: Type;
+}
+
 // props is in declaration order; it is filled after the object type is created so that object types
 // can refer to themselves, and ready is set then. name is the interface or type alias name, used in
-// diagnostics.
+// diagnostics. An object type without a name lists in aliases the type aliases whose types have it as
+// a member, in the order the aliases were resolved; typeToString prints the name of such an alias in
+// place of its members.
 export interface ObjType {
   id: number;
   name: string | undefined;
   props: Prop[];
   ready: boolean;
+  aliases: TypeAlias[];
 }
 
 export function findProp(o: ObjType, name: string): Prop | undefined {
@@ -727,9 +736,55 @@ export function assignmentReduced(declared: Type, assigned: Type): Type {
   return out;
 }
 
+function includesMember(t: Type, m: Member): boolean {
+  for (const x of t) {
+    if (memberEquals(x, m)) return true;
+  }
+  return false;
+}
+
+// The alias with the most members among the aliases whose members are all in t; the first one resolved
+// among those with the same number of members. For `type A = B`, B is resolved first, and tsc prints B.
+function coveringAlias(t: Type): TypeAlias | undefined {
+  let best: TypeAlias | undefined = undefined;
+  for (const m of t) {
+    if (m.k !== "obj") continue;
+    for (const a of m.obj.aliases) {
+      if (best !== undefined && a.type.length <= best.type.length) continue;
+      let covered = true;
+      for (const x of a.type) {
+        if (!includesMember(t, x)) covered = false;
+      }
+      if (covered) best = a;
+    }
+  }
+  return best;
+}
+
+// tsc prints a type declared with an alias by the alias name. tsac does not record where a type comes
+// from, so it prints an alias name for the members of t that make up the whole type of the alias. This
+// also stops the printing of a recursive alias such as `type T = { next: T[] } | { k: "b" }`: printing
+// the property next prints T again, which is the alias name.
 export function typeToString(t: Type): string {
   if (t.length === 0) return "never";
   if (hasMember(t, "unknown")) return "unknown";
+  const aliases: string[] = [];
+  let rest = t;
+  let alias = coveringAlias(rest);
+  while (alias !== undefined) {
+    aliases.push(alias.name);
+    const left: Type = [];
+    for (const m of rest) {
+      if (!includesMember(alias.type, m)) left.push(m);
+    }
+    rest = left;
+    alias = coveringAlias(rest);
+  }
+  return membersToString(rest, aliases);
+}
+
+// The members of t joined with " | "; the alias names are placed before the object members
+function membersToString(t: Type, aliases: string[]): string {
   const parts: string[] = [];
   let hasFalse = false;
   let hasTrue = false;
@@ -754,6 +809,7 @@ export function typeToString(t: Type): string {
   for (const m of t) {
     if (m.k === "map") parts.push("Map<" + typeToString(m.key) + ", " + typeToString(m.value) + ">");
   }
+  for (const a of aliases) parts.push(a);
   for (const m of t) {
     if (m.k === "obj") parts.push(objToString(m.obj));
   }
@@ -761,11 +817,22 @@ export function typeToString(t: Type): string {
   return parts.join(" | ");
 }
 
+// The anonymous object types whose properties are being printed. A property can refer to part of the
+// members of an alias, as in `type T = { k: "a"; next: T & { k: "a" } } | { k: "b" }`, and then the
+// alias name is not printed for them; the printing reaches the object type again, which is printed as
+// "...", as tsc does.
+const printing: ObjType[] = [];
+
 // An interface or alias by its name; an anonymous object type as tsc prints it: `{ x: number; }`
 export function objToString(o: ObjType): string {
   if (o.name !== undefined) return o.name;
+  for (const x of printing) {
+    if (x === o) return "...";
+  }
+  printing.push(o);
   let out = "{ ";
   for (const p of o.props) out += p.name + ": " + typeToString(p.type) + "; ";
+  printing.pop();
   return out + "}";
 }
 

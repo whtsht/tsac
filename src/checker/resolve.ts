@@ -15,6 +15,7 @@ import {
   STRING,
   strLit,
   Type,
+  TypeAlias,
   typeEquals,
   typeToString,
   UNDEFINED,
@@ -92,12 +93,18 @@ function resolveEntry(cx: Cx, entry: TypeEntry): void {
   entry.depth = cx.arrayDepth;
   const t = resolveTypeNode(cx, node);
   entry.resolving = false;
-  if (entry.type === undefined) entry.type = t;
+  if (entry.type === undefined) {
+    entry.type = t;
+    const alias: TypeAlias = { name: entry.decl.name, type: t };
+    for (const m of t) {
+      if (m.k === "obj" && m.obj.name === undefined) m.obj.aliases.push(alias);
+    }
+  }
   cx.mod = saved;
 }
 
 function newObjType(cx: Cx, name: string | undefined, node: TypeNode & { kind: "TObject" }): ObjType {
-  const obj: ObjType = { id: cx.nextObjId, name: name, props: [], ready: false };
+  const obj: ObjType = { id: cx.nextObjId, name: name, props: [], ready: false, aliases: [] };
   cx.nextObjId += 1;
   cx.pending.push({ obj: obj, node: node, mod: cx.mod });
   return obj;

@@ -140,7 +140,7 @@ export function checkObjectLit(
     values.push(r);
   }
   if (!ok) return errorResult();
-  const own: ObjType = { id: cx.nextObjId, name: undefined, props: [], ready: true };
+  const own: ObjType = { id: cx.nextObjId, name: undefined, props: [], ready: true, aliases: [] };
   cx.nextObjId += 1;
   let i = 0;
   for (const n of names) {

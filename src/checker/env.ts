@@ -57,16 +57,15 @@ function joinMaps(maps: Map<string, Type>[]): Map<string, Type> {
 }
 
 export function joinEnvs(envs: Env[]): Env {
-  const live: Env[] = [];
+  const vars: Map<string, Type>[] = [];
+  const sound: Map<string, Type>[] = [];
   for (const e of envs) {
-    if (!e.dead) live.push(e);
+    if (e.dead) continue;
+    vars.push(e.vars);
+    sound.push(e.sound);
   }
-  if (live.length === 0) return deadEnv();
-  return {
-    dead: false,
-    vars: joinMaps(live.map((e) => e.vars)),
-    sound: joinMaps(live.map((e) => e.sound)),
-  };
+  if (vars.length === 0) return deadEnv();
+  return { dead: false, vars: joinMaps(vars), sound: joinMaps(sound) };
 }
 
 // Replaces the state of env with that of other

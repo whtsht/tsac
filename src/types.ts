@@ -408,6 +408,22 @@ function isLiteralMember(m: Member): boolean {
   return (m.k === "num" || m.k === "str") && m.lit !== undefined;
 }
 
+function compareMembers(a: Member, b: Member): number {
+  const d = memberOrder(a) - memberOrder(b);
+  if (d !== 0) return d;
+  if (a.k === "num" && b.k === "num" && a.lit !== undefined && b.lit !== undefined) return a.lit - b.lit;
+  if (a.k === "str" && b.k === "str" && a.lit !== undefined && b.lit !== undefined) {
+    return a.lit < b.lit ? -1 : a.lit > b.lit ? 1 : 0;
+  }
+  if ((a.k === "arr" && b.k === "arr") || (a.k === "map" && b.k === "map")) {
+    const x = typeToString([a]);
+    const y = typeToString([b]);
+    return x < y ? -1 : x > y ? 1 : 0;
+  }
+  if (a.k === "obj" && b.k === "obj") return a.obj.id - b.obj.id;
+  return 0;
+}
+
 export function normalize(ms: Member[]): Type {
   for (const m of ms) {
     if (m.k === "unknown") return UNKNOWN;
@@ -428,22 +444,22 @@ export function normalize(ms: Member[]): Type {
     }
     if (!dup) out.push(m);
   }
-  out.sort((a, b) => {
-    const d = memberOrder(a) - memberOrder(b);
-    if (d !== 0) return d;
-    if (a.k === "num" && b.k === "num" && a.lit !== undefined && b.lit !== undefined) return a.lit - b.lit;
-    if (a.k === "str" && b.k === "str" && a.lit !== undefined && b.lit !== undefined) {
-      return a.lit < b.lit ? -1 : a.lit > b.lit ? 1 : 0;
+  // Insertion sort without index assignment; stable like Array.prototype.sort
+  let sorted: Member[] = [];
+  for (const m of out) {
+    const next: Member[] = [];
+    let placed = false;
+    for (const o of sorted) {
+      if (!placed && compareMembers(o, m) > 0) {
+        next.push(m);
+        placed = true;
+      }
+      next.push(o);
     }
-    if ((a.k === "arr" && b.k === "arr") || (a.k === "map" && b.k === "map")) {
-      const x = typeToString([a]);
-      const y = typeToString([b]);
-      return x < y ? -1 : x > y ? 1 : 0;
-    }
-    if (a.k === "obj" && b.k === "obj") return a.obj.id - b.obj.id;
-    return 0;
-  });
-  return out;
+    if (!placed) next.push(m);
+    sorted = next;
+  }
+  return sorted;
 }
 
 export function union(a: Type, b: Type): Type {

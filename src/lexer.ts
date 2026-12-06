@@ -183,20 +183,26 @@ function skipTrivia(st: LexState): boolean {
   return nl;
 }
 
-// Reads digits allowing `_` separators and returns them with the separators removed.
-function readDigits(st: LexState, pred: (c: number) => boolean): string {
+function isDigitOf(c: number, base: number): boolean {
+  if (base === 16) return isHexDigit(c);
+  return c >= 48 && c < 48 + base;
+}
+
+// Reads digits of the base (2, 8, 10 or 16) allowing `_` separators and returns them with the separators
+// removed.
+function readDigits(st: LexState, base: number): string {
   let out = "";
   let prevSep = true;
   while (st.pos < st.src.length) {
     const c = peek(st, 0);
     if (c === 95) {
-      if (prevSep || !pred(peek(st, 1))) {
+      if (prevSep || !isDigitOf(peek(st, 1), base)) {
         fail(st, st.pos, "invalid position of numeric separator '_'");
         return out;
       }
       prevSep = true;
       st.pos += 1;
-    } else if (pred(c)) {
+    } else if (isDigitOf(c, base)) {
       out += st.src[st.pos];
       prevSep = false;
       st.pos += 1;
@@ -217,13 +223,13 @@ function readNumber(st: LexState): number {
     st.pos += 2;
     let digits = "";
     if (c1 === 120 || c1 === 88) {
-      digits = readDigits(st, isHexDigit);
+      digits = readDigits(st, 16);
       text = "0x" + digits;
     } else if (c1 === 111 || c1 === 79) {
-      digits = readDigits(st, (c) => c >= 48 && c <= 55);
+      digits = readDigits(st, 8);
       text = "0o" + digits;
     } else {
-      digits = readDigits(st, (c) => c === 48 || c === 49);
+      digits = readDigits(st, 2);
       text = "0b" + digits;
     }
     if (digits.length === 0) {
@@ -240,12 +246,12 @@ function readNumber(st: LexState): number {
       fail(st, start + 1, "numeric separators are not allowed after a leading zero");
       return 0;
     }
-    text = readDigits(st, isDigit);
+    text = readDigits(st, 10);
     if (peek(st, 0) === 46) {
       st.pos += 1;
       text += ".";
       if (isDigit(peek(st, 0))) {
-        text += readDigits(st, isDigit);
+        text += readDigits(st, 10);
       }
     }
     const e = peek(st, 0);
@@ -261,7 +267,7 @@ function readNumber(st: LexState): number {
         fail(st, start, "exponent has no digits");
         return 0;
       }
-      text += readDigits(st, isDigit);
+      text += readDigits(st, 10);
     }
   }
   if (st.diags.length !== errorsBefore) return 0;

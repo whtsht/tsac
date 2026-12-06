@@ -313,6 +313,13 @@ export function repOf(e: TExpr): Rep {
 // Creating an array or object is not an effect by itself: a new one cannot be observed by other
 // operands.
 // The emitter uses this to keep JavaScript's left-to-right evaluation order in C.
+function anySideEffect(es: TExpr[]): boolean {
+  for (const e of es) {
+    if (hasSideEffect(e)) return true;
+  }
+  return false;
+}
+
 export function hasSideEffect(e: TExpr): boolean {
   switch (e.k) {
     case "num":
@@ -347,17 +354,20 @@ export function hasSideEffect(e: TExpr): boolean {
     case "cond":
       return hasSideEffect(e.cond) || hasSideEffect(e.then) || hasSideEffect(e.els);
     case "arrlit":
-      return e.elems.some(hasSideEffect);
+      return anySideEffect(e.elems);
     case "objlit":
-      return e.inits.some((x) => hasSideEffect(x.value));
+      for (const x of e.inits) {
+        if (hasSideEffect(x.value)) return true;
+      }
+      return false;
     case "prop":
       return hasSideEffect(e.obj);
     case "strfn":
       // repeat throws a RangeError for an invalid count, and repeat and join throw one when the result
       // exceeds the maximum string length
-      return e.fn === "repeat" || e.fn === "join" || e.args.some(hasSideEffect);
+      return e.fn === "repeat" || e.fn === "join" || anySideEffect(e.args);
     case "mapfn":
-      return e.fn === "set" || e.fn === "delete" || e.args.some(hasSideEffect);
+      return e.fn === "set" || e.fn === "delete" || anySideEffect(e.args);
     case "index":
       return hasSideEffect(e.arr) || hasSideEffect(e.index);
     case "arith":

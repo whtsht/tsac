@@ -52,6 +52,13 @@ import {
 } from "./env.ts";
 import { checkExpr, checkValue } from "./expr.ts";
 
+function anyAssignsTo(es: Expr[], name: string): boolean {
+  for (const e of es) {
+    if (assignsTo(e, name)) return true;
+  }
+  return false;
+}
+
 function assignsTo(e: Expr, name: string): boolean {
   switch (e.kind) {
     case "Num":
@@ -62,9 +69,12 @@ function assignsTo(e: Expr, name: string): boolean {
     case "Paren":
       return assignsTo(e.expr, name);
     case "ArrayLit":
-      return e.elems.some((x) => assignsTo(x, name));
+      return anyAssignsTo(e.elems, name);
     case "ObjectLit":
-      return e.props.some((p) => assignsTo(p.value, name));
+      for (const p of e.props) {
+        if (assignsTo(p.value, name)) return true;
+      }
+      return false;
     case "Unary":
       return assignsTo(e.operand, name);
     case "Update":
@@ -75,9 +85,9 @@ function assignsTo(e: Expr, name: string): boolean {
       return (e.target.kind === "Ident" ? e.target.name === name : assignsTo(e.target, name)) ||
         assignsTo(e.value, name);
     case "Call":
-      return assignsTo(e.callee, name) || e.args.some((x) => assignsTo(x, name));
+      return assignsTo(e.callee, name) || anyAssignsTo(e.args, name);
     case "New":
-      return e.args.some((x) => assignsTo(x, name));
+      return anyAssignsTo(e.args, name);
     case "Member":
       return assignsTo(e.object, name);
     case "Index":

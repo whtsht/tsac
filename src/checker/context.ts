@@ -1,7 +1,7 @@
 // State of the checker shared by its modules: the checker context, environments, results of
 // checking expressions, and diagnostics.
 
-import { Expr, Stmt, TypeDecl, TypeNode } from "../ast.ts";
+import { ClassDecl, Expr, Stmt, TypeDecl, TypeNode } from "../ast.ts";
 import { Diag } from "../diag.ts";
 import { FuncSym, Rep, repOfType, TExpr, VarSym } from "../tir.ts";
 import { hasMember, isNumberType, Narrowing, ObjType, Type, typeToString } from "../types.ts";
@@ -11,7 +11,28 @@ import { hasMember, isNumberType, Narrowing, ObjType, Type, typeToString } from 
 export type Binding =
   | { k: "var"; sym: VarSym }
   | { k: "func"; fn: FuncSym }
+  | { k: "class"; cls: ClassSym }
   | { k: "ns"; mod: ModuleScope; body: Stmt[]; from: string };
+
+// A class: its instance type, the functions of its constructor (undefined when the class declares
+// none) and of its methods, whose first parameter is `this`, and a variable that stands for the class
+// binding in the check of top-level calls. JavaScript initializes the binding when the declaration
+// runs; the variable is never read at run time.
+export interface ClassSym {
+  name: string;
+  obj: ObjType;
+  decl: ClassDecl;
+  ctor: FuncSym | undefined;
+  methods: Map<string, FuncSym>;
+  sym: VarSym;
+}
+
+// The constructor being checked and its `this`. Until every property is assigned, `this` is only used
+// to read and write properties (see checkThis).
+export interface CtorCx {
+  cls: ClassSym;
+  self: VarSym;
+}
 
 // A scope; the scope without a parent is the top-level scope of a module, which also holds the
 // bindings that the module imports
@@ -80,10 +101,15 @@ export interface Cx {
   arrayDepth: number;
   // Number of invalidations of narrowings (see invalidateAll) checked so far
   invalidations: number;
+  // Classes by the id of their instance types
+  classes: Map<number, ClassSym>;
+  ctor: CtorCx | undefined;
 }
 
+// The type of a class is registered with a TypeDecl of an interface with the class's properties
 export interface TypeEntry {
   decl: TypeDecl;
+  isClass: boolean;
   // The module that declares the type, whose names the declaration refers to
   mod: ModuleScope;
   // undefined until resolved

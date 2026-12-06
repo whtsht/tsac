@@ -1,6 +1,6 @@
 // Interfaces, type aliases and the resolution of type annotations.
 
-import { Stmt, TypeNode } from "../ast.ts";
+import { ClassDecl, PropSig, Stmt, TypeDecl, TypeNode } from "../ast.ts";
 import { Layout, Rep, repOfType } from "../tir.ts";
 import {
   arrayOf,
@@ -45,10 +45,14 @@ const BUILTIN_TYPE_NAMES: string[] = [
 // Registers the interfaces and type aliases of the current module. They are resolved by resolveTypes
 // after the imported types are registered too.
 export function registerTypes(cx: Cx, stmts: Stmt[]): void {
-  for (const s of stmts) {
-    if (s.kind !== "TypeDecl") continue;
+  for (const stmt of stmts) {
+    let s: TypeDecl | undefined = undefined;
+    if (stmt.kind === "TypeDecl") s = stmt;
+    if (stmt.kind === "ClassDecl") s = classTypeDecl(stmt);
+    if (s === undefined) continue;
     if (BUILTIN_TYPE_NAMES.includes(s.name)) {
-      report(cx, s.pos, (s.isInterface ? "Interface" : "Type alias") + " name cannot be '" + s.name + "'.");
+      const what = stmt.kind === "ClassDecl" ? "Class" : s.isInterface ? "Interface" : "Type alias";
+      report(cx, s.pos, what + " name cannot be '" + s.name + "'.");
       continue;
     }
     if (s.name === "Map") {
@@ -61,15 +65,35 @@ export function registerTypes(cx: Cx, stmts: Stmt[]): void {
     }
     const prev = cx.mod.types.get(s.name);
     if (prev !== undefined) {
-      if (prev.decl.isInterface && s.isInterface) {
+      if (prev.decl.isInterface && s.isInterface && !prev.isClass && stmt.kind !== "ClassDecl") {
         report(cx, s.pos, "declaration merging of interfaces is not supported");
       } else {
         report(cx, s.pos, "Duplicate identifier '" + s.name + "'.");
       }
       continue;
     }
-    cx.mod.types.set(s.name, { decl: s, mod: cx.mod, type: undefined, resolving: false, depth: 0 });
+    cx.mod.types.set(s.name, {
+      decl: s,
+      isClass: stmt.kind === "ClassDecl",
+      mod: cx.mod,
+      type: undefined,
+      resolving: false,
+      depth: 0,
+    });
   }
+}
+
+function classTypeDecl(c: ClassDecl): TypeDecl {
+  const props: PropSig[] = [];
+  for (const f of c.fields) props.push({ name: f.name, type: f.type, pos: f.pos });
+  return {
+    kind: "TypeDecl",
+    isInterface: true,
+    name: c.name,
+    type: { kind: "TObject", props: props, pos: c.pos },
+    exported: c.exported,
+    pos: c.pos,
+  };
 }
 
 // Resolves the types of the current module. An object type is created before its properties are
@@ -88,7 +112,7 @@ function resolveEntry(cx: Cx, entry: TypeEntry): void {
   cx.mod = entry.mod;
   const node = entry.decl.type;
   if (node.kind === "TObject") {
-    entry.type = [{ k: "obj", obj: newObjType(cx, entry.decl.name, node) }];
+    entry.type = [{ k: "obj", obj: newObjType(cx, entry.decl.name, node, entry.isClass) }];
     cx.mod = saved;
     return;
   }
@@ -106,8 +130,20 @@ function resolveEntry(cx: Cx, entry: TypeEntry): void {
   cx.mod = saved;
 }
 
-function newObjType(cx: Cx, name: string | undefined, node: TypeNode & { kind: "TObject" }): ObjType {
-  const obj: ObjType = { id: cx.nextObjId, name: name, props: [], ready: false, aliases: [] };
+function newObjType(
+  cx: Cx,
+  name: string | undefined,
+  node: TypeNode & { kind: "TObject" },
+  nominal: boolean,
+): ObjType {
+  const obj: ObjType = {
+    id: cx.nextObjId,
+    name: name,
+    props: [],
+    ready: false,
+    aliases: [],
+    nominal: nominal,
+  };
   cx.nextObjId += 1;
   cx.pending.push({ obj: obj, node: node, mod: cx.mod });
   return obj;
@@ -129,7 +165,7 @@ function resolvePending(cx: Cx): void {
       names.push(sig.name);
       p.obj.props.push({ name: sig.name, type: resolveTypeNode(cx, sig.type) });
     }
-    if (p.node.props.length === 0) {
+    if (p.node.props.length === 0 && !p.obj.nominal) {
       report(
         cx,
         p.node.pos,
@@ -174,7 +210,7 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
     }
     return mapOf(key, value);
   }
-  if (t.kind === "TObject") return [{ k: "obj", obj: newObjType(cx, undefined, t) }];
+  if (t.kind === "TObject") return [{ k: "obj", obj: newObjType(cx, undefined, t, false) }];
   if (t.kind === "TRef") {
     let entry: TypeEntry | undefined = undefined;
     if (t.qualifier === undefined) {
@@ -330,7 +366,8 @@ function earlyPropType(cx: Cx, o: ObjType, name: string): Type | undefined {
   return undefined;
 }
 
-// Storage layout of objects created with type o: the properties in declaration order
+// Storage layout of objects created with type o: the properties in declaration order. The instances of
+// a class have a layout of their own, so that the shape of an object tells whether it is an instance.
 export function layoutOf(o: ObjType): Layout {
   const fields: { name: string; rep: Rep }[] = [];
   const parts: string[] = [];
@@ -339,12 +376,34 @@ export function layoutOf(o: ObjType): Layout {
     fields.push({ name: p.name, rep: rep });
     parts.push(p.name + ":" + rep);
   }
-  return { id: parts.join(","), fields: fields };
+  const id = parts.join(",");
+  if (o.nominal) return { id: "class " + o.name + " #" + o.id + " " + id, fields: fields, className: o.name };
+  return { id: id, fields: fields, className: undefined };
 }
 
 // Appended to "not assignable" diagnostics when tsc accepts the assignment
 export function invarianceNote(s: Type, t: Type): string {
+  if (nominalMismatch(s, t)) {
+    return " tsac compares class types by name (tsc compares them by their members, so it can accept a " +
+      "value that is not an instance of the class)";
+  }
   if (!assignableCovariant(s, t)) return "";
   return " tsac requires corresponding properties to have identical types (tsc relates them covariantly, " +
     "which lets a write through one type break the other)";
+}
+
+// Whether an object member of s is not in t while it or an object member of t is a class
+function nominalMismatch(s: Type, t: Type): boolean {
+  for (const m of s) {
+    if (m.k !== "obj") continue;
+    let found = false;
+    let nominal = m.obj.nominal;
+    for (const x of t) {
+      if (x.k !== "obj") continue;
+      if (x.obj === m.obj) found = true;
+      if (x.obj.nominal) nominal = true;
+    }
+    if (!found && nominal) return true;
+  }
+  return false;
 }

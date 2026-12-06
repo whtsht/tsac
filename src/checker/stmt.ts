@@ -20,6 +20,7 @@ import {
   widen,
 } from "../types.ts";
 import { acceptsUndefined, rejectUnknown } from "./call.ts";
+import { checkCtorEnd } from "./class.ts";
 import { checkCond, condValue, equalityExpr } from "./cond.ts";
 import {
   Checked,
@@ -190,6 +191,17 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
     case "TypeDecl":
       // Resolved before the statements are checked (resolveTypes)
       return env;
+    case "ClassDecl": {
+      // The bodies are checked after all top-level statements. JavaScript initializes the class binding
+      // here.
+      const b = cx.scope.names.get(s.name);
+      if (b !== undefined && b.k === "class" && b.cls.decl === s) {
+        b.cls.sym.ready = true;
+        const order = cx.topOrder.get(b.cls.sym.id);
+        if (order !== undefined) cx.topDone = order + 1;
+      }
+      return env;
+    }
     case "ExprStmt": {
       const r = checkExpr(cx, s.expr, env, true);
       out.push({ k: "expr", e: r.e });
@@ -264,6 +276,7 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
         }
         value = coerceTo(r, ret);
       }
+      checkCtorEnd(cx, env, s.pos);
       out.push({ k: "return", e: value });
       return deadEnv();
     }

@@ -23,16 +23,17 @@
 // which JavaScript evaluates them (see evaluationOrder), which depends on the import declarations that
 // TypeScript keeps: the first pass also finds those.
 
-import { FuncDecl, Stmt } from "./ast.ts";
+import { ClassDecl, FuncDecl, Stmt } from "./ast.ts";
 import { Diag } from "./diag.ts";
 import { evaluationOrder, Module } from "./modules.ts";
-import { TFunc, TProgram, TStmt, VarSym } from "./tir.ts";
-import { Type, typeEquals, UNDEFINED, union } from "./types.ts";
+import { FuncSym, TFunc, TProgram, TStmt, VarSym } from "./tir.ts";
+import { typeEquals, UNDEFINED } from "./types.ts";
 import { acceptsUndefined } from "./checker/call.ts";
 import { Cx, ModuleScope, report, Scope, TopCall } from "./checker/context.ts";
 import { newEnv } from "./checker/env.ts";
-import { declares, newVarSym, predeclare } from "./checker/names.ts";
-import { registerTypes, resolveType, resolveTypes } from "./checker/resolve.ts";
+import { declares, predeclare } from "./checker/names.ts";
+import { checkCtorEnd, checkNoCtor, declareClass, newFuncSym } from "./checker/class.ts";
+import { registerTypes, resolveTypes } from "./checker/resolve.ts";
 import { checkIntrinsic } from "./checker/intrinsics.ts";
 import { checkStmt } from "./checker/stmt.ts";
 
@@ -41,25 +42,7 @@ function declareFunction(cx: Cx, top: Scope, f: FuncDecl, cname: string): void {
     report(cx, f.pos, "Duplicate identifier '" + f.name + "'.");
     return;
   }
-  const params: VarSym[] = [];
-  const seen: string[] = [];
-  let required = 0;
-  for (const p of f.params) {
-    if (seen.includes(p.name)) report(cx, p.pos, "Duplicate identifier '" + p.name + "'.");
-    seen.push(p.name);
-    const sym = newVarSym(cx, p.name, false, false, p.pos);
-    const declared = resolveType(cx, p.type);
-    sym.declared = p.optional ? union(declared, UNDEFINED) : declared;
-    sym.ready = true;
-    params.push(sym);
-    if (!p.optional) required += 1;
-  }
-  let ret: Type | undefined = undefined;
-  if (!(f.ret.kind === "TPrim" && f.ret.name === "void")) ret = resolveType(cx, f.ret);
-  top.names.set(f.name, {
-    k: "func",
-    fn: { name: f.name, params: params, required: required, ret: ret, cname: cname },
-  });
+  top.names.set(f.name, { k: "func", fn: newFuncSym(cx, f.name, f.params, f.ret, cname, undefined, f.pos) });
 }
 
 function hasReturn(stmts: Stmt[]): boolean {
@@ -97,33 +80,59 @@ function checkFunctionBody(cx: Cx, top: Scope, f: FuncDecl, dir: string): TFunc 
   if (b === undefined || b.k !== "func") return undefined;
   const fn = b.fn;
   if (f.intrinsic !== undefined) return { sym: fn, body: [], intrinsic: checkIntrinsic(cx, f, fn, dir) };
+  return checkBody(cx, top, fn, f.body, f.pos);
+}
+
+// The constructor and the methods of class c
+function checkClassBodies(cx: Cx, top: Scope, c: ClassDecl, funcs: TFunc[]): void {
+  const b = top.names.get(c.name);
+  if (b === undefined || b.k !== "class" || b.cls.decl !== c) return;
+  const cls = b.cls;
+  const ctor = c.ctor;
+  const init = cls.ctor;
+  if (ctor === undefined || init === undefined) checkNoCtor(cx, cls);
+  else {
+    const self = init.params[0];
+    if (self !== undefined) cx.ctor = { cls: cls, self: self };
+    funcs.push(checkBody(cx, top, init, ctor.body, ctor.pos));
+    cx.ctor = undefined;
+  }
+  for (const m of c.methods) {
+    const fn = cls.methods.get(m.name);
+    if (fn !== undefined) funcs.push(checkBody(cx, top, fn, m.body, m.pos));
+  }
+}
+
+// The body of a function, a method or a constructor (when cx.ctor is set)
+function checkBody(cx: Cx, top: Scope, fn: FuncSym, stmts: Stmt[], pos: number): TFunc {
   const scope: Scope = { names: new Map(), parent: top };
   for (const p of fn.params) scope.names.set(p.name, { k: "var", sym: p });
   cx.scope = scope;
   cx.func = fn.cname;
   cx.ret = fn.ret;
-  predeclare(cx, scope, f.body, false);
+  predeclare(cx, scope, stmts, false);
   const body: TStmt[] = [];
   let env = newEnv();
-  for (const s of f.body) env = checkStmt(cx, s, env, body);
+  for (const s of stmts) env = checkStmt(cx, s, env, body);
+  checkCtorEnd(cx, env, undefined);
   // tsc (checkAllCodePathsInNonVoidFunctionReturnOrThrow): a function returning exactly undefined
   // needs no return statement; otherwise one without any return statement must not reach its end,
   // and one with return statements may reach its end if its return type accepts undefined
   const ret = fn.ret;
   if (!env.dead && ret !== undefined) {
-    const explicit = hasReturn(f.body);
+    const explicit = hasReturn(stmts);
     if (typeEquals(ret, UNDEFINED) || (explicit && acceptsUndefined(ret))) {
       body.push({ k: "return", e: { k: "undef" } });
     } else if (!explicit) {
       report(
         cx,
-        f.pos,
+        pos,
         "A function whose declared type is neither 'undefined', 'void', nor 'any' must return a value.",
       );
     } else {
       report(
         cx,
-        f.pos,
+        pos,
         "Function lacks ending return statement and return type does not include 'undefined'.",
       );
     }
@@ -228,6 +237,8 @@ function checkProgram(
     nextObjId: 0,
     arrayDepth: 0,
     invalidations: 0,
+    classes: new Map(),
+    ctor: undefined,
   };
   for (const i of order) {
     const m = modules[i];
@@ -251,6 +262,7 @@ function checkProgram(
     enter(cx, scope);
     for (const s of m.prog.body) {
       if (s.kind === "FuncDecl") declareFunction(cx, scope.top, s, "f" + i + "_" + s.name);
+      if (s.kind === "ClassDecl") declareClass(cx, scope.top, s, "c" + i + "_" + s.name);
     }
     predeclare(cx, scope.top, m.prog.body, true);
   }
@@ -275,6 +287,7 @@ function checkProgram(
     if (m === undefined || scope === undefined) continue;
     enter(cx, scope);
     for (const s of m.prog.body) {
+      if (s.kind === "ClassDecl") checkClassBodies(cx, scope.top, s, funcs);
       if (s.kind !== "FuncDecl") continue;
       const f = checkFunctionBody(cx, scope.top, s, m.dir);
       if (f !== undefined) funcs.push(f);

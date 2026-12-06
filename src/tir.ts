@@ -13,10 +13,12 @@ export type Rep = "f64" | "bool" | "str" | "arr" | "obj" | "map" | "val" | "void
 
 // Storage layout of objects: the properties in storage order with their representations. Every
 // object starts with a pointer to the shape of its layout. Objects with equal layouts (equal id)
-// share one shape, whatever their types.
+// share one shape, whatever their types. The instances of a class have a layout of their own, whose
+// className is the class name; it is undefined for other layouts.
 export interface Layout {
   id: string;
   fields: Field[];
+  className: string | undefined;
 }
 
 export interface Field {
@@ -115,10 +117,18 @@ export type TExpr =
   | { k: "typeof"; e: TExpr }
   // typeof e === name
   | { k: "typeis"; e: TExpr; name: string }
-  // Run-time check of `e as T`: e (a tagged value or an array) must have one of the tags in `tags`
-  // and, when arrType is given, be an array with that element type. Otherwise a TypeError is thrown.
+  // Run-time check of `e as T`: e (a tagged value, an array or an object) must have one of the tags in
+  // `tags`, when arrType is given, an array must have that element type, and when cls is given, an
+  // object must have that layout, the layout of a class's instances. Otherwise a TypeError is thrown.
   // The result is e unchanged.
-  | { k: "cast"; e: TExpr; tags: number[]; arrType: string | undefined; target: string }
+  | {
+    k: "cast";
+    e: TExpr;
+    tags: number[];
+    arrType: string | undefined;
+    cls: Layout | undefined;
+    target: string;
+  }
   // Conversion of a number, boolean or tagged value to a string (ToString)
   | { k: "tostr"; e: TExpr }
   // String concatenation; both operands are strings
@@ -145,6 +155,9 @@ export type TExpr =
   // Object literal: the values are evaluated in source order and stored into the fields of layout
   // with the given positions
   | { k: "objlit"; layout: Layout; inits: { field: number; value: TExpr }[] }
+  // `new C(args)`: allocates an instance of class C, whose layout is given, and calls the constructor
+  // init, if any, with the instance followed by args. The arguments are evaluated first, in order.
+  | { k: "new"; layout: Layout; init: FuncSym | undefined; args: TExpr[] }
   // Property read; see LValue for layout
   | { k: "prop"; obj: TExpr; layout: Layout | undefined; name: string; rep: Rep }
   // A Map operation (see MapFn); args are evaluated in order. stringKeys tells whether the map's keys
@@ -309,6 +322,7 @@ export function repOf(e: TExpr): Rep {
     case "newarr":
       return "arr";
     case "objlit":
+    case "new":
       return "obj";
     case "prop":
       return e.rep;
@@ -422,6 +436,8 @@ export function hasSideEffect(e: TExpr): boolean {
         if (hasSideEffect(x.value)) return true;
       }
       return false;
+    case "new":
+      return e.init !== undefined || anySideEffect(e.args);
     case "prop":
       return hasSideEffect(e.obj);
     case "strfn":

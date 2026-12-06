@@ -68,7 +68,8 @@ typedef struct TsArray {
 #define TSAC_ARR_MAX_LEN 134217728u
 
 // Shape of an object layout: for each property, a number naming it (assigned by the compiler) and its
-// byte offset in the object. Shapes are static.
+// byte offset in the object. Shapes are static. The instances of a class have a shape of their own,
+// whose class_name is the class name; it is NULL for other shapes.
 typedef struct TsShapeField {
   uint32_t name;
   uint32_t offset;
@@ -77,6 +78,7 @@ typedef struct TsShapeField {
 typedef struct TsShape {
   uint32_t count;
   const TsShapeField *fields;
+  const char *class_name;
 } TsShape;
 
 // Header of every object. The generated code defines one struct per layout, starting with this
@@ -169,6 +171,10 @@ TsString *tsac_typeof(TsValue v);
 // that element type. Otherwise a TypeError naming the target type is thrown. Returns the value.
 TsValue tsac_check_val(TsValue v, uint32_t tags, const char *arr_type, const char *target);
 TsArray *tsac_check_arr(TsArray *a, const char *arr_type, const char *target);
+// `as` to a type whose only object member is a class with instances of the given shape: the value must
+// have one of the tags and, when it is an object, that shape
+TsValue tsac_check_instance(TsValue v, uint32_t tags, const TsShape *shape, const char *target);
+TsObject *tsac_check_obj(TsObject *o, const TsShape *shape, const char *target);
 
 // Creates an array of len elements; the caller stores the elements.
 TsArray *tsac_arr_new(uint32_t len, size_t elem_size, bool has_pointers, const char *elem_type);

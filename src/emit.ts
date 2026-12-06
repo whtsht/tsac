@@ -229,25 +229,42 @@ function layoutNumber(st: EmitState, layout: Layout): number {
     entries.push("{" + propName(st, f.name) + ", offsetof(" + struct + ", " + fieldName(f.name) + ")}");
   }
   st.layoutDecls.push("typedef struct { const TsShape* shape;" + members + " } " + struct + ";");
+  // A class without properties has an empty layout, and C has no empty arrays
+  let fields = "NULL";
+  if (entries.length > 0) {
+    st.layoutDecls.push(
+      "static const TsShapeField tsac_shape_" + n + "_fields[] = {" + entries.join(", ") + "};",
+    );
+    fields = "tsac_shape_" + n + "_fields";
+  }
+  const className = layout.className === undefined ? "NULL" : cString(layout.className);
   st.layoutDecls.push(
-    "static const TsShapeField tsac_shape_" + n + "_fields[] = {" + entries.join(", ") + "};",
-  );
-  st.layoutDecls.push(
-    "static const TsShape tsac_shape_" + n + " = {" + layout.fields.length + ", tsac_shape_" + n +
-      "_fields};",
+    "static const TsShape tsac_shape_" + n + " = {" + layout.fields.length + ", " + fields + ", " +
+      className +
+      "};",
   );
   return n;
 }
 
+// Whether objects of the layout hold a pointer that the garbage collector must scan
+function layoutHasPointers(layout: Layout): boolean {
+  for (const f of layout.fields) {
+    if (hasPointers(f.rep)) return true;
+  }
+  return false;
+}
+
 // Address of property `name` of the object in the C variable obj, whose static type has the given
-// layout: direct when the object has that layout, otherwise looked up in the object's shape. Without
-// a layout (a union of object types) the property is always looked up.
+// layout: direct when the object has that layout or the layout is a class's, otherwise looked up in
+// the object's shape. Without a layout (a union of object types) the property is always looked up.
 function fieldAddr(st: EmitState, obj: string, layout: Layout | undefined, name: string, rep: Rep): string {
   const ct = cType(rep);
   const lookup = "(" + ct + "*)((char*)" + obj + " + tsac_shape_offset(" + obj + "->shape, " +
     propName(st, name) + "))";
   if (layout === undefined) return lookup;
   const n = layoutNumber(st, layout);
+  // Class types are nominal, so an object of a class type is an instance of the class and has its layout
+  if (layout.className !== undefined) return "&((TsObj_" + n + "*)" + obj + ")->" + fieldName(name);
   return "(" + obj + "->shape == &tsac_shape_" + n + " ? &((TsObj_" + n + "*)" + obj + ")->" +
     fieldName(name) + " : " + lookup + ")";
 }
@@ -586,6 +603,14 @@ function expr(st: EmitState, e: TExpr): string {
       }
       const arrType = e.arrType === undefined ? "NULL" : cString(e.arrType);
       const target = cString(e.target);
+      const cls = e.cls;
+      if (cls !== undefined) {
+        const shape = "&tsac_shape_" + layoutNumber(st, cls);
+        if (repOf(e.e) === "obj") {
+          return "tsac_check_obj(" + expr(st, e.e) + ", " + shape + ", " + target + ")";
+        }
+        return "tsac_check_instance(" + expr(st, e.e) + ", " + mask + "u, " + shape + ", " + target + ")";
+      }
       if (repOf(e.e) === "arr") {
         return "tsac_check_arr(" + expr(st, e.e) + ", " + arrType + ", " + target + ")";
       }
@@ -655,14 +680,10 @@ function expr(st: EmitState, e: TExpr): string {
         code += cType(repOf(init.value)) + " " + t + " = " + expr(st, init.value) + "; ";
         vals.push(t);
       }
-      let pointers = false;
-      for (const f of e.layout.fields) {
-        if (hasPointers(f.rep)) pointers = true;
-      }
       const o = temp(st);
       code += "TsObj_" + n + "* " + o + " = (TsObj_" + n + "*)tsac_obj_new(sizeof(TsObj_" + n +
         "), &tsac_shape_" +
-        n + ", " + (pointers ? "true" : "false") + "); ";
+        n + ", " + (layoutHasPointers(e.layout) ? "true" : "false") + "); ";
       let i = 0;
       for (const init of e.inits) {
         const f = e.layout.fields[init.field];
@@ -670,6 +691,19 @@ function expr(st: EmitState, e: TExpr): string {
         i += 1;
       }
       return code + "(TsObject*)" + o + "; })";
+    }
+    case "new": {
+      // The properties stay uninitialized until the constructor assigns them; the checker rejects a read
+      // before the assignment
+      const n = layoutNumber(st, e.layout);
+      const s = sequence(st, e.args);
+      const o = temp(st);
+      let code = "({ " + s.decls + "TsObject* " + o + " = tsac_obj_new(sizeof(TsObj_" + n +
+        "), &tsac_shape_" +
+        n + ", " + (layoutHasPointers(e.layout) ? "true" : "false") + "); ";
+      const init = e.init;
+      if (init !== undefined) code += init.cname + "(" + [o].concat(s.vals).join(", ") + "); ";
+      return code + o + "; })";
     }
     case "prop": {
       const o = temp(st);

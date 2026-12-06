@@ -100,6 +100,17 @@ TsArray *tsac_check_arr(TsArray *a, const char *arr_type, const char *target) {
   return a;
 }
 
+TsObject *tsac_check_obj(TsObject *o, const TsShape *shape, const char *target) {
+  if (o->shape != shape) cast_failed(o->shape->class_name == NULL ? "object" : o->shape->class_name, "", target);
+  return o;
+}
+
+TsValue tsac_check_instance(TsValue v, uint32_t tags, const TsShape *shape, const char *target) {
+  tsac_check_val(v, tags, NULL, target);
+  if (v.tag == TSAC_TAG_OBJECT) tsac_check_obj(v.u.obj, shape, target);
+  return v;
+}
+
 TsString *tsac_str_from_val(TsValue v) {
   switch (v.tag) {
   case TSAC_TAG_UNDEFINED:

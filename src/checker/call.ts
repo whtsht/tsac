@@ -1,12 +1,13 @@
 // Calls of functions, of console.log, Math and String functions, and of methods of strings and arrays.
 
 import { Expr } from "../ast.ts";
-import { MathFn, repOfType, StrFn, strFnRep, TExpr } from "../tir.ts";
+import { FuncSym, MathFn, repOfType, StrFn, strFnRep, TExpr, VarSym } from "../tir.ts";
 import {
   arrayElem,
   arrayOf,
   assignable,
   BOOLEAN,
+  findProp,
   hasMember,
   isNumberType,
   NUMBER,
@@ -20,6 +21,7 @@ import {
 import {
   Binding,
   Checked,
+  ClassSym,
   coerceTo,
   Cx,
   Env,
@@ -34,6 +36,7 @@ import { invalidateAll, invalidateElements, invalidateMissingElements, invalidat
 import { checkExpr, checkValue } from "./expr.ts";
 import { checkMapMethod } from "./map.ts";
 import { holesAllowed } from "./access.ts";
+import { classOf } from "./class.ts";
 import { lookup, namespaceMember } from "./names.ts";
 import { invarianceNote, resolveType } from "./resolve.ts";
 
@@ -132,22 +135,48 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     return errorResult();
   }
   const fn = b.fn;
-  if (cx.func === undefined) cx.topCalls.push({ callee: fn, pos: e.pos, done: cx.topDone });
+  recordCall(cx, fn, e.pos);
+  const args = checkCallArgs(cx, e.args, e.pos, env, fn.params, fn.required);
+  if (args === undefined) return errorResult();
+  invalidateAll(cx, env);
+  return {
+    e: { k: "call", fn: fn, args: args },
+    ty: fn.ret === undefined ? NEVER : fn.ret,
+    rep: repOfType(fn.ret),
+  };
+}
+
+// Records a call of fn for the check of top-level calls (checkTopLevelCalls)
+export function recordCall(cx: Cx, fn: FuncSym, pos: number): void {
+  if (cx.func === undefined) cx.topCalls.push({ callee: fn, pos: pos, done: cx.topDone });
   else {
     const calls = cx.calls.get(cx.func);
     if (calls === undefined) cx.calls.set(cx.func, [fn.cname]);
     else calls.push(fn.cname);
   }
-  if (e.args.length < fn.required || e.args.length > fn.params.length) {
-    const n = fn.params.length;
-    const expected = fn.required === n ? "" + n : fn.required + "-" + n;
-    report(cx, e.pos, "Expected " + expected + " arguments, but got " + e.args.length + ".");
-    return errorResult();
+}
+
+// Checks the arguments of a call of a user-defined function with the given parameters, of which the
+// first `required` are not optional. Returns the arguments followed by undefined for each omitted
+// optional parameter, or undefined when the number of arguments is wrong.
+export function checkCallArgs(
+  cx: Cx,
+  argExprs: Expr[],
+  pos: number,
+  env: Env,
+  params: VarSym[],
+  required: number,
+): TExpr[] | undefined {
+  if (argExprs.length < required || argExprs.length > params.length) {
+    const n = params.length;
+    const expected = required === n ? "" + n : required + "-" + n;
+    report(cx, pos, "Expected " + expected + " arguments, but got " + argExprs.length + ".");
+    return undefined;
   }
   const args: TExpr[] = [];
   let i = 0;
-  for (const a of e.args) {
-    const p = fn.params[i];
+  for (const a of argExprs) {
+    const p = params[i];
     const r = checkValue(cx, a, env, p === undefined ? undefined : p.declared);
     if (p !== undefined && !assignable(r.ty, p.declared)) {
       report(
@@ -160,15 +189,44 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     args.push(p === undefined ? r.e : coerceTo(r, p.declared));
     i += 1;
   }
-  // An omitted optional parameter is undefined
-  while (i < fn.params.length) {
-    const p = fn.params[i];
+  while (i < params.length) {
+    const p = params[i];
     if (p !== undefined) args.push(coerceTo({ e: { k: "undef" }, ty: UNDEFINED, rep: "val" }, p.declared));
     i += 1;
   }
+  return args;
+}
+
+// A call of method name of class cls on obj
+function checkClassMethodCall(
+  cx: Cx,
+  e: Expr & { kind: "Call" },
+  callee: Expr & { kind: "Member" },
+  obj: Checked,
+  cls: ClassSym,
+  env: Env,
+): Checked {
+  const fn = cls.methods.get(callee.name);
+  if (fn === undefined) {
+    if (findProp(cls.obj, callee.name) !== undefined) {
+      report(
+        cx,
+        callee.pos,
+        "property '" + callee.name + "' of class '" + cls.name +
+          "' is not a method (calling a function value " +
+          "is not supported)",
+      );
+    } else {
+      report(cx, callee.pos, "Property '" + callee.name + "' does not exist on type '" + cls.name + "'.");
+    }
+    return errorResult();
+  }
+  recordCall(cx, fn, e.pos);
+  const args = checkCallArgs(cx, e.args, e.pos, env, fn.params.slice(1), fn.required - 1);
+  if (args === undefined) return errorResult();
   invalidateAll(cx, env);
   return {
-    e: { k: "call", fn: fn, args: args },
+    e: { k: "call", fn: fn, args: [obj.e].concat(args) },
     ty: fn.ret === undefined ? NEVER : fn.ret,
     rep: repOfType(fn.ret),
   };
@@ -459,6 +517,8 @@ function checkMethodCall(
     return errorResult();
   }
   if (obj.rep === "map") return checkMapMethod(cx, e, callee, obj, env);
+  const cls = classOf(cx, obj.ty);
+  if (cls !== undefined) return checkClassMethodCall(cx, e, callee, obj, cls, env);
   if (obj.rep === "str") {
     const m = stringMethod(callee.name);
     if (m !== undefined) {

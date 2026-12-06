@@ -1,4 +1,4 @@
-// error: 'as' with object or Map types is not supported yet
+// error: 'as' with object types other than classes, or with Map types, is not supported yet
 interface Point {
   x: number;
 }

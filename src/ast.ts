@@ -123,10 +123,44 @@ export interface TypeDecl {
   pos: number;
 }
 
+// A property declared in a class body: `declare name: T;` or `name: T;`. Neither form has an
+// initializer, so the constructor assigns the property.
+export interface ClassField {
+  name: string;
+  type: TypeNode;
+  pos: number;
+}
+
+export interface Method {
+  name: string;
+  params: Param[];
+  ret: TypeNode;
+  body: Stmt[];
+  pos: number;
+}
+
+export interface Constructor {
+  params: Param[];
+  body: Stmt[];
+  pos: number;
+}
+
+// `class Name { ... }`; ctor is undefined when the class declares no constructor
+export interface ClassDecl {
+  kind: "ClassDecl";
+  name: string;
+  fields: ClassField[];
+  ctor: Constructor | undefined;
+  methods: Method[];
+  exported: boolean;
+  pos: number;
+}
+
 export type Stmt =
   | VarDecl
   | FuncDecl
   | TypeDecl
+  | ClassDecl
   | { kind: "ExprStmt"; expr: Expr; pos: number }
   | { kind: "If"; cond: Expr; then: Stmt; else: Stmt | undefined; pos: number }
   | { kind: "While"; cond: Expr; body: Stmt; pos: number }

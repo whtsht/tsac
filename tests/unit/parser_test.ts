@@ -1,6 +1,6 @@
 import { assertEquals } from "@std/assert";
 import { parse } from "../../src/parser.ts";
-import { Expr, Stmt, TypeNode } from "../../src/ast.ts";
+import { Expr, Param, Stmt, TypeNode } from "../../src/ast.ts";
 import { Diag } from "../../src/diag.ts";
 
 // Converts the syntax tree to an S-expression string for comparison
@@ -95,6 +95,16 @@ function st(s: Stmt): string {
     case "TypeDecl":
       return "(" + (s.exported ? "export " : "") + (s.isInterface ? "interface" : "type") + " " + s.name +
         " " + ty(s.type) + ")";
+    case "ClassDecl": {
+      const fn = (name: string, params: Param[], ret: string, body: Stmt[]) =>
+        "(" + name + " (" + params.map((p) => p.name + (p.optional ? "?" : "") + ":" + ty(p.type)).join(" ") +
+        ")" + ret + " " + body.map(st).join(" ") + ")";
+      const members = s.fields.map((f) => "(" + f.name + ":" + ty(f.type) + ")")
+        .concat(s.ctor === undefined ? [] : [fn("constructor", s.ctor.params, "", s.ctor.body)])
+        .concat(s.methods.map((m) => fn(m.name, m.params, ":" + ty(m.ret), m.body)));
+      return "(" + (s.exported ? "export " : "") + "class " + s.name + members.map((m) => " " + m).join("") +
+        ")";
+    }
     case "Empty":
       return "(empty)";
     case "Switch":
@@ -216,7 +226,20 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "a && b ?? c;",
       "x?.y;",
       "x!;",
-      "class A {}",
+      "class A extends B {}",
+      "class A<T> {}",
+      "class A { static x: number; }",
+      "class A { private x: number; }",
+      "class A { get x(): number { return 1; } }",
+      "class A { x = 1; }",
+      "class A { x?: number; }",
+      "class A { x; }",
+      "class A { m() {} }",
+      "class A { constructor(): void {} }",
+      "class A { constructor() {} constructor() {} }",
+      "class A { #x: number; }",
+      "function f(): void { class A {} }",
+      "this;",
       "switch (x) { case 1: let y = 1; }",
       "switch (x) { default: break; default: }",
       "switch (x) { x; }",
@@ -333,6 +356,18 @@ Deno.test("named imports and exported declarations", () => {
   ) {
     assertEquals(rejects(src), true, src);
   }
+});
+
+Deno.test("class declarations", () => {
+  assertEquals(
+    p(
+      "export class A { declare x: number; y: string; constructor(x: number) { this.x = x; } " +
+        "get(i?: number): number { return this.x; } static(): void {} }",
+    ),
+    "(export class A (x:number) (y:string) (constructor (x:number) (= (. this x) x)) " +
+      "(get (i?:number):number (return (. this x))) (static ():void ))",
+  );
+  assertEquals(p("class A { declare function: A | null; ; }"), "(class A (function:(A|null)))");
 });
 
 Deno.test("positions are offset by the base of the file", () => {

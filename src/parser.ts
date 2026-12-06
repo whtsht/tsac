@@ -6,11 +6,15 @@
 import {
   AssignOp,
   BinaryOp,
+  ClassDecl,
+  ClassField,
+  Constructor,
   Expr,
   ForOfBinding,
   FuncDecl,
   ImportDecl,
   ImportName,
+  Method,
   Param,
   Program,
   PropInit,
@@ -33,6 +37,8 @@ interface ParseState {
   // Number of enclosing switch statements in the current function (break may leave them)
   switchDepth: number;
   inFunction: boolean;
+  // Whether the parser is inside a class body, where `this` is accepted
+  inClass: boolean;
   // Indices of the marked tokens (Token.marked) that start an intrinsic function declaration
   usedMarks: Map<number, boolean>;
 }
@@ -676,6 +682,14 @@ function parsePrimary(st: ParseState): Expr {
       return { kind: "Null", pos: t.pos };
     }
     if (t.text === "new") return parseNew(st);
+    if (t.text === "this") {
+      if (!st.inClass) {
+        err(st, t.pos, "'this' is only supported in the methods and the constructor of a class");
+        return { kind: "Num", value: 0, pos: t.pos };
+      }
+      st.i += 1;
+      return { kind: "Ident", name: "this", pos: t.pos };
+    }
     if (UNSUPPORTED_EXPR_KEYWORDS.includes(t.text)) {
       err(st, t.pos, "unsupported syntax: " + t.text);
       return { kind: "Num", value: 0, pos: t.pos };
@@ -846,30 +860,7 @@ function parseFunction(st: ParseState): FuncDecl {
   if (isPunct(st, "*")) err(st, cur(st).pos, "generator functions are not supported");
   const name = bindingName(st);
   if (!st.failed && isPunct(st, "<")) err(st, cur(st).pos, "generics are not supported");
-  expectPunct(st, "(");
-  const params: Param[] = [];
-  let sawOptional = false;
-  while (!st.failed && !isPunct(st, ")")) {
-    const ppos = cur(st).pos;
-    if (isPunct(st, "...")) err(st, ppos, "rest parameters are not supported");
-    const pname = bindingName(st);
-    const optional = !st.failed && isPunct(st, "?");
-    if (optional) {
-      st.i += 1;
-      sawOptional = true;
-    } else if (!st.failed && sawOptional) {
-      err(st, ppos, "A required parameter cannot follow an optional parameter.");
-    }
-    if (!st.failed && !isPunct(st, ":")) {
-      err(st, cur(st).pos, "parameter '" + pname + "' needs a type annotation");
-    }
-    expectPunct(st, ":");
-    const ptype = parseType(st);
-    if (!st.failed && isPunct(st, "=")) err(st, cur(st).pos, "default parameter values are not supported");
-    params.push({ name: pname, type: ptype, optional: optional, pos: ppos });
-    if (!isPunct(st, ")")) expectPunct(st, ",");
-  }
-  expectPunct(st, ")");
+  const params = parseParams(st);
   if (!st.failed && !isPunct(st, ":")) {
     err(st, cur(st).pos, "function '" + name + "' needs a return type annotation");
   }
@@ -894,6 +885,49 @@ function parseFunction(st: ParseState): FuncDecl {
       pos: pos,
     };
   }
+  return {
+    kind: "FuncDecl",
+    name: name,
+    params: params,
+    ret: ret,
+    body: parseFunctionBody(st),
+    intrinsic: undefined,
+    exported: false,
+    pos: pos,
+  };
+}
+
+// The parameter list of a function, a method or a constructor, from `(` to `)`
+function parseParams(st: ParseState): Param[] {
+  expectPunct(st, "(");
+  const params: Param[] = [];
+  let sawOptional = false;
+  while (!st.failed && !isPunct(st, ")")) {
+    const ppos = cur(st).pos;
+    if (isPunct(st, "...")) err(st, ppos, "rest parameters are not supported");
+    const pname = bindingName(st);
+    const optional = !st.failed && isPunct(st, "?");
+    if (optional) {
+      st.i += 1;
+      sawOptional = true;
+    } else if (!st.failed && sawOptional) {
+      err(st, ppos, "A required parameter cannot follow an optional parameter.");
+    }
+    if (!st.failed && !isPunct(st, ":")) {
+      err(st, cur(st).pos, "parameter '" + pname + "' needs a type annotation");
+    }
+    expectPunct(st, ":");
+    const ptype = parseType(st);
+    if (!st.failed && isPunct(st, "=")) err(st, cur(st).pos, "default parameter values are not supported");
+    params.push({ name: pname, type: ptype, optional: optional, pos: ppos });
+    if (!isPunct(st, ")")) expectPunct(st, ",");
+  }
+  expectPunct(st, ")");
+  return params;
+}
+
+// The body of a function, a method or a constructor
+function parseFunctionBody(st: ParseState): Stmt[] {
   const savedLoop = st.loopDepth;
   const savedSwitch = st.switchDepth;
   st.loopDepth = 0;
@@ -903,13 +937,111 @@ function parseFunction(st: ParseState): FuncDecl {
   st.inFunction = false;
   st.loopDepth = savedLoop;
   st.switchDepth = savedSwitch;
+  return body;
+}
+
+// Modifiers of class members that tsac does not support. Each of these words can also be the name of a
+// member, so it is a modifier only when another member name follows it.
+const MEMBER_MODIFIERS: string[] = [
+  "static",
+  "get",
+  "set",
+  "private",
+  "protected",
+  "public",
+  "readonly",
+  "abstract",
+  "async",
+  "accessor",
+  "override",
+];
+
+// Precondition: the current token is `class`
+function parseClass(st: ParseState): ClassDecl {
+  const pos = cur(st).pos;
+  st.i += 1;
+  const name = bindingName(st);
+  if (!st.failed && isPunct(st, "<")) err(st, cur(st).pos, "generic classes are not supported yet");
+  if (!st.failed && isKeyword(st, "extends")) err(st, cur(st).pos, "class inheritance is not supported yet");
+  if (!st.failed && isKeyword(st, "implements")) err(st, cur(st).pos, "'implements' is not supported");
+  expectPunct(st, "{");
+  const fields: ClassField[] = [];
+  const methods: Method[] = [];
+  let ctor: Constructor | undefined = undefined;
+  st.inClass = true;
+  while (!st.failed && !isPunct(st, "}")) {
+    const t = cur(st);
+    if (isPunct(st, ";")) {
+      st.i += 1;
+      continue;
+    }
+    if (t.kind !== "ident") {
+      err(st, t.pos, "unsupported class member: " + describe(t));
+      break;
+    }
+    const n = next(st);
+    const nameFollows = n.kind === "ident" || n.kind === "str" || n.kind === "num" ||
+      (n.kind === "punct" && (n.text === "[" || n.text === "*" || n.text === "#"));
+    const isDeclare = t.text === "declare" && n.kind === "ident";
+    if (!isDeclare && MEMBER_MODIFIERS.includes(t.text) && nameFollows) {
+      err(st, t.pos, "'" + t.text + "' class members are not supported yet");
+      break;
+    }
+    if (isDeclare) st.i += 1;
+    const m = cur(st);
+    st.i += 1;
+    if (!isDeclare && isPunct(st, "<")) {
+      err(st, cur(st).pos, "generic methods are not supported yet");
+      break;
+    }
+    if (!isDeclare && isPunct(st, "(")) {
+      const params = parseParams(st);
+      if (m.text === "constructor") {
+        if (ctor !== undefined) err(st, m.pos, "Multiple constructor implementations are not allowed.");
+        if (!st.failed && isPunct(st, ":")) {
+          err(st, cur(st).pos, "Type annotation cannot appear on a constructor declaration.");
+        }
+        ctor = { params: params, body: parseFunctionBody(st), pos: m.pos };
+        continue;
+      }
+      if (!st.failed && !isPunct(st, ":")) {
+        err(st, cur(st).pos, "method '" + m.text + "' needs a return type annotation");
+      }
+      expectPunct(st, ":");
+      const ret = parseType(st);
+      methods.push({ name: m.text, params: params, ret: ret, body: parseFunctionBody(st), pos: m.pos });
+      continue;
+    }
+    if (m.text === "constructor") err(st, m.pos, "Classes may not have a field named 'constructor'.");
+    if (!st.failed && isPunct(st, "?")) {
+      err(st, cur(st).pos, "optional class properties are not supported yet");
+    }
+    if (!st.failed && isPunct(st, "!")) {
+      err(st, cur(st).pos, "definite assignment assertions ('!') are not supported");
+    }
+    if (!st.failed && !isPunct(st, ":")) {
+      err(st, cur(st).pos, "property '" + m.text + "' needs a type annotation");
+    }
+    expectPunct(st, ":");
+    const type = parseType(st);
+    if (!st.failed && isPunct(st, "=")) {
+      err(
+        st,
+        cur(st).pos,
+        "property initializers are not supported yet (assign the property in the constructor)",
+      );
+    }
+    expectSemicolon(st);
+    fields.push({ name: m.text, type: type, pos: m.pos });
+  }
+  st.inClass = false;
+  expectPunct(st, "}");
   return {
-    kind: "FuncDecl",
+    kind: "ClassDecl",
     name: name,
-    params: params,
-    ret: ret,
-    body: body,
-    intrinsic: undefined,
+    fields: fields,
+    ctor: ctor,
+    methods: methods,
     exported: false,
     pos: pos,
   };
@@ -1054,7 +1186,6 @@ const UNSUPPORTED_STMT_KEYWORDS: string[] = [
   "var",
   "do",
   "try",
-  "class",
   "import",
   "export",
   "enum",
@@ -1093,6 +1224,13 @@ function parseStatement(st: ParseState, topLevel: boolean): Stmt {
         return { kind: "Empty", pos: t.pos };
       }
       return parseTypeDecl(st);
+    }
+    if (k === "class") {
+      if (!topLevel) {
+        err(st, t.pos, "class declarations are only allowed at the top level");
+        return { kind: "Empty", pos: t.pos };
+      }
+      return parseClass(st);
     }
     if (k === "function") {
       if (!topLevel) {
@@ -1289,25 +1427,31 @@ function importFrom(
   return { names: names, namespace: namespace, from: spec.value, fromPos: spec.pos, pos: pos };
 }
 
-// `export` followed by a function, const, interface or type declaration. Precondition: the current
+// `export` followed by a function, const, class, interface or type declaration. Precondition: the current
 // token is `export`.
 function parseExport(st: ParseState): Stmt {
   const pos = cur(st).pos;
   st.i += 1;
   const t = cur(st);
   const isDecl = t.kind === "ident" &&
-    (t.text === "function" || t.text === "const" ||
+    (t.text === "function" || t.text === "const" || t.text === "class" ||
       ((t.text === "interface" || t.text === "type") && next(st).kind === "ident"));
   if (!isDecl) {
     if (isKeyword(st, "let")) {
       err(st, t.pos, "exporting a 'let' variable is not supported");
     } else {
-      err(st, t.pos, "'export' is only supported before a function, const, interface or type declaration");
+      err(
+        st,
+        t.pos,
+        "'export' is only supported before a function, const, class, interface or type declaration",
+      );
     }
     return { kind: "Empty", pos: pos };
   }
   const s = parseStatement(st, true);
-  if (s.kind === "FuncDecl" || s.kind === "VarDecl" || s.kind === "TypeDecl") s.exported = true;
+  if (s.kind === "FuncDecl" || s.kind === "VarDecl" || s.kind === "TypeDecl" || s.kind === "ClassDecl") {
+    s.exported = true;
+  }
   return s;
 }
 
@@ -1332,6 +1476,7 @@ export function parse(src: string, base: number, diags: Diag[]): Program {
     loopDepth: 0,
     switchDepth: 0,
     inFunction: false,
+    inClass: false,
     usedMarks: new Map(),
   };
   const imports: ImportDecl[] = [];

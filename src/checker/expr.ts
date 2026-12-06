@@ -1,7 +1,7 @@
 // Expressions: dispatch on the syntax, identifiers, operators and `as`.
 
 import { AssignOp, Expr } from "../ast.ts";
-import { ArithOp, repOfType, TExpr } from "../tir.ts";
+import { ArithOp, Layout, repOfType, TExpr } from "../tir.ts";
 import {
   assignable,
   assignmentReduced,
@@ -24,6 +24,7 @@ import {
 } from "../types.ts";
 import { afterAssign, checkIndex, checkMember, checkTarget } from "./access.ts";
 import { checkCall, rejectUnknown } from "./call.ts";
+import { checkThis } from "./class.ts";
 import { checkCoalesce, checkConditional, condAsValue } from "./cond.ts";
 import {
   Binding,
@@ -43,7 +44,7 @@ import { varType } from "./env.ts";
 import { checkArrayLit, checkObjectLit } from "./literal.ts";
 import { checkNew } from "./map.ts";
 import { isImported, lookup } from "./names.ts";
-import { invarianceNote, resolveType } from "./resolve.ts";
+import { invarianceNote, layoutOf, resolveType } from "./resolve.ts";
 
 function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
   const b = lookup(cx, name);
@@ -61,7 +62,19 @@ function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
     }
     return errorResult();
   }
+  if (name === "this") checkThis(cx, env, pos);
   return checkBinding(cx, b, name, isImported(cx, name), pos, env);
+}
+
+// The object of a property access. Reading or writing a property of `this` is not a use of `this`
+// that checkThis restricts.
+export function checkObjectOf(cx: Cx, e: Expr, env: Env): Checked {
+  const u = unparen(e);
+  if (u.kind === "Ident" && u.name === "this") {
+    const b = lookup(cx, "this");
+    if (b !== undefined) return checkBinding(cx, b, "this", false, u.pos, env);
+  }
+  return checkExpr(cx, e, env, false);
 }
 
 // A reference to the binding b, written as text (a name, or `ns.name` for a member of a namespace
@@ -81,6 +94,10 @@ export function checkBinding(
   }
   if (b.k === "ns") {
     report(cx, pos, "a namespace import can only be used to read its members ('" + text + ".name')");
+    return errorResult();
+  }
+  if (b.k === "class") {
+    report(cx, pos, "classes cannot be used as values (only 'new " + text + "(...)' is supported)");
     return errorResult();
   }
   const sym = b.sym;
@@ -215,7 +232,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return { e: { k: "neg", e: r.e }, ty: ty, rep: "f64" };
     }
     case "Update": {
-      const tgt = checkTarget(cx, e.target, env);
+      const tgt = checkTarget(cx, e.target, env, true);
       if (tgt === undefined) return errorResult();
       if (tgt.lv.k === "elem" || tgt.lv.k === "arrlen") {
         report(cx, e.pos, e.op + " on an array element or length is not supported yet");
@@ -259,7 +276,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return { e: { k: "arith", op: op, l: l.e, r: r.e }, ty: NUMBER, rep: "f64" };
     }
     case "Assign": {
-      const tgt = checkTarget(cx, e.target, env);
+      const tgt = checkTarget(cx, e.target, env, e.op !== "=");
       if (tgt === undefined) {
         checkExpr(cx, e.value, env, false);
         return errorResult();
@@ -365,7 +382,9 @@ function memberTag(m: Member): number {
 function covered(m: Member, t: Type): boolean {
   for (const x of t) {
     if (x.k === "unknown") return true;
-    if (m.k === "arr" || x.k === "arr") {
+    if (m.k === "obj" || x.k === "obj") {
+      if (m.k === "obj" && x.k === "obj" && m.obj === x.obj) return true;
+    } else if (m.k === "arr" || x.k === "arr") {
       if (m.k === "arr" && x.k === "arr" && typeEquals(m.elem, x.elem)) return true;
     } else if (m.k === x.k) {
       return true;
@@ -384,18 +403,20 @@ function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
   const rejected: Checked = { e: { k: "num", v: 0 }, ty: target, rep: repOfType(target) };
   if (failed(r)) return rejected;
   if (mentionsObject(r.ty) || mentionsObject(target)) {
-    report(cx, pos, "'as' with object or Map types is not supported yet");
+    report(cx, pos, "'as' with object types other than classes, or with Map types, is not supported yet");
     return rejected;
   }
   const source = widen(r.ty);
   let overlap = hasMember(source, "unknown") || hasMember(target, "unknown");
   let uncovered = false;
   let uncoveredArray = false;
+  let uncoveredObject = false;
   for (const m of source) {
     if (covered(m, target)) overlap = true;
     else {
       uncovered = true;
       if (m.k === "arr" || m.k === "unknown") uncoveredArray = true;
+      if (m.k === "obj" || m.k === "unknown") uncoveredObject = true;
     }
   }
   if (!overlap) {
@@ -438,7 +459,17 @@ function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
       report(cx, pos, "'as' to a union of several array types is not supported");
       return rejected;
     }
-    e = { k: "cast", e: e, tags: tags, arrType: arrType, target: typeToString(target) };
+    // An object of the source type can be an instance of another class, or not an instance at all
+    let cls: Layout | undefined = undefined;
+    for (const m of target) {
+      if (m.k !== "obj" || !uncoveredObject) continue;
+      if (cls !== undefined) {
+        report(cx, pos, "'as' to a union of several class types is not supported yet");
+        return rejected;
+      }
+      cls = layoutOf(m.obj);
+    }
+    e = { k: "cast", e: e, tags: tags, arrType: arrType, cls: cls, target: typeToString(target) };
   }
   return {
     e: coerce({ e: e, ty: target, rep: r.rep }, repOfType(target)),
@@ -469,10 +500,20 @@ function partialKind(t: Type, all: Type): boolean {
   return first !== undefined && hasMember(t, first.k) && !assignable(all, t);
 }
 
+// Whether t has a member that `as` does not support: an object type that is not a class, a Map, or an
+// array of objects or Maps
 function mentionsObject(t: Type): boolean {
   for (const m of t) {
+    if ((m.k === "obj" && !m.obj.nominal) || m.k === "map") return true;
+    if (m.k === "arr" && mentionsObjectElem(m.elem)) return true;
+  }
+  return false;
+}
+
+function mentionsObjectElem(t: Type): boolean {
+  for (const m of t) {
     if (m.k === "obj" || m.k === "map") return true;
-    if (m.k === "arr" && mentionsObject(m.elem)) return true;
+    if (m.k === "arr" && mentionsObjectElem(m.elem)) return true;
   }
   return false;
 }

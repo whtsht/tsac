@@ -51,13 +51,15 @@ export interface TypeAlias {
 // can refer to themselves, and ready is set then. name is the interface or type alias name, used in
 // diagnostics. An object type without a name lists in aliases the type aliases whose types have it as
 // a member, in the order the aliases were resolved; typeToString prints the name of such an alias in
-// place of its members.
+// place of its members. The instance type of a class is nominal: it is related only to itself, while
+// other object types are related by their properties.
 export interface ObjType {
   id: number;
   name: string | undefined;
   props: Prop[];
   ready: boolean;
   aliases: TypeAlias[];
+  nominal: boolean;
 }
 
 export function findProp(o: ObjType, name: string): Prop | undefined {
@@ -99,6 +101,7 @@ function assumed(a: ObjType, b: ObjType, rel: string): boolean {
 // "same" (both directions of "eq": structurally identical object types)
 function objRelated(s: ObjType, t: ObjType, rel: string): boolean {
   if (s === t || assumed(s, t, rel)) return true;
+  if (s.nominal || t.nominal) return false;
   // Types are only compared by identity until their properties are known
   if (!s.ready || !t.ready) return false;
   if (rel === "same" && s.props.length !== t.props.length) return false;

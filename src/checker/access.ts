@@ -38,7 +38,8 @@ import {
   setVar,
   varType,
 } from "./env.ts";
-import { checkBinding, checkExpr } from "./expr.ts";
+import { checkBinding, checkExpr, checkObjectOf } from "./expr.ts";
+import { checkThisPropRead, classOf, isThis, markAssigned } from "./class.ts";
 import { isImported, lookup, namespaceMember } from "./names.ts";
 import { layoutOf } from "./resolve.ts";
 
@@ -64,6 +65,10 @@ export function writableVar(cx: Cx, target: Expr): VarSym | undefined {
     report(cx, target.pos, "Cannot assign to '" + target.name + "' because it is an import.");
     return undefined;
   }
+  if (b.k === "class") {
+    report(cx, target.pos, "Cannot assign to '" + target.name + "' because it is a class.");
+    return undefined;
+  }
   const sym = b.sym;
   if (!sym.ready) {
     report(cx, target.pos, "Block-scoped variable '" + target.name + "' used before its declaration.");
@@ -82,21 +87,24 @@ export function writableVar(cx: Cx, target: Expr): VarSym | undefined {
 }
 
 // The target of an assignment or update: the location, its declared type, its narrowed type before
-// the assignment, and the variable or the property reference whose narrowing the assignment replaces
+// the assignment, the variable or the property reference whose narrowing the assignment replaces, and,
+// in a constructor, the name of the property of `this` that the assignment initializes
 interface Target {
   lv: LValue;
   declared: Type;
   current: Type;
   sym: VarSym | undefined;
   ref: Ref | undefined;
+  init: string | undefined;
 }
 
 // For a property, the object expression is checked here, before the assigned value, as JavaScript
-// evaluates it first
-export function checkTarget(cx: Cx, target: Expr, env: Env): Target | undefined {
+// evaluates it first. reads tells whether the assignment reads the target first (a compound assignment
+// or an update).
+export function checkTarget(cx: Cx, target: Expr, env: Env, reads: boolean): Target | undefined {
   if (target.kind === "Index") return elementTarget(cx, target, env);
   if (target.kind === "Member") {
-    const obj = checkExpr(cx, target.object, env, false);
+    const obj = checkObjectOf(cx, target.object, env);
     if (failed(obj)) return undefined;
     if (obj.rep === "arr" && target.name === "length") {
       const recvErr = receiverError(obj);
@@ -120,6 +128,7 @@ export function checkTarget(cx: Cx, target: Expr, env: Env): Target | undefined 
         current: NUMBER,
         sym: undefined,
         ref: narrowRef(cx, target, env),
+        init: undefined,
       };
     }
     if ((obj.rep === "str" && target.name === "length") || (obj.rep === "map" && target.name === "size")) {
@@ -139,12 +148,15 @@ export function checkTarget(cx: Cx, target: Expr, env: Env): Target | undefined 
       return undefined;
     }
     const ref = narrowRef(cx, target, env);
+    const ofThis = cx.ctor !== undefined && isThis(target.object);
+    if (ofThis && reads) checkThisPropRead(cx, env, target.name, target.pos);
     return {
       lv: { k: "prop", obj: obj.e, layout: found.layout, name: target.name, rep: found.rep },
       declared: found.type,
       current: ref === undefined ? found.type : refType(env, ref),
       sym: undefined,
       ref: ref,
+      init: ofThis ? target.name : undefined,
     };
   }
   const sym = writableVar(cx, target);
@@ -155,6 +167,7 @@ export function checkTarget(cx: Cx, target: Expr, env: Env): Target | undefined 
     current: varType(env, sym),
     sym: sym,
     ref: undefined,
+    init: undefined,
   };
 }
 
@@ -201,6 +214,7 @@ function elementTarget(cx: Cx, target: Expr & { kind: "Index" }, env: Env): Targ
     current: ref === undefined ? elem : refType(env, ref),
     sym: undefined,
     ref: ref,
+    init: undefined,
   };
 }
 
@@ -213,6 +227,7 @@ export function afterAssign(cx: Cx, env: Env, target: Target, t: Type): void {
   }
   if (target.sym !== undefined) setVar(env, target.sym, t);
   else if (target.ref !== undefined) setKey(env, target.ref.key, t);
+  if (target.init !== undefined) markAssigned(env, target.init);
 }
 
 // Property `name` of obj, whose type is not a string or an array: the layout to access it through
@@ -287,7 +302,7 @@ export function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env): Che
     if (b === undefined || nsName.kind !== "Ident") return errorResult();
     return checkBinding(cx, b, nsName.name + "." + e.name, true, e.pos, env);
   }
-  const obj = checkExpr(cx, e.object, env, false);
+  const obj = checkObjectOf(cx, e.object, env);
   if (failed(obj)) return errorResult();
   const isLength = (obj.rep === "str" || obj.rep === "arr") && e.name === "length";
   if (isLength || (obj.rep === "map" && e.name === "size")) {
@@ -307,8 +322,14 @@ export function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env): Che
     else if (obj.rep === "arr") node = { k: "arrlen", e: obj.e };
     return { e: node, ty: ty, rep: "f64" };
   }
+  const cls = classOf(cx, obj.ty);
+  if (cls !== undefined && cls.methods.has(e.name)) {
+    report(cx, e.pos, "methods cannot be used as values (not supported yet); call the method instead");
+    return errorResult();
+  }
   const found = propertyOf(cx, obj, e);
   if (found === undefined) return errorResult();
+  if (cx.ctor !== undefined && isThis(e.object)) checkThisPropRead(cx, env, e.name, e.pos);
   const ref = narrowRef(cx, e, env);
   const ty = ref === undefined ? found.type : refType(env, ref);
   if (ty.length === 0) {

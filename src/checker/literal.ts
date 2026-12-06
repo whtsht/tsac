@@ -94,8 +94,9 @@ export function checkObjectLit(
   let ctx: ObjType | undefined = undefined;
   if (expected !== undefined) {
     const objs: ObjType[] = [];
+    // An object literal never creates an instance of a class
     for (const m of expected) {
-      if (m.k === "obj") objs.push(m.obj);
+      if (m.k === "obj" && !m.obj.nominal) objs.push(m.obj);
     }
     ctx = objs.length === 1 ? objs[0] : objs.length > 1 ? selectMember(cx, e, expected, objs) : undefined;
     if (objs.length > 1 && ctx === undefined) {
@@ -140,7 +141,14 @@ export function checkObjectLit(
     values.push(r);
   }
   if (!ok) return errorResult();
-  const own: ObjType = { id: cx.nextObjId, name: undefined, props: [], ready: true, aliases: [] };
+  const own: ObjType = {
+    id: cx.nextObjId,
+    name: undefined,
+    props: [],
+    ready: true,
+    aliases: [],
+    nominal: false,
+  };
   cx.nextObjId += 1;
   let i = 0;
   for (const n of names) {

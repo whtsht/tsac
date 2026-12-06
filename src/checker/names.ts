@@ -4,12 +4,15 @@ import { Expr, Stmt } from "../ast.ts";
 import { VarSym } from "../tir.ts";
 import { Binding, Cx, NEVER, report, Scope } from "./context.ts";
 
-// Whether stmts declare name at the top level, as a type if types is true and as a value otherwise;
-// only exported declarations count if exportedOnly is true
+// Whether stmts declare name at the top level, as a type if types is true and as a value otherwise (a
+// class declares both); only exported declarations count if exportedOnly is true
 export function declares(stmts: Stmt[], name: string, types: boolean, exportedOnly: boolean): boolean {
   for (const s of stmts) {
-    if (s.kind !== "TypeDecl" && s.kind !== "FuncDecl" && s.kind !== "VarDecl") continue;
-    if (s.name !== name || (s.kind === "TypeDecl") !== types) continue;
+    if (s.kind !== "TypeDecl" && s.kind !== "FuncDecl" && s.kind !== "VarDecl" && s.kind !== "ClassDecl") {
+      continue;
+    }
+    if (s.name !== name) continue;
+    if (s.kind !== "ClassDecl" && (s.kind === "TypeDecl") !== types) continue;
     if (!exportedOnly || s.exported) return true;
   }
   return false;
@@ -114,6 +117,14 @@ export function isConstantName(cx: Cx, name: string, sym: VarSym): boolean {
 // before declaration (which tsc reports and which would throw a ReferenceError at run time).
 export function predeclare(cx: Cx, scope: Scope, stmts: Stmt[], isTopLevel: boolean): void {
   for (const s of stmts) {
+    if (s.kind === "ClassDecl") {
+      // The class is declared by declareClass
+      const b = scope.names.get(s.name);
+      if (b !== undefined && b.k === "class" && b.cls.decl === s) {
+        cx.topOrder.set(b.cls.sym.id, cx.topOrder.size);
+      }
+      continue;
+    }
     if (s.kind !== "VarDecl") continue;
     if (scope.names.has(s.name)) {
       report(cx, s.pos, "Cannot redeclare block-scoped variable '" + s.name + "'.");

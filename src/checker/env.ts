@@ -183,13 +183,14 @@ function narrowKey(env: Env, ref: RefKey, how: Narrow, sound: boolean): void {
 }
 
 // Narrows a reference and, when it is a discriminant property `b.p`, also its object b (tsc's
-// getDiscriminantPropertyAccess). `settled`: no call and no write to a property has been checked since
-// the reference was read, so the narrowing describes the values of property references.
+// getDiscriminantPropertyAccess). `settled`: no call, no write to a property and no pop has been checked
+// since the reference was read, so the narrowing describes the values of property and element
+// references.
 export function narrowIn(env: Env, ref: Ref, how: Narrow, settled: boolean): void {
-  narrowKey(env, ref, how, settled || !isPropertyKey(ref.key));
+  narrowKey(env, ref, how, settled || !isChangedByCalls(ref.key));
   const base = discriminantBase(ref);
   if (base !== undefined && ref.prop !== undefined) {
-    narrowKey(env, base, { k: "disc", prop: ref.prop, how: how }, settled || !isPropertyKey(base.key));
+    narrowKey(env, base, { k: "disc", prop: ref.prop, how: how }, settled || !isChangedByCalls(base.key));
   }
 }
 
@@ -216,17 +217,27 @@ export function refNarrowing(ref: Ref, how: Narrow): Narrowing {
   return n;
 }
 
-// Property references, the keys that contain a property access (variables and the elements of
-// variables are not changed by calls or by writes to properties; elements are never removed)
-function isPropertyKey(key: string): boolean {
-  return key.includes(".");
+// The references that a call can change: those that contain a property access or an element access.
+// Only variables are not changed by calls; a call can write any property and can remove elements with
+// pop.
+function isChangedByCalls(key: string): boolean {
+  return key.includes(".") || key.includes("[");
 }
 
-// A call to a user-defined function can write any property of any object
+// A call to a user-defined function can write any property of any object and remove elements of any
+// array
 export function invalidateAll(cx: Cx, env: Env): void {
   cx.invalidations += 1;
   for (const k of env.sound.keys()) {
-    if (isPropertyKey(k)) env.sound.delete(k);
+    if (isChangedByCalls(k)) env.sound.delete(k);
+  }
+}
+
+// pop removes the last element of some array: every element reference may name that element
+export function invalidateElements(cx: Cx, env: Env): void {
+  cx.invalidations += 1;
+  for (const k of env.sound.keys()) {
+    if (k.includes("[")) env.sound.delete(k);
   }
 }
 
@@ -432,8 +443,13 @@ export function describes(ty: Type, sound: Type): boolean {
   return assignable(sound, ty);
 }
 
-export const UNTRUSTED_LENGTH = "tsc keeps the narrowing of 'length' after calls to push, which change it, " +
+export const UNTRUSTED_LENGTH =
+  "tsc keeps the narrowing of 'length' after calls to push and pop, which change it, " +
   "after calls to user-defined functions, and after writes to properties named 'length'";
+
+export const UNTRUSTED_ELEMENT = "tsc keeps the narrowing of an element where it need not describe the " +
+  "value: a call to pop may have removed the element, and a call to a user-defined function or a write " +
+  "to a property with the same name may have replaced the array or removed the element";
 
 export const UNTRUSTED_SIZE = "tsc keeps the narrowing of 'size' after calls to set and delete, which " +
   "change it, after calls to user-defined functions, and after writes to properties named 'size'";

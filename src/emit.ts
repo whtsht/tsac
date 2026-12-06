@@ -13,6 +13,7 @@
 
 import { numberToString } from "./sys.ts";
 import {
+  ArrFn,
   FuncSym,
   hasSideEffect,
   Layout,
@@ -371,6 +372,13 @@ function pushFn(elem: Rep): string {
   return "tsac_arr_push_ptr";
 }
 
+function arrFnName(fn: ArrFn, elem: Rep): string {
+  if (fn === "includes") return elem === "str" ? "tsac_arr_includes_str" : "tsac_arr_includes_f64";
+  if (fn === "concat") return "tsac_arr_concat";
+  if (fn === "slice") return "tsac_arr_slice";
+  return "tsac_arr_pop";
+}
+
 function arith(op: string, l: string, r: string): string {
   if (op === "%") return "fmod(" + l + ", " + r + ")";
   return "(" + l + " " + op + " " + r + ")";
@@ -589,6 +597,21 @@ function expr(st: EmitState, e: TExpr): string {
     case "push": {
       const s = sequence(st, [e.arr, e.value]);
       return withDecls(s.decls, pushFn(e.elem) + "(" + (s.vals[0] ?? "") + ", " + (s.vals[1] ?? "") + ")");
+    }
+    case "arrfn": {
+      const recv = e.args[0];
+      if (e.fn === "pop" && recv !== undefined) {
+        // tsac_arr_pop returns the position of the removed element, which stays in the data until a
+        // push overwrites it
+        const arr = temp(st);
+        const k = temp(st);
+        const elem = elemRef(arr, e.elem, k);
+        const value = e.elem === "val" ? elem : "tsac_box_" + repName(e.elem) + "(" + elem + ")";
+        return "({ TsArray* " + arr + " = " + expr(st, recv) + "; int64_t " + k + " = tsac_arr_pop(" + arr +
+          "); " + k + " < 0 ? TSAC_UNDEFINED : " + value + "; })";
+      }
+      const s = sequence(st, e.args);
+      return withDecls(s.decls, arrFnName(e.fn, e.elem) + "(" + s.vals.join(", ") + ")");
     }
     case "cond":
       return "(" + expr(st, e.cond) + " ? " + expr(st, e.then) + " : " + expr(st, e.els) + ")";

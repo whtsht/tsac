@@ -4,6 +4,7 @@ import { Expr } from "../ast.ts";
 import { repOfType, StrFn, strFnRep, TExpr } from "../tir.ts";
 import {
   arrayElem,
+  arrayOf,
   assignable,
   BOOLEAN,
   hasMember,
@@ -27,7 +28,7 @@ import {
   report,
   requireNumber,
 } from "./context.ts";
-import { invalidateAll, invalidateProperty } from "./env.ts";
+import { invalidateAll, invalidateElements, invalidateProperty } from "./env.ts";
 import { checkExpr, checkValue } from "./expr.ts";
 import { checkMapMethod } from "./map.ts";
 import { lookup } from "./names.ts";
@@ -263,6 +264,83 @@ function strFnResult(fn: StrFn, args: TExpr[]): Checked {
   return { e: { k: "strfn", fn: fn, args: args }, ty: ty, rep: rep };
 }
 
+// The only argument of a call of an array method, or undefined when the number of arguments is not one
+function onlyArg(cx: Cx, e: Expr & { kind: "Call" }, method: string): Expr | undefined {
+  if (e.args.length !== 1) {
+    report(cx, e.pos, method + " is only supported with exactly one argument (got " + e.args.length + ")");
+    return undefined;
+  }
+  return e.args[0];
+}
+
+// Checks that an argument is assignable to its parameter type and converts it to the representation of
+// that type
+function argTo(cx: Cx, pos: number, r: Checked, param: Type): TExpr {
+  if (!assignable(r.ty, param)) {
+    report(
+      cx,
+      pos,
+      "Argument of type '" + typeToString(r.ty) + "' is not assignable to parameter of type '" +
+        typeToString(param) + "'." + invarianceNote(r.ty, param),
+    );
+  }
+  return coerceTo(r, param);
+}
+
+// Array.prototype.includes, pop, concat and slice on an array with element type elem. Returns
+// undefined for other methods.
+function checkArrayMethod(
+  cx: Cx,
+  e: Expr & { kind: "Call" },
+  callee: Expr & { kind: "Member" },
+  obj: Checked,
+  elem: Type,
+  env: Env,
+): Checked | undefined {
+  const rep = repOfType(elem);
+  const name = callee.name;
+  if (name === "includes") {
+    if (rep !== "f64" && rep !== "str") {
+      report(cx, callee.pos, "includes is only supported on arrays of numbers or strings");
+      return errorResult();
+    }
+    // tsc also accepts a second argument, the position to start the search at
+    const a = onlyArg(cx, e, "includes");
+    if (a === undefined) return errorResult();
+    const search = argTo(cx, a.pos, checkValue(cx, a, env, elem), elem);
+    return { e: { k: "arrfn", fn: "includes", elem: rep, args: [obj.e, search] }, ty: BOOLEAN, rep: "bool" };
+  }
+  if (name === "pop") {
+    const args = checkArgs(cx, e, env, obj.e, [], 0, []);
+    if (args === undefined) return errorResult();
+    // tsc keeps the narrowing of `x.length` and of the elements; only the sound ones are discarded
+    invalidateProperty(cx, env, "length");
+    invalidateElements(cx, env);
+    return { e: { k: "arrfn", fn: "pop", elem: rep, args: args }, ty: union(elem, UNDEFINED), rep: "val" };
+  }
+  if (name === "concat") {
+    const arrTy = arrayOf(elem);
+    const a = onlyArg(cx, e, "concat");
+    if (a === undefined) return errorResult();
+    const r = checkValue(cx, a, env, arrTy);
+    if (!failed(r) && arrayElem(r.ty) === undefined) {
+      // tsc also accepts a value of the element type, which concat appends as one element
+      report(cx, a.pos, "concat is only supported with an argument of an array type");
+      return errorResult();
+    }
+    const other = argTo(cx, a.pos, r, arrTy);
+    return { e: { k: "arrfn", fn: "concat", elem: rep, args: [obj.e, other] }, ty: arrTy, rep: "arr" };
+  }
+  if (name === "slice") {
+    // An omitted end is the length of the array; a position of +Infinity is clamped to it
+    const defaults: TExpr[] = [{ k: "num", v: 0 }, { k: "num", v: Infinity }];
+    const args = checkArgs(cx, e, env, obj.e, [NUMBER, NUMBER], 0, defaults);
+    if (args === undefined) return errorResult();
+    return { e: { k: "arrfn", fn: "slice", elem: rep, args: args }, ty: arrayOf(elem), rep: "arr" };
+  }
+  return undefined;
+}
+
 function checkMethodCall(
   cx: Cx,
   e: Expr & { kind: "Call" },
@@ -295,28 +373,20 @@ function checkMethodCall(
     return strFnResult("join", args);
   }
   if (elem !== undefined && callee.name === "push") {
-    if (e.args.length !== 1) {
-      report(cx, e.pos, "push is only supported with exactly one argument (got " + e.args.length + ")");
-      return errorResult();
-    }
-    const a = e.args[0];
+    const a = onlyArg(cx, e, "push");
     if (a === undefined) return errorResult();
-    const r = checkValue(cx, a, env, elem);
-    if (!assignable(r.ty, elem)) {
-      report(
-        cx,
-        a.pos,
-        "Argument of type '" + typeToString(r.ty) + "' is not assignable to parameter of type '" +
-          typeToString(elem) + "'." + invarianceNote(r.ty, elem),
-      );
-    }
+    const value = argTo(cx, a.pos, checkValue(cx, a, env, elem), elem);
     // tsc keeps the narrowing of `x.length`; only the sound one is discarded
     invalidateProperty(cx, env, "length");
     return {
-      e: { k: "push", elem: repOfType(elem), arr: obj.e, value: coerceTo(r, elem) },
+      e: { k: "push", elem: repOfType(elem), arr: obj.e, value: value },
       ty: NUMBER,
       rep: "f64",
     };
+  }
+  if (elem !== undefined) {
+    const r = checkArrayMethod(cx, e, callee, obj, elem, env);
+    if (r !== undefined) return r;
   }
   report(
     cx,

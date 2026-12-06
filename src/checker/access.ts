@@ -38,6 +38,7 @@ import {
   setVar,
   soundType,
   trustedVarType,
+  UNTRUSTED_ELEMENT,
   UNTRUSTED_LENGTH,
   UNTRUSTED_NARROWING,
   UNTRUSTED_SIZE,
@@ -275,8 +276,9 @@ export function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env, tagO
 // a[i] reads an element of type T | undefined (noUncheckedIndexedAccess), or the narrowed type of
 // the element reference. tsc keeps the narrowing of an element after a push, which can add the
 // element: a narrowed type is trusted only when the element exists (the type excludes undefined;
-// elements are never removed or replaced) or when it covers every element type. tagOnly: the caller
-// uses only the run-time tag of the value, so the narrowed type need not be trusted.
+// elements are never replaced, and the sound narrowing that the element exists is discarded by pop
+// and by calls, which can remove it) or when it covers every element type. tagOnly: the caller uses
+// only the run-time tag of the value, so the narrowed type need not be trusted.
 export function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env, tagOnly: boolean): Checked {
   const obj = checkExpr(cx, e.object, env, false);
   const index = checkExpr(cx, e.index, env, false);
@@ -314,7 +316,7 @@ export function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env, tagOnl
     if (!tagOnly && !describes(ty, union(elem, UNDEFINED))) {
       const reason = hasMember(ty, "undef") || hasMember(ty, "unknown")
         ? "tsc keeps this type even after the element is added, so it does not describe the value"
-        : UNTRUSTED_NARROWING;
+        : UNTRUSTED_ELEMENT;
       report(cx, e.pos, untrustedNarrowing("an element", ty, reason));
       return errorResult();
     }

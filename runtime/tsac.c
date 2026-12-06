@@ -326,6 +326,52 @@ double tsac_arr_push_val(TsArray *a, TsValue v) {
   return (double)++a->len;
 }
 
+bool tsac_arr_includes_f64(TsArray *a, double v) {
+  double *d = TSAC_ARR_DATA(a, double);
+  for (uint32_t i = 0; i < a->len; i++) {
+    if (d[i] == v || (isnan(d[i]) && isnan(v))) return true;
+  }
+  return false;
+}
+
+bool tsac_arr_includes_str(TsArray *a, TsString *v) {
+  TsString **d = TSAC_ARR_DATA(a, TsString *);
+  for (uint32_t i = 0; i < a->len; i++) {
+    if (tsac_str_eq(d[i], v)) return true;
+  }
+  return false;
+}
+
+int64_t tsac_arr_pop(TsArray *a) {
+  if (a->len == 0) return -1;
+  a->len--;
+  return (int64_t)a->len;
+}
+
+// A new array of n elements with the element type of a. Its first len elements are a[from], ...,
+// a[from + len - 1]; the caller stores the others.
+static TsArray *arr_copy(TsArray *a, uint32_t from, uint32_t len, uint32_t n) {
+  TsArray *r = tsac_arr_new(n, a->elem_size, a->has_pointers, a->elem_type);
+  if (len > 0) memcpy(r->data, (char *)a->data + (size_t)from * a->elem_size, (size_t)len * a->elem_size);
+  return r;
+}
+
+TsArray *tsac_arr_concat(TsArray *a, TsArray *b) {
+  if ((uint64_t)a->len + b->len > TSAC_ARR_MAX_LEN) tsac_throw("RangeError", "Invalid array length");
+  TsArray *r = arr_copy(a, 0, a->len, a->len + b->len);
+  if (b->len > 0) {
+    memcpy((char *)r->data + (size_t)a->len * a->elem_size, b->data, (size_t)b->len * a->elem_size);
+  }
+  return r;
+}
+
+TsArray *tsac_arr_slice(TsArray *a, double start, double end) {
+  uint32_t from = relative_pos(start, a->len);
+  uint32_t to = relative_pos(end, a->len);
+  uint32_t len = from < to ? to - from : 0;
+  return arr_copy(a, from, len, len);
+}
+
 TsString *tsac_arr_join(TsArray *a, TsString *sep) {
   TsString **elems = TSAC_ARR_DATA(a, TsString *);
   if (a->len == 0) return &str_empty;

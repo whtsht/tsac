@@ -118,6 +118,9 @@ export type TExpr =
   | { k: "index"; elem: Rep; arr: TExpr; index: TExpr; checked: boolean }
   // Array.prototype.push with one argument; the result is the new length
   | { k: "push"; elem: Rep; arr: TExpr; value: TExpr }
+  // Call of an Array.prototype method (see ArrFn); args are evaluated in order. elem is the
+  // representation of the element type.
+  | { k: "arrfn"; fn: ArrFn; elem: Rep; args: TExpr[] }
   // Object literal: the values are evaluated in source order and stored into the fields of layout
   // with the given positions
   | { k: "objlit"; layout: Layout; inits: { field: number; value: TExpr }[] }
@@ -152,6 +155,17 @@ export function strFnRep(fn: StrFn): Rep {
   if (fn === "charCodeAt" || fn === "indexOf") return "f64";
   if (fn === "startsWith" || fn === "includes") return "bool";
   return "str";
+}
+
+// Array.prototype methods with the receiver as the first argument: "includes" (the search element, on
+// arrays of numbers or strings), "pop" (none; the result is a tagged value), "concat" (one array of
+// the same type) and "slice" (start and end, both given).
+export type ArrFn = "includes" | "pop" | "concat" | "slice";
+
+export function arrFnRep(fn: ArrFn): Rep {
+  if (fn === "includes") return "bool";
+  if (fn === "pop") return "val";
+  return "arr";
 }
 
 // Operations on maps with their arguments: "new" (none), "copy" (the map to copy), "get", "has" and
@@ -295,6 +309,8 @@ export function repOf(e: TExpr): Rep {
       return strFnRep(e.fn);
     case "mapfn":
       return mapFnRep(e.fn);
+    case "arrfn":
+      return arrFnRep(e.fn);
     case "var":
       return repOfType(e.sym.declared);
     case "assign":
@@ -307,9 +323,9 @@ export function repOf(e: TExpr): Rep {
 }
 
 // Whether evaluating the expression can have an observable effect (output, assignment, mutation of an
-// array, object or map, or an exception: a concatenation throws a RangeError when the result exceeds
-// the maximum string length, push throws one when the array reaches the maximum length, and a set
-// throws one when the map reaches the maximum size).
+// array, object or map, or an exception: a string concatenation throws a RangeError when the result
+// exceeds the maximum string length, push and Array.prototype.concat throw one when the resulting
+// array would exceed the maximum length, and a set throws one when the map reaches the maximum size).
 // Creating an array or object is not an effect by itself: a new one cannot be observed by other
 // operands.
 // The emitter uses this to keep JavaScript's left-to-right evaluation order in C.
@@ -368,6 +384,8 @@ export function hasSideEffect(e: TExpr): boolean {
       return e.fn === "repeat" || e.fn === "join" || anySideEffect(e.args);
     case "mapfn":
       return e.fn === "set" || e.fn === "delete" || anySideEffect(e.args);
+    case "arrfn":
+      return e.fn === "pop" || e.fn === "concat" || anySideEffect(e.args);
     case "index":
       return hasSideEffect(e.arr) || hasSideEffect(e.index);
     case "arith":

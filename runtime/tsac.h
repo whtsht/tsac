@@ -58,8 +58,9 @@ typedef struct TsArray {
 
 #define TSAC_ARR_DATA(a, T) ((T *)(a)->data)
 
-// Maximum length that push can reach: in V8 (measured with Deno 2.9.8), push throws
-// "RangeError: Invalid array length" when the array already has 2^27 elements.
+// Maximum length of an array: in V8 (measured with Deno 2.9.8), push throws
+// "RangeError: Invalid array length" when the array already has 2^27 elements, and concat throws it
+// when the result would have more than 2^27 elements.
 #define TSAC_ARR_MAX_LEN 134217728u
 
 // Shape of an object layout: for each property, a number naming it (assigned by the compiler) and its
@@ -142,6 +143,17 @@ double tsac_arr_push_f64(TsArray *a, double v);
 double tsac_arr_push_bool(TsArray *a, bool v);
 double tsac_arr_push_ptr(TsArray *a, void *v);
 double tsac_arr_push_val(TsArray *a, TsValue v);
+// Array.prototype.includes with one argument (SameValueZero: NaN equals NaN, +0 equals -0)
+bool tsac_arr_includes_f64(TsArray *a, double v);
+bool tsac_arr_includes_str(TsArray *a, TsString *v);
+// Array.prototype.pop: removes the last element and returns its position, or returns -1 when the array
+// is empty. The removed element stays in data until a push overwrites it.
+int64_t tsac_arr_pop(TsArray *a);
+// Array.prototype.concat with one array of the same element type; throws a RangeError when the result
+// would exceed TSAC_ARR_MAX_LEN elements.
+TsArray *tsac_arr_concat(TsArray *a, TsArray *b);
+// Array.prototype.slice with start and end given
+TsArray *tsac_arr_slice(TsArray *a, double start, double end);
 // Position of the element that a[i] reads, or -1 when a has no such element. An array has elements
 // only at the property names ToString(i) of integers 0 <= i < len; -0 names element 0.
 int64_t tsac_arr_index(TsArray *a, double i);

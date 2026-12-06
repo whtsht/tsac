@@ -7,7 +7,6 @@ export type TypeNode =
     pos: number;
   }
   | { kind: "TArray"; elem: TypeNode; pos: number }
-  // `Map<key, value>`
   | { kind: "TMap"; key: TypeNode; value: TypeNode; pos: number }
   | { kind: "TUnion"; types: TypeNode[]; pos: number }
   // `left & right`; resolveTypeNode accepts only the form that selects members of a union

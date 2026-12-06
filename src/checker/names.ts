@@ -20,7 +20,6 @@ export function lookup(cx: Cx, name: string): Binding | undefined {
   return undefined;
 }
 
-// Whether name refers to a binding that the current module imports
 export function isImported(cx: Cx, name: string): boolean {
   let s: Scope | undefined = cx.scope;
   while (s !== undefined) {

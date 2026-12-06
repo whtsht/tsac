@@ -409,7 +409,6 @@ function expr(st: EmitState, e: TExpr): string {
       );
     }
     case "compound": {
-      // x op= v reads x before evaluating v
       const lv = lvalue(st, e.target);
       if (!hasSideEffect(e.value)) {
         return withPre(lv.pre, "(" + lv.ref + " = " + arith(e.op, lv.ref, expr(st, e.value)) + ")");
@@ -424,7 +423,6 @@ function expr(st: EmitState, e: TExpr): string {
       );
     }
     case "append": {
-      // x += v reads x before evaluating v
       const lv = lvalue(st, e.target);
       if (!hasSideEffect(e.value)) {
         return withPre(

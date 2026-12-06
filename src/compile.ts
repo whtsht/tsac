@@ -10,7 +10,6 @@ export interface CompileResult {
   files: SourceFile[];
 }
 
-// Compiles the program whose entry module is the file at path entry
 export function compileFile(entry: string): CompileResult {
   const diags: Diag[] = [];
   const modules = loadModules(entry, diags);

@@ -64,7 +64,6 @@ export function joinEnvs(envs: Env[]): Env {
   return { dead: false, vars: joinMaps(vars) };
 }
 
-// Replaces the state of env with that of other
 export function assignEnv(env: Env, other: Env): void {
   env.dead = other.dead || env.dead;
   env.vars = other.vars;
@@ -114,7 +113,6 @@ function intersect(a: Type, b: Type): Type {
   return normalize(out);
 }
 
-// The narrowed type of a reference
 export function refType(env: Env, ref: RefKey): Type {
   if (env.dead) return ref.declared;
   const t = env.vars.get(ref.key);

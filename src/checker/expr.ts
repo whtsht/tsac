@@ -96,7 +96,6 @@ function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
   }
   const declRep = repOfType(sym.declared);
   const rep = repOfType(ty);
-  // A tagged variable whose narrowed type has a single representation is read unboxed
   if (declRep === "val" && rep !== "val" && ty.length > 0) {
     return { e: { k: "unbox", rep: rep, e: { k: "var", sym: sym } }, ty: ty, rep: rep };
   }

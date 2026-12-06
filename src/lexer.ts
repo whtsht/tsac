@@ -1,4 +1,3 @@
-// Lexer: converts source text into a token list.
 // Punctuators outside the PoC subset are still tokenized; the parser rejects them as unsupported.
 
 import { Diag } from "./diag.ts";
@@ -330,7 +329,6 @@ function readString(st: LexState): string {
       st.pos += 1;
       continue;
     }
-    // Escape sequence
     const escPos = st.pos;
     st.pos += 1;
     const e = peek(st, 0);

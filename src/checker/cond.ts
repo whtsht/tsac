@@ -206,7 +206,6 @@ function checkTypeofEquality(
     narrowIn(f, ref, { k: "typeof", name: name, isEq: !isEq }, true);
     n = refNarrowing(ref, { k: "typeof", name: name, isEq: isEq });
   }
-  // The typeof expression is the left or the right operand; the other one is the string literal
   const target = l.e.k === "typeof" ? l.e.e : r.e.k === "typeof" ? r.e.e : l.e;
   const test: TExpr = { k: "typeis", e: target, name: name };
   return { e: isEq ? test : { k: "not", e: test }, ty: BOOLEAN, rep: "bool", t: t, f: f, n: n };

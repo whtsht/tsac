@@ -1,8 +1,8 @@
 // Static types used by the checker.
 //
 // A type is a normalized union of members. Literal members (e.g. the number 1 or `true`) are kept
-// because tsc narrows variables to literal types and reports comparisons between non-overlapping
-// types (TS2367). tsac must reject every program tsc rejects, so it tracks the same information.
+// because they select the members of discriminated unions and decide whether a comparison has
+// overlapping types (TS2367).
 // `boolean` is represented as the union `false | true`, as in tsc. String literal types hold the
 // literal's value as a host string (UTF-16 code units).
 // The element type of an array type is always a widened type, and array types are related only by
@@ -31,7 +31,6 @@ export type Member =
   | { k: "undef" }
   | { k: "unknown" };
 
-// The values of Member's k
 export type MemberKind = "num" | "bool" | "str" | "arr" | "map" | "obj" | "undef" | "unknown";
 
 export type Type = Member[];
@@ -330,7 +329,6 @@ export function strLit(v: string): Type {
 export const UNDEFINED: Type = [{ k: "undef" }];
 export const UNKNOWN: Type = [{ k: "unknown" }];
 
-// Type of a `typeof` expression
 export const TYPEOF_RESULT: Type = [
   { k: "str", lit: "string" },
   { k: "str", lit: "number" },
@@ -356,7 +354,6 @@ export function mapOf(key: Type, value: Type): Type {
   return [{ k: "map", key: key, value: value }];
 }
 
-// The type arguments of a Map type
 export interface MapArgs {
   key: Type;
   value: Type;

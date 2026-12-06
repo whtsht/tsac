@@ -143,7 +143,6 @@ export function checkMapMethod(
           typeToString(m.value) + "'." + invarianceNote(value.ty, m.value),
       );
     }
-    // Values are stored as tagged values
     const stored: Checked = { e: coerceTo(value, m.value), ty: m.value, rep: repOfType(m.value) };
     args.push(coerce(stored, "val"));
   }

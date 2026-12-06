@@ -242,7 +242,6 @@ export function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env): Che
   const declRep = found.rep;
   const read: TExpr = { k: "prop", obj: obj.e, layout: found.layout, name: e.name, rep: declRep };
   const rep = repOfType(ty);
-  // A tagged property whose narrowed type has a single representation is read unboxed
   if (declRep === "val" && rep !== "val") return { e: { k: "unbox", rep: rep, e: read }, ty: ty, rep: rep };
   return { e: read, ty: ty, rep: declRep };
 }

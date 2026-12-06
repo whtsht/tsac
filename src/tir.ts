@@ -249,8 +249,7 @@ export function lvalueRep(lv: LValue): Rep {
 }
 
 // A union of arrays with different element types is still an array pointer, and a union of object
-// types an object pointer. The representation of
-// `never` is irrelevant because no value has that type.
+// types is an object pointer. No value has the type never, so its representation is irrelevant.
 export function repOfType(t: Type | undefined): Rep {
   if (t === undefined) return "void";
   let rep: Rep | undefined = undefined;

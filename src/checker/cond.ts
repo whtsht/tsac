@@ -451,7 +451,8 @@ export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
     n = refNarrowing(ref, { k: "truthy", truthy: true });
   }
   const u = unparen(e);
-  const alias = u.kind === "Ident" && ref !== undefined ? ref.sym.alias : undefined;
+  // tsc inlines the condition only through a constant reference (an imported const is not one)
+  const alias = u.kind === "Ident" && ref !== undefined && ref.constant ? ref.sym.alias : undefined;
   if (alias !== undefined) {
     const inlined: Narrowing = { k: "alias", n: alias };
     t = applyNarrowing(inlined, t, true, 0);

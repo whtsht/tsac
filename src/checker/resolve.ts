@@ -37,10 +37,9 @@ const BUILTIN_TYPE_NAMES: string[] = [
   "bigint",
 ];
 
-// Registers the interfaces and type aliases and resolves them. An object type is created before its
-// properties are resolved, so that properties can refer to the type itself or to types declared
-// later. A type alias that refers to itself other than through an object type is circular.
-export function declareTypes(cx: Cx, stmts: Stmt[]): void {
+// Registers the interfaces and type aliases of the current module. They are resolved by resolveTypes
+// after the imported types are registered too.
+export function registerTypes(cx: Cx, stmts: Stmt[]): void {
   for (const s of stmts) {
     if (s.kind !== "TypeDecl") continue;
     if (BUILTIN_TYPE_NAMES.includes(s.name)) {
@@ -55,7 +54,7 @@ export function declareTypes(cx: Cx, stmts: Stmt[]): void {
       );
       continue;
     }
-    const prev = cx.types.get(s.name);
+    const prev = cx.mod.types.get(s.name);
     if (prev !== undefined) {
       if (prev.decl.isInterface && s.isInterface) {
         report(cx, s.pos, "declaration merging of interfaces is not supported");
@@ -64,18 +63,28 @@ export function declareTypes(cx: Cx, stmts: Stmt[]): void {
       }
       continue;
     }
-    cx.types.set(s.name, { decl: s, type: undefined, resolving: false, depth: 0 });
+    cx.mod.types.set(s.name, { decl: s, mod: cx.mod, type: undefined, resolving: false, depth: 0 });
   }
-  for (const entry of cx.types.values()) {
+}
+
+// Resolves the types of the current module. An object type is created before its properties are
+// resolved, so that properties can refer to the type itself or to types declared later. A type alias
+// that refers to itself other than through an object type is circular.
+export function resolveTypes(cx: Cx): void {
+  for (const entry of cx.mod.types.values()) {
     if (entry.type === undefined) resolveEntry(cx, entry);
   }
   resolvePending(cx);
 }
 
+// The names in a declaration refer to the declarations of its module
 function resolveEntry(cx: Cx, entry: TypeEntry): void {
+  const saved = cx.mod;
+  cx.mod = entry.mod;
   const node = entry.decl.type;
   if (node.kind === "TObject") {
     entry.type = [{ k: "obj", obj: newObjType(cx, entry.decl.name, node) }];
+    cx.mod = saved;
     return;
   }
   entry.resolving = true;
@@ -83,20 +92,23 @@ function resolveEntry(cx: Cx, entry: TypeEntry): void {
   const t = resolveTypeNode(cx, node);
   entry.resolving = false;
   if (entry.type === undefined) entry.type = t;
+  cx.mod = saved;
 }
 
 function newObjType(cx: Cx, name: string | undefined, node: TypeNode & { kind: "TObject" }): ObjType {
   const obj: ObjType = { id: cx.nextObjId, name: name, props: [], ready: false };
   cx.nextObjId += 1;
-  cx.pending.push({ obj: obj, node: node });
+  cx.pending.push({ obj: obj, node: node, mod: cx.mod });
   return obj;
 }
 
 function resolvePending(cx: Cx): void {
+  const saved = cx.mod;
   // Resolving properties can add object types to the list
   for (let i = 0; i < cx.pending.length; i++) {
     const p = cx.pending[i];
     if (p === undefined) break;
+    cx.mod = p.mod;
     const names: string[] = [];
     for (const sig of p.node.props) {
       if (names.includes(sig.name)) {
@@ -116,6 +128,7 @@ function resolvePending(cx: Cx): void {
     }
     p.obj.ready = true;
   }
+  cx.mod = saved;
   cx.pending = [];
 }
 
@@ -152,7 +165,7 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
   }
   if (t.kind === "TObject") return [{ k: "obj", obj: newObjType(cx, undefined, t) }];
   if (t.kind === "TRef") {
-    const entry = cx.types.get(t.name);
+    const entry = cx.mod.types.get(t.name);
     if (entry === undefined) {
       report(cx, t.pos, "Cannot find name '" + t.name + "'.");
       return NUMBER;

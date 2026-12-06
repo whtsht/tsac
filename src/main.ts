@@ -2,9 +2,9 @@
 //
 // Exit codes: 0 on success, 1 when the program is rejected, 2 on usage or C compiler errors.
 
-import { compileToC } from "./compile.ts";
+import { compileFile } from "./compile.ts";
 import { formatDiag } from "./diag.ts";
-import { args, dirOfModule, exit, printErr, readTextFile, runCommand, writeTextFile } from "./sys.ts";
+import { args, dirOfModule, exit, printErr, runCommand, writeTextFile } from "./sys.ts";
 
 // Flags required for JavaScript number semantics: -ffp-contract=off forbids fused multiply-add,
 // which would round differently from separate IEEE 754 operations.
@@ -53,16 +53,15 @@ function main(): void {
     usage();
     return;
   }
-  const src = readTextFile(input);
-  if (src === undefined) {
+  const result = compileFile(input);
+  if (result.files.length === 0) {
     printErr("tsac: cannot read " + input);
     exit(2);
     return;
   }
-  const result = compileToC(src);
   const c = result.c;
   if (c === undefined) {
-    for (const d of result.diags) printErr(formatDiag(input, src, d));
+    for (const d of result.diags) printErr(formatDiag(result.files, d));
     exit(1);
     return;
   }

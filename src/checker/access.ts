@@ -44,7 +44,7 @@ import {
   untrustedNarrowing,
 } from "./env.ts";
 import { checkExpr } from "./expr.ts";
-import { lookup } from "./names.ts";
+import { isImported, lookup } from "./names.ts";
 import { layoutOf } from "./resolve.ts";
 
 export function writableVar(cx: Cx, target: Expr): VarSym | undefined {
@@ -55,6 +55,10 @@ export function writableVar(cx: Cx, target: Expr): VarSym | undefined {
   const b = lookup(cx, target.name);
   if (b === undefined) {
     report(cx, target.pos, "Cannot find name '" + target.name + "'.");
+    return undefined;
+  }
+  if (isImported(cx, target.name)) {
+    report(cx, target.pos, "Cannot assign to '" + target.name + "' because it is an import.");
     return undefined;
   }
   if (b.k === "func") {

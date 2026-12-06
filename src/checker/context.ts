@@ -8,9 +8,22 @@ import { hasMember, isBooleanType, isNumberType, Narrowing, ObjType, Type, typeT
 
 export type Binding = { k: "var"; sym: VarSym } | { k: "func"; fn: FuncSym };
 
+// A scope; the scope without a parent is the top-level scope of a module, which also holds the
+// bindings that the module imports
 export interface Scope {
   names: Map<string, Binding>;
   parent: Scope | undefined;
+}
+
+// A module being checked: its top-level scope, its interfaces and type aliases (types have their own
+// namespace; both include the imported names), and the names it imports with the index of the import
+// declaration of each
+export interface ModuleScope {
+  top: Scope;
+  types: Map<string, TypeEntry>;
+  imports: Map<string, number>;
+  // Indexes of the import declarations that import a name referenced as a value
+  used: Map<number, boolean>;
 }
 
 export interface Env {
@@ -36,14 +49,17 @@ export interface LoopCtx {
 export interface Cx {
   diags: Diag[];
   dry: number;
+  // The module whose code is being checked; scope is inside its top-level scope
+  mod: ModuleScope;
   scope: Scope;
   loops: LoopCtx[];
-  // Name of the function whose body is being checked; undefined for the top-level code
+  // C name (FuncSym.cname) of the function whose body is being checked; undefined for the top-level code
   func: string | undefined;
   // For the check of top-level calls (checkTopLevelCalls): the position of each top-level
   // variable (by VarSym.id) among the top-level declarations, the number of top-level declarations
   // checked so far, the top-level variables each function reads, the functions each function
-  // calls, and the calls in the top-level code
+  // calls (both by C name), and the calls in the top-level code. Positions follow the order in which
+  // the modules are evaluated.
   topOrder: Map<number, number>;
   topDone: number;
   reads: Map<string, VarSym[]>;
@@ -54,8 +70,6 @@ export interface Cx {
   nextId: number;
   // Declaration positions (VarSym.declPos) of variables that are assigned after their declaration
   assigned: Map<string, boolean>;
-  // Interfaces and type aliases by name (types have their own namespace)
-  types: Map<string, TypeEntry>;
   // Object types whose properties are not resolved yet (see resolveType)
   pending: PendingObj[];
   nextObjId: number;
@@ -67,6 +81,8 @@ export interface Cx {
 
 export interface TypeEntry {
   decl: TypeDecl;
+  // The module that declares the type, whose names the declaration refers to
+  mod: ModuleScope;
   // undefined until resolved
   type: Type | undefined;
   resolving: boolean;
@@ -77,11 +93,12 @@ export interface TypeEntry {
 interface PendingObj {
   obj: ObjType;
   node: TypeNode & { kind: "TObject" };
+  mod: ModuleScope;
 }
 
 // A call in the top-level code; done is Cx.topDone at the call
 export interface TopCall {
-  callee: string;
+  callee: FuncSym;
   pos: number;
   done: number;
 }

@@ -192,7 +192,7 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
       // Bodies are checked after all top-level statements
       return env;
     case "TypeDecl":
-      // Resolved before the statements are checked (declareTypes)
+      // Resolved before the statements are checked (resolveTypes)
       return env;
     case "ExprStmt": {
       const r = checkExpr(cx, s.expr, env, true);

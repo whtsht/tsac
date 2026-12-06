@@ -113,11 +113,11 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     return errorResult();
   }
   const fn = b.fn;
-  if (cx.func === undefined) cx.topCalls.push({ callee: fn.name, pos: e.pos, done: cx.topDone });
+  if (cx.func === undefined) cx.topCalls.push({ callee: fn, pos: e.pos, done: cx.topDone });
   else {
     const calls = cx.calls.get(cx.func);
-    if (calls === undefined) cx.calls.set(cx.func, [fn.name]);
-    else calls.push(fn.name);
+    if (calls === undefined) cx.calls.set(cx.func, [fn.cname]);
+    else calls.push(fn.cname);
   }
   if (e.args.length !== fn.params.length) {
     report(cx, e.pos, "Expected " + fn.params.length + " arguments, but got " + e.args.length + ".");

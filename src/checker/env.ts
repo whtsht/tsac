@@ -25,7 +25,7 @@ import {
   union,
 } from "../types.ts";
 import { ALIAS_LEVELS, Cx, Env, NO_NARROWING, report } from "./context.ts";
-import { isConstantSym, lookup } from "./names.ts";
+import { isConstantName, lookup } from "./names.ts";
 
 export function newEnv(): Env {
   return { dead: false, vars: new Map(), sound: new Map() };
@@ -293,7 +293,7 @@ export function narrowRef(cx: Cx, e: Expr, env: Env): Ref | undefined {
     key: varKey(sym),
     sym: sym,
     declared: sym.declared,
-    constant: isConstantSym(cx, sym),
+    constant: u.kind === "Ident" && isConstantName(cx, u.name, sym),
     base: undefined,
     prop: undefined,
   };
@@ -370,7 +370,7 @@ function indexName(cx: Cx, e: Expr): string | undefined {
   const sym = refSym(cx, e);
   if (sym === undefined) return undefined;
   if (sym.isConst && sym.keyName !== undefined) return sym.keyName;
-  if (isConstantSym(cx, sym)) return "#" + sym.id;
+  if (isConstantName(cx, e.name, sym)) return "#" + sym.id;
   return undefined;
 }
 

@@ -15,6 +15,8 @@
 //     // error: <text that must appear in tsac's diagnostics>
 //     // tsc: accept | reject   (whether `deno check` accepts the file; verified)
 //   "tsc: accept" marks a restriction of the tsac subset; "tsc: reject" marks an error tsc also reports.
+// A subdirectory of these directories is one test of a program with several modules; its main.ts is the
+// entry module (and holds the headers of a reject test).
 
 const root = new URL("..", import.meta.url).pathname;
 const outDir = root + "out/tests/";
@@ -41,6 +43,7 @@ function listTests(dir: string): string[] {
   try {
     for (const e of Deno.readDirSync(root + dir)) {
       if (e.isFile && e.name.endsWith(".ts")) files.push(dir + "/" + e.name);
+      if (e.isDirectory) files.push(dir + "/" + e.name + "/main.ts");
     }
   } catch {
     return [];

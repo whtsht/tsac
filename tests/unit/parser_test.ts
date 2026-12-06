@@ -58,9 +58,11 @@ function ex(e: Expr): string {
 function st(s: Stmt): string {
   switch (s.kind) {
     case "VarDecl":
-      return "(" + s.decl + " " + s.name + (s.type ? ":" + ty(s.type) : "") + " " + ex(s.init) + ")";
+      return "(" + (s.exported ? "export " : "") + s.decl + " " + s.name + (s.type ? ":" + ty(s.type) : "") +
+        " " + ex(s.init) + ")";
     case "FuncDecl":
-      return "(function " + s.name + " (" + s.params.map((p) => p.name + ":" + ty(p.type)).join(" ") + "):" +
+      return "(" + (s.exported ? "export " : "") + "function " + s.name + " (" +
+        s.params.map((p) => p.name + ":" + ty(p.type)).join(" ") + "):" +
         ty(s.ret) + " " + s.body.map(st).join(" ") + ")";
     case "ExprStmt":
       return ex(s.expr);
@@ -86,7 +88,8 @@ function st(s: Stmt): string {
     case "Block":
       return "{" + s.body.map(st).join(" ") + "}";
     case "TypeDecl":
-      return "(" + (s.isInterface ? "interface" : "type") + " " + s.name + " " + ty(s.type) + ")";
+      return "(" + (s.exported ? "export " : "") + (s.isInterface ? "interface" : "type") + " " + s.name +
+        " " + ty(s.type) + ")";
     case "Empty":
       return "(empty)";
     case "Switch":
@@ -101,14 +104,17 @@ function st(s: Stmt): string {
 
 function p(src: string): string {
   const diags: Diag[] = [];
-  const prog = parse(src, diags);
+  const prog = parse(src, 0, diags);
   if (diags.length > 0) return "ERROR: " + diags.map((d) => d.message).join("; ");
-  return prog.body.map(st).join("\n");
+  const imports = prog.imports.map((d) =>
+    "(import " + d.names.map((n) => n.name).join(" ") + " " + d.from + ")"
+  );
+  return imports.concat(prog.body.map(st)).join("\n");
 }
 
 function rejects(src: string): boolean {
   const diags: Diag[] = [];
-  parse(src, diags);
+  parse(src, 0, diags);
   return diags.length > 0;
 }
 
@@ -277,4 +283,45 @@ Deno.test("type syntax", () => {
   assertEquals(rejects("let a: null = b;"), true);
   assertEquals(rejects("let a: Array<number> = b;"), true);
   assertEquals(p('type K = "a" | 1 | -2 | true;'), '(type K ("a"|1|-2|true))');
+});
+
+Deno.test("named imports and exported declarations", () => {
+  assertEquals(
+    p('import { a, b, } from "./m.ts";\nimport {} from "../n.ts";\nexport const x = a;'),
+    "(import a b ./m.ts)\n(import  ../n.ts)\n(export const x a)",
+  );
+  assertEquals(p("export function f(): void {}"), "(export function f ():void )");
+  assertEquals(
+    p("export interface I { n: number }\nexport type T = I;"),
+    "(export interface I {n:number})\n(export type T I)",
+  );
+  for (
+    const src of [
+      'import x from "./m.ts";',
+      'import * as m from "./m.ts";',
+      'import { a as b } from "./m.ts";',
+      'import type { A } from "./m.ts";',
+      'import { type A } from "./m.ts";',
+      'import "./m.ts";',
+      "import { a } from m;",
+      'import { a } "./m.ts";',
+      'function f(): void { import { a } from "./m.ts"; }',
+      "export let x = 1;",
+      "export { a };",
+      "export default 1;",
+      "export * from './m.ts';",
+      "function f(): void { export const x = 1; }",
+    ]
+  ) {
+    assertEquals(rejects(src), true, src);
+  }
+});
+
+Deno.test("positions are offset by the base of the file", () => {
+  const diags: Diag[] = [];
+  const prog = parse("let x = 1;", 100, diags);
+  const s = prog.body[0];
+  assertEquals(s !== undefined && s.kind === "VarDecl" ? [s.pos, s.end] : [], [100, 109]);
+  parse("let y = #;", 200, diags);
+  assertEquals(diags.map((d) => d.pos), [208]);
 });

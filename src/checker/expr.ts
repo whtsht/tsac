@@ -40,7 +40,7 @@ import {
 import { trustedVarType } from "./env.ts";
 import { checkArrayLit, checkObjectLit } from "./literal.ts";
 import { checkNew } from "./map.ts";
-import { lookup } from "./names.ts";
+import { isImported, lookup } from "./names.ts";
 import { invarianceNote, resolveType } from "./resolve.ts";
 
 function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
@@ -63,6 +63,15 @@ function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
     return errorResult();
   }
   const sym = b.sym;
+  if (!sym.ready && isImported(cx, name)) {
+    report(
+      cx,
+      pos,
+      "'" + name + "' is read before the module that declares it has been evaluated (JavaScript throws a " +
+        "ReferenceError; in an import cycle, a module can be evaluated before a module it imports)",
+    );
+    return errorResult();
+  }
   if (!sym.ready) {
     report(cx, pos, "Block-scoped variable '" + name + "' used before its declaration.");
     return errorResult();

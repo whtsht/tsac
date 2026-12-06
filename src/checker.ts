@@ -20,19 +20,24 @@
 // narrows x), but only references it considers constant: `const` variables, and parameters and `let`
 // variables that are never assigned. Whether a variable is assigned anywhere is known only after the
 // whole program is seen, so the checker runs twice: the first pass collects assigned variables.
+//
+// The modules of a program are checked together. The top-level code of the modules runs in the order in
+// which JavaScript evaluates them (see evaluationOrder), which depends on the import declarations that
+// TypeScript keeps: the first pass also finds those.
 
 import { FuncDecl, Stmt } from "./ast.ts";
 import { Diag } from "./diag.ts";
+import { evaluationOrder, Module } from "./modules.ts";
 import { TFunc, TProgram, TStmt, VarSym } from "./tir.ts";
 import { Type, typeEquals, UNDEFINED } from "./types.ts";
 import { acceptsUndefined } from "./checker/call.ts";
-import { Cx, report, Scope, TopCall } from "./checker/context.ts";
+import { Cx, ModuleScope, report, Scope, TopCall } from "./checker/context.ts";
 import { newEnv } from "./checker/env.ts";
 import { newVarSym, predeclare } from "./checker/names.ts";
-import { declareTypes, resolveType } from "./checker/resolve.ts";
+import { registerTypes, resolveType, resolveTypes } from "./checker/resolve.ts";
 import { checkStmt } from "./checker/stmt.ts";
 
-function declareFunction(cx: Cx, top: Scope, f: FuncDecl): void {
+function declareFunction(cx: Cx, top: Scope, f: FuncDecl, cname: string): void {
   if (top.names.has(f.name)) {
     report(cx, f.pos, "Duplicate identifier '" + f.name + "'.");
     return;
@@ -49,7 +54,7 @@ function declareFunction(cx: Cx, top: Scope, f: FuncDecl): void {
   }
   let ret: Type | undefined = undefined;
   if (!(f.ret.kind === "TPrim" && f.ret.name === "void")) ret = resolveType(cx, f.ret);
-  top.names.set(f.name, { k: "func", fn: { name: f.name, params: params, ret: ret, cname: "f_" + f.name } });
+  top.names.set(f.name, { k: "func", fn: { name: f.name, params: params, ret: ret, cname: cname } });
 }
 
 function hasReturn(stmts: Stmt[]): boolean {
@@ -88,7 +93,7 @@ function checkFunctionBody(cx: Cx, top: Scope, f: FuncDecl): TFunc | undefined {
   const scope: Scope = { names: new Map(), parent: top };
   for (const p of fn.params) scope.names.set(p.name, { k: "var", sym: p });
   cx.scope = scope;
-  cx.func = f.name;
+  cx.func = fn.cname;
   cx.ret = fn.ret;
   predeclare(cx, scope, f.body, false);
   const body: TStmt[] = [];
@@ -121,19 +126,84 @@ function checkFunctionBody(cx: Cx, top: Scope, f: FuncDecl): TFunc | undefined {
   return { sym: fn, body: body };
 }
 
-export function check(stmts: Stmt[], diags: Diag[]): TProgram {
-  // The first pass only collects the assigned variables; its diagnostics and IR are discarded
+export function check(modules: Module[], diags: Diag[]): TProgram {
+  // The first pass checks the modules in the order of evaluation that all import declarations would
+  // give; its diagnostics and IR are discarded
+  const all: boolean[][] = [];
+  for (const m of modules) {
+    const row: boolean[] = [];
+    for (let j = 0; j < m.prog.imports.length; j++) row.push(true);
+    all.push(row);
+  }
   const assigned = new Map<string, boolean>();
-  checkProgram(stmts, [], assigned, 1);
-  return checkProgram(stmts, diags, assigned, 0);
+  const allOrder = evaluationOrder(modules, all);
+  const first = checkProgram(modules, allOrder, allOrder.length, [], assigned, 1).scopes;
+  // TypeScript and Deno remove an import declaration none of whose names is referenced as a value, so
+  // that it does not cause the module to be evaluated. A declaration without names is kept.
+  const kept: boolean[][] = [];
+  for (let i = 0; i < modules.length; i++) {
+    const m = modules[i];
+    const scope = first[i];
+    const row: boolean[] = [];
+    if (m !== undefined && scope !== undefined) {
+      for (let j = 0; j < m.prog.imports.length; j++) {
+        const d = m.prog.imports[j];
+        row.push(d !== undefined && (d.names.length === 0 || scope.used.has(j)));
+      }
+    }
+    kept.push(row);
+  }
+  // Modules that are not evaluated are still checked, after the others
+  const order = evaluationOrder(modules, kept);
+  const evaluated = order.length;
+  const seen = new Map<number, boolean>();
+  for (const i of order) seen.set(i, true);
+  for (const i of allOrder) {
+    if (!seen.has(i)) order.push(i);
+  }
+  return checkProgram(modules, order, evaluated, diags, assigned, 0).prog;
 }
 
-function checkProgram(stmts: Stmt[], diags: Diag[], assigned: Map<string, boolean>, dry: number): TProgram {
-  const top: Scope = { names: new Map(), parent: undefined };
+function enter(cx: Cx, scope: ModuleScope): void {
+  cx.mod = scope;
+  cx.scope = scope.top;
+}
+
+// scopes holds the scopes of the modules by module index
+interface PassResult {
+  prog: TProgram;
+  scopes: ModuleScope[];
+}
+
+// Checks the modules in the given order; the top-level code of the first `evaluated` of them forms the
+// main program
+function checkProgram(
+  modules: Module[],
+  order: number[],
+  evaluated: number,
+  diags: Diag[],
+  assigned: Map<string, boolean>,
+  dry: number,
+): PassResult {
+  const scopes: ModuleScope[] = [];
+  for (let i = 0; i < modules.length; i++) {
+    scopes.push({
+      top: { names: new Map(), parent: undefined },
+      types: new Map(),
+      imports: new Map(),
+      used: new Map(),
+    });
+  }
+  const main: TStmt[] = [];
+  const funcs: TFunc[] = [];
+  const globals: VarSym[] = [];
+  const entry = scopes[0];
+  if (entry === undefined) return { prog: { funcs: funcs, main: main, globals: globals }, scopes: scopes };
   const cx: Cx = {
     diags: diags,
     dry: dry,
-    scope: top,
+    mod: entry,
+    scope: entry.top,
     loops: [],
     func: undefined,
     topOrder: new Map(),
@@ -144,39 +214,144 @@ function checkProgram(stmts: Stmt[], diags: Diag[], assigned: Map<string, boolea
     ret: undefined,
     nextId: 0,
     assigned: assigned,
-    types: new Map(),
     pending: [],
     nextObjId: 0,
     arrayDepth: 0,
     invalidations: 0,
   };
-  declareTypes(cx, stmts);
-  for (const s of stmts) {
-    if (s.kind === "FuncDecl") declareFunction(cx, top, s);
+  for (const i of order) {
+    const m = modules[i];
+    const scope = scopes[i];
+    if (m === undefined || scope === undefined) continue;
+    enter(cx, scope);
+    registerTypes(cx, m.prog.body);
   }
-  predeclare(cx, top, stmts, true);
-  const main: TStmt[] = [];
-  let env = newEnv();
-  for (const s of stmts) env = checkStmt(cx, s, env, main);
-  const funcs: TFunc[] = [];
-  for (const s of stmts) {
-    if (s.kind !== "FuncDecl") continue;
-    const f = checkFunctionBody(cx, top, s);
-    if (f !== undefined) funcs.push(f);
+  for (const i of order) importNames(cx, modules, scopes, i);
+  for (const i of order) {
+    const scope = scopes[i];
+    if (scope === undefined) continue;
+    enter(cx, scope);
+    resolveTypes(cx);
+  }
+  // Top-level variables are numbered in the order of evaluation (Cx.topOrder)
+  for (const i of order) {
+    const m = modules[i];
+    const scope = scopes[i];
+    if (m === undefined || scope === undefined) continue;
+    enter(cx, scope);
+    for (const s of m.prog.body) {
+      if (s.kind === "FuncDecl") declareFunction(cx, scope.top, s, "f" + i + "_" + s.name);
+    }
+    predeclare(cx, scope.top, m.prog.body, true);
+  }
+  for (const i of order) importValues(modules, scopes, i);
+  let n = 0;
+  for (const i of order) {
+    const m = modules[i];
+    const scope = scopes[i];
+    if (m === undefined || scope === undefined) continue;
+    enter(cx, scope);
+    const stmts: TStmt[] = [];
+    let env = newEnv();
+    for (const s of m.prog.body) env = checkStmt(cx, s, env, stmts);
+    if (n < evaluated) {
+      for (const s of stmts) main.push(s);
+    }
+    n += 1;
+  }
+  for (const i of order) {
+    const m = modules[i];
+    const scope = scopes[i];
+    if (m === undefined || scope === undefined) continue;
+    enter(cx, scope);
+    for (const s of m.prog.body) {
+      if (s.kind !== "FuncDecl") continue;
+      const f = checkFunctionBody(cx, scope.top, s);
+      if (f !== undefined) funcs.push(f);
+    }
   }
   checkTopLevelCalls(cx);
-  const globals: VarSym[] = [];
-  for (const b of top.names.values()) {
-    if (b.k === "var" && b.sym.global) globals.push(b.sym);
+  for (const scope of scopes) {
+    for (const [name, b] of scope.top.names) {
+      if (b.k === "var" && b.sym.global && !scope.imports.has(name)) globals.push(b.sym);
+    }
   }
-  return { funcs: funcs, main: main, globals: globals };
+  return { prog: { funcs: funcs, main: main, globals: globals }, scopes: scopes };
+}
+
+// Whether stmts declare name at the top level, as a type if types is true and as a value otherwise;
+// only exported declarations count if exportedOnly is true
+function declares(stmts: Stmt[], name: string, types: boolean, exportedOnly: boolean): boolean {
+  for (const s of stmts) {
+    if (s.kind !== "TypeDecl" && s.kind !== "FuncDecl" && s.kind !== "VarDecl") continue;
+    if (s.name !== name || (s.kind === "TypeDecl") !== types) continue;
+    if (!exportedOnly || s.exported) return true;
+  }
+  return false;
+}
+
+// Checks the import declarations of module i, records the imported names and registers the imported
+// types. The imported values are registered by importValues once they are declared.
+function importNames(cx: Cx, modules: Module[], scopes: ModuleScope[], i: number): void {
+  const m = modules[i];
+  const scope = scopes[i];
+  if (m === undefined || scope === undefined) return;
+  enter(cx, scope);
+  for (let j = 0; j < m.prog.imports.length; j++) {
+    const d = m.prog.imports[j];
+    const target = modules[m.deps[j] ?? -1];
+    const targetScope = scopes[m.deps[j] ?? -1];
+    if (d === undefined || target === undefined || targetScope === undefined) continue;
+    const from = target.prog.body;
+    for (const n of d.names) {
+      if (declares(m.prog.body, n.name, true, false) || declares(m.prog.body, n.name, false, false)) {
+        report(cx, n.pos, "Import declaration conflicts with local declaration of '" + n.name + "'.");
+        continue;
+      }
+      if (scope.imports.has(n.name)) {
+        report(cx, n.pos, "Duplicate identifier '" + n.name + "'.");
+        continue;
+      }
+      const isType = declares(from, n.name, true, true);
+      if (!isType && !declares(from, n.name, false, true)) {
+        const declared = declares(from, n.name, true, false) || declares(from, n.name, false, false);
+        report(
+          cx,
+          n.pos,
+          "Module '\"" + d.from + "\"' " +
+            (declared
+              ? "declares '" + n.name + "' locally, but it is not exported."
+              : "has no exported member '" + n.name + "'."),
+        );
+        continue;
+      }
+      scope.imports.set(n.name, j);
+      const entry = isType ? targetScope.types.get(n.name) : undefined;
+      if (entry !== undefined) scope.types.set(n.name, entry);
+    }
+  }
+}
+
+function importValues(modules: Module[], scopes: ModuleScope[], i: number): void {
+  const m = modules[i];
+  const scope = scopes[i];
+  if (m === undefined || scope === undefined) return;
+  for (const [name, j] of scope.imports) {
+    const d = m.deps[j] ?? -1;
+    const target = modules[d];
+    const targetScope = scopes[d];
+    if (target === undefined || targetScope === undefined) continue;
+    const b = targetScope.top.names.get(name);
+    if (b !== undefined && declares(target.prog.body, name, false, true)) scope.top.names.set(name, b);
+  }
 }
 
 // tsc does not report a call from the top-level code to a function that reads a top-level const
 // whose declaration has not run yet; JavaScript then throws a ReferenceError (TDZ). tsac rejects
 // the call instead: every top-level variable that the callee reads, directly or through the
 // functions it calls, must be declared before the call. Top-level declarations are not inside
-// loops or conditions, so a call after a declaration in the source runs after it.
+// loops or conditions, and the top-level code of each module runs once in the order of evaluation,
+// so a call checked after a declaration runs after it.
 function checkTopLevelCalls(cx: Cx): void {
   const reported = new Map<number, boolean>();
   for (const c of cx.topCalls) {
@@ -187,16 +362,16 @@ function checkTopLevelCalls(cx: Cx): void {
     report(
       cx,
       c.pos,
-      "'" + c.callee + "' can read '" + v.name + "' before its declaration has run (JavaScript throws a " +
-        "ReferenceError); tsac requires the declaration to come before the call",
+      "'" + c.callee.name + "' can read '" + v.name + "' before its declaration has run (JavaScript throws " +
+        "a ReferenceError); tsac requires the declaration to run before the call",
     );
   }
 }
 
 function readBeforeDeclaration(cx: Cx, c: TopCall): VarSym | undefined {
   const seen = new Map<string, boolean>();
-  seen.set(c.callee, true);
-  const work = [c.callee];
+  seen.set(c.callee.cname, true);
+  const work = [c.callee.cname];
   for (let i = 0; i < work.length; i++) {
     const f = work[i];
     if (f === undefined) break;

@@ -9,6 +9,8 @@ import {
   Expr,
   ForOfBinding,
   FuncDecl,
+  ImportDecl,
+  ImportName,
   Param,
   Program,
   PropInit,
@@ -747,7 +749,16 @@ function parseVarDecl(st: ParseState): VarDecl {
   if (!st.failed && isPunct(st, ",")) {
     err(st, cur(st).pos, "declaring multiple variables in one declaration is not supported");
   }
-  return { kind: "VarDecl", decl: decl, name: name, type: type, init: init, pos: kw.pos, end: prevEnd(st) };
+  return {
+    kind: "VarDecl",
+    decl: decl,
+    name: name,
+    type: type,
+    init: init,
+    exported: false,
+    pos: kw.pos,
+    end: prevEnd(st),
+  };
 }
 
 // Body of if/while/for. JavaScript syntax forbids a declaration as the direct body.
@@ -809,7 +820,7 @@ function parseFunction(st: ParseState): FuncDecl {
   st.inFunction = false;
   st.loopDepth = savedLoop;
   st.switchDepth = savedSwitch;
-  return { kind: "FuncDecl", name: name, params: params, ret: ret, body: body, pos: pos };
+  return { kind: "FuncDecl", name: name, params: params, ret: ret, body: body, exported: false, pos: pos };
 }
 
 function parseLoopBody(st: ParseState): Stmt {
@@ -1109,23 +1120,102 @@ function parseTypeDecl(st: ParseState): TypeDecl {
     if (!st.failed) type = parseType(st);
     expectSemicolon(st);
   }
-  return { kind: "TypeDecl", isInterface: isInterface, name: name, type: type, pos: namePos };
+  return {
+    kind: "TypeDecl",
+    isInterface: isInterface,
+    name: name,
+    type: type,
+    exported: false,
+    pos: namePos,
+  };
 }
 
-export function parse(src: string, diags: Diag[]): Program {
+// `import { a, b } from "./m.ts";`. Precondition: the current token is `import`.
+function parseImport(st: ParseState): ImportDecl {
+  const pos = cur(st).pos;
+  st.i += 1;
+  if (isKeyword(st, "type")) err(st, cur(st).pos, "type-only imports are not supported");
+  if (!st.failed && !isPunct(st, "{")) {
+    err(st, cur(st).pos, 'only named imports are supported (import { a } from "./m.ts";)');
+  }
+  if (!st.failed) st.i += 1;
+  const names: ImportName[] = [];
+  while (!st.failed && !isPunct(st, "}")) {
+    const t = cur(st);
+    if (t.kind === "ident" && t.text === "type" && next(st).kind === "ident") {
+      err(st, t.pos, "type-only imports are not supported");
+    }
+    const name = bindingName(st);
+    if (!st.failed && isKeyword(st, "as")) err(st, cur(st).pos, "renaming imports (as) is not supported");
+    names.push({ name: name, pos: t.pos });
+    if (!isPunct(st, "}")) expectPunct(st, ",");
+  }
+  expectPunct(st, "}");
+  if (!st.failed && !isKeyword(st, "from")) {
+    err(st, cur(st).pos, "expected 'from' but found " + describe(cur(st)));
+  }
+  if (!st.failed) st.i += 1;
+  const spec = cur(st);
+  if (!st.failed && spec.kind !== "str") {
+    err(st, spec.pos, "expected a module specifier string but found " + describe(spec));
+  }
+  if (!st.failed) st.i += 1;
+  expectSemicolon(st);
+  return { names: names, from: spec.value, fromPos: spec.pos, pos: pos };
+}
+
+// `export` followed by a function, const, interface or type declaration. Precondition: the current
+// token is `export`.
+function parseExport(st: ParseState): Stmt {
+  const pos = cur(st).pos;
+  st.i += 1;
+  const t = cur(st);
+  const isDecl = t.kind === "ident" &&
+    (t.text === "function" || t.text === "const" ||
+      ((t.text === "interface" || t.text === "type") && next(st).kind === "ident"));
+  if (!isDecl) {
+    if (isKeyword(st, "let")) {
+      err(st, t.pos, "exporting a 'let' variable is not supported");
+    } else {
+      err(st, t.pos, "'export' is only supported before a function, const, interface or type declaration");
+    }
+    return { kind: "Empty", pos: pos };
+  }
+  const s = parseStatement(st, true);
+  if (s.kind === "FuncDecl" || s.kind === "VarDecl" || s.kind === "TypeDecl") s.exported = true;
+  return s;
+}
+
+// Parses one module. Positions in the result and in the diagnostics are offsets in the source plus
+// base (see SourceFile).
+export function parse(src: string, base: number, diags: Diag[]): Program {
+  const before = diags.length;
   const toks = tokenize(src, diags);
+  for (const t of toks) {
+    t.pos += base;
+    t.end += base;
+  }
+  for (let i = before; i < diags.length; i++) {
+    const d = diags[i];
+    if (d !== undefined) d.pos += base;
+  }
   const st: ParseState = {
     toks: toks,
     i: 0,
     diags: diags,
-    failed: diags.length > 0,
+    failed: diags.length > before,
     loopDepth: 0,
     switchDepth: 0,
     inFunction: false,
   };
+  const imports: ImportDecl[] = [];
   const body: Stmt[] = [];
   while (!st.failed && cur(st).kind !== "eof") {
-    body.push(parseStatement(st, true));
+    if (isKeyword(st, "import")) {
+      const d = parseImport(st);
+      if (!st.failed) imports.push(d);
+    } else if (isKeyword(st, "export")) body.push(parseExport(st));
+    else body.push(parseStatement(st, true));
   }
-  return { body: body };
+  return { imports: imports, body: body };
 }

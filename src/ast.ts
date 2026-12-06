@@ -77,6 +77,8 @@ export interface VarDecl {
   name: string;
   type: TypeNode | undefined;
   init: Expr;
+  // Whether the declaration has the `export` modifier (only at the top level of a module)
+  exported: boolean;
   pos: number;
   // End offset of the declaration including its initializer (used to detect use before declaration)
   end: number;
@@ -94,6 +96,7 @@ export interface FuncDecl {
   params: Param[];
   ret: TypeNode;
   body: Stmt[];
+  exported: boolean;
   pos: number;
 }
 
@@ -103,6 +106,7 @@ export interface TypeDecl {
   isInterface: boolean;
   name: string;
   type: TypeNode;
+  exported: boolean;
   pos: number;
 }
 
@@ -141,6 +145,20 @@ export interface SwitchClause {
   pos: number;
 }
 
+// `import { a, b } from "./m.ts";` (from is the module specifier as written)
+export interface ImportDecl {
+  names: ImportName[];
+  from: string;
+  fromPos: number;
+  pos: number;
+}
+
+export interface ImportName {
+  name: string;
+  pos: number;
+}
+
 export interface Program {
+  imports: ImportDecl[];
   body: Stmt[];
 }

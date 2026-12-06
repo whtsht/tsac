@@ -4,14 +4,30 @@ import { Stmt } from "../ast.ts";
 import { VarSym } from "../tir.ts";
 import { Binding, Cx, NEVER, report, Scope } from "./context.ts";
 
+// Finds the binding of name. A reference to an imported binding marks its import declaration as
+// used (ModuleScope.used).
 export function lookup(cx: Cx, name: string): Binding | undefined {
   let s: Scope | undefined = cx.scope;
   while (s !== undefined) {
     const b = s.names.get(name);
-    if (b !== undefined) return b;
+    if (b !== undefined) {
+      const decl = s.parent === undefined ? cx.mod.imports.get(name) : undefined;
+      if (decl !== undefined) cx.mod.used.set(decl, true);
+      return b;
+    }
     s = s.parent;
   }
   return undefined;
+}
+
+// Whether name refers to a binding that the current module imports
+export function isImported(cx: Cx, name: string): boolean {
+  let s: Scope | undefined = cx.scope;
+  while (s !== undefined) {
+    if (s.names.has(name)) return s.parent === undefined && cx.mod.imports.has(name);
+    s = s.parent;
+  }
+  return false;
 }
 
 export function newVarSym(
@@ -39,8 +55,14 @@ export function newVarSym(
 }
 
 // tsc's isConstantVariable, or a parameter or `let` variable for which isSymbolAssigned is false
-export function isConstantSym(cx: Cx, sym: VarSym): boolean {
+function isConstantSym(cx: Cx, sym: VarSym): boolean {
   return sym.isConst || !cx.assigned.has("" + sym.declPos);
+}
+
+// tsc's isConstantReference for an identifier name that refers to sym. tsc resolves the identifier to
+// the symbol of the import declaration when the name is imported, which is not a constant variable.
+export function isConstantName(cx: Cx, name: string, sym: VarSym): boolean {
+  return isConstantSym(cx, sym) && !isImported(cx, name);
 }
 
 // Block-scoped declarations are visible in the whole block, so they are registered before the

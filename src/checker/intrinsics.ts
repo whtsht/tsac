@@ -1,5 +1,5 @@
 // Intrinsic functions: the functions of src/sys.ts that depend on Deno. tsac compiles a function marked
-// `// @tsac-intrinsic` into a call to a runtime function (runtime/tsac.c, "Host operations") that
+// `// @tsac-intrinsic` into a call to a runtime function (runtime/tsac.h, "Host operations") that
 // behaves as the body does under `deno run -A`. The declaration is accepted only if its tokens from
 // `function` to the closing brace equal those of the declaration below with the same name, so each
 // runtime function implements a known body. tsac does not parse the body; tsc checks it.

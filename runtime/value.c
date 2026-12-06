@@ -1,0 +1,97 @@
+// tsac runtime: tagged values and the checks of `as`
+#include "internal.h"
+
+bool tsac_val_eq(TsValue a, TsValue b) {
+  if (a.tag != b.tag) return false;
+  switch (a.tag) {
+  case TSAC_TAG_UNDEFINED:
+    return true;
+  case TSAC_TAG_NUMBER:
+    return a.u.num == b.u.num;
+  case TSAC_TAG_BOOLEAN:
+    return a.u.boolean == b.u.boolean;
+  case TSAC_TAG_STRING:
+    return tsac_str_eq(a.u.str, b.u.str);
+  case TSAC_TAG_OBJECT:
+    return a.u.obj == b.u.obj;
+  case TSAC_TAG_MAP:
+    return a.u.map == b.u.map;
+  default:
+    return a.u.arr == b.u.arr;
+  }
+}
+
+static TsString str_undefined = {9, {'u', 'n', 'd', 'e', 'f', 'i', 'n', 'e', 'd'}};
+static TsString str_number = {6, {'n', 'u', 'm', 'b', 'e', 'r'}};
+static TsString str_boolean = {7, {'b', 'o', 'o', 'l', 'e', 'a', 'n'}};
+static TsString str_string = {6, {'s', 't', 'r', 'i', 'n', 'g'}};
+static TsString str_object = {6, {'o', 'b', 'j', 'e', 'c', 't'}};
+
+TsString *tsac_typeof(TsValue v) {
+  switch (v.tag) {
+  case TSAC_TAG_UNDEFINED:
+    return &str_undefined;
+  case TSAC_TAG_NUMBER:
+    return &str_number;
+  case TSAC_TAG_BOOLEAN:
+    return &str_boolean;
+  case TSAC_TAG_STRING:
+    return &str_string;
+  default:
+    return &str_object;
+  }
+}
+
+static _Noreturn void cast_failed(const char *actual, const char *actual_suffix, const char *target) {
+  char msg[512];
+  snprintf(msg, sizeof msg, "'as' failed: a value of type '%s%s' is not of type '%s'", actual, actual_suffix,
+           target);
+  tsac_throw("TypeError", msg);
+}
+
+static _Noreturn void array_cast_failed(TsArray *a, const char *target) {
+  // The type text of an array of a union is written with parentheses, as tsc writes it
+  if (strchr(a->elem_type, '|') != NULL) {
+    char actual[256];
+    snprintf(actual, sizeof actual, "(%s)", a->elem_type);
+    cast_failed(actual, "[]", target);
+  }
+  cast_failed(a->elem_type, "[]", target);
+}
+
+static void check_arr(TsArray *a, const char *arr_type, const char *target) {
+  if (arr_type != NULL && strcmp(a->elem_type, arr_type) != 0) array_cast_failed(a, target);
+}
+
+TsValue tsac_check_val(TsValue v, uint32_t tags, const char *arr_type, const char *target) {
+  if ((tags & (1u << v.tag)) == 0) {
+    if (v.tag == TSAC_TAG_ARRAY) array_cast_failed(v.u.arr, target);
+    TsString *name = tsac_typeof(v);
+    char actual[16];
+    for (uint32_t i = 0; i < name->len; i++) actual[i] = (char)name->data[i];
+    actual[name->len] = '\0';
+    cast_failed(actual, "", target);
+  }
+  if (v.tag == TSAC_TAG_ARRAY) check_arr(v.u.arr, arr_type, target);
+  return v;
+}
+
+TsArray *tsac_check_arr(TsArray *a, const char *arr_type, const char *target) {
+  check_arr(a, arr_type, target);
+  return a;
+}
+
+TsString *tsac_str_from_val(TsValue v) {
+  switch (v.tag) {
+  case TSAC_TAG_UNDEFINED:
+    return &str_undefined;
+  case TSAC_TAG_NUMBER:
+    return tsac_str_from_num(v.u.num);
+  case TSAC_TAG_BOOLEAN:
+    return tsac_str_from_bool(v.u.boolean);
+  case TSAC_TAG_STRING:
+    return v.u.str;
+  default:
+    tsac_internal_error("string conversion of an array, an object or a map");
+  }
+}

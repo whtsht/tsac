@@ -94,7 +94,6 @@ const RESERVED: string[] = [
 
 // Keywords reported as unsupported when they appear in an expression
 const UNSUPPORTED_EXPR_KEYWORDS: string[] = [
-  "null",
   "this",
   "super",
   "function",
@@ -247,8 +246,8 @@ function parsePrimaryType(st: ParseState): TypeNode {
   if (t.kind === "ident") {
     const n = t.text;
     if (
-      n === "number" || n === "string" || n === "boolean" || n === "undefined" || n === "void" ||
-      n === "unknown" || n === "any"
+      n === "number" || n === "string" || n === "boolean" || n === "undefined" || n === "null" ||
+      n === "void" || n === "unknown" || n === "any"
     ) {
       st.i += 1;
       return { kind: "TPrim", name: n, pos: t.pos };
@@ -664,6 +663,10 @@ function parsePrimary(st: ParseState): Expr {
     if (t.text === "true" || t.text === "false") {
       st.i += 1;
       return { kind: "Bool", value: t.text === "true", pos: t.pos };
+    }
+    if (t.text === "null") {
+      st.i += 1;
+      return { kind: "Null", pos: t.pos };
     }
     if (t.text === "new") return parseNew(st);
     if (UNSUPPORTED_EXPR_KEYWORDS.includes(t.text)) {

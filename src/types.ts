@@ -28,10 +28,11 @@ export type Member =
   | { k: "arr"; elem: Type }
   | { k: "map"; key: Type; value: Type }
   | { k: "obj"; obj: ObjType }
+  | { k: "null" }
   | { k: "undef" }
   | { k: "unknown" };
 
-export type MemberKind = "num" | "bool" | "str" | "arr" | "map" | "obj" | "undef" | "unknown";
+export type MemberKind = "num" | "bool" | "str" | "arr" | "map" | "obj" | "null" | "undef" | "unknown";
 
 export type Type = Member[];
 
@@ -215,7 +216,7 @@ export function isLiteralTypeTsc(t: Type): boolean {
 }
 
 function isUnitMember(m: Member): boolean {
-  return m.k === "bool" || m.k === "undef" || isLiteralMember(m);
+  return m.k === "bool" || m.k === "null" || m.k === "undef" || isLiteralMember(m);
 }
 
 // tsc's isDiscriminantProperty for the declared type t of a reference: t is a union, and among its
@@ -327,6 +328,7 @@ export function strLit(v: string): Type {
 }
 
 export const UNDEFINED: Type = [{ k: "undef" }];
+export const NULL: Type = [{ k: "null" }];
 export const UNKNOWN: Type = [{ k: "unknown" }];
 
 export const TYPEOF_RESULT: Type = [
@@ -377,8 +379,9 @@ function memberOrder(m: Member): number {
   if (m.k === "arr") return 6;
   if (m.k === "map") return 7;
   if (m.k === "obj") return 8;
-  if (m.k === "undef") return 9;
-  return 10;
+  if (m.k === "null") return 9;
+  if (m.k === "undef") return 10;
+  return 11;
 }
 
 function memberEquals(a: Member, b: Member): boolean {
@@ -388,7 +391,7 @@ function memberEquals(a: Member, b: Member): boolean {
   if (a.k === "arr" && b.k === "arr") return typeEquals(a.elem, b.elem);
   if (a.k === "map" && b.k === "map") return typeEquals(a.key, b.key) && typeEquals(a.value, b.value);
   if (a.k === "obj" && b.k === "obj") return objRelated(a.obj, b.obj, "same");
-  return a.k === b.k && (a.k === "undef" || a.k === "unknown");
+  return a.k === b.k && (a.k === "null" || a.k === "undef" || a.k === "unknown");
 }
 
 function isBaseMember(m: Member): boolean {
@@ -498,7 +501,7 @@ export function hasMember(t: Type, k: MemberKind): boolean {
 }
 
 // tsc's getNonNullableType
-export function removeUndefined(t: Type): Type {
+export function removeNullish(t: Type): Type {
   const out: Member[] = [];
   for (const m of t) {
     if (m.k !== "undef") out.push(m);
@@ -515,6 +518,7 @@ function memberAssignable(m: Member, t: Type): boolean {
     if (m.k === "arr" && x.k === "arr" && typeEquals(m.elem, x.elem)) return true;
     if (m.k === "map" && x.k === "map" && memberEquals(m, x)) return true;
     if (m.k === "obj" && x.k === "obj" && objRelated(m.obj, x.obj, "eq")) return true;
+    if (m.k === "null" && x.k === "null") return true;
     if (m.k === "undef" && x.k === "undef") return true;
   }
   return false;
@@ -533,7 +537,10 @@ export function widen(t: Type): Type {
   for (const m of t) {
     if (m.k === "num") out.push({ k: "num", lit: undefined });
     else if (m.k === "str") out.push({ k: "str", lit: undefined });
-    else if (m.k === "arr" || m.k === "map" || m.k === "obj" || m.k === "undef" || m.k === "unknown") {
+    else if (
+      m.k === "arr" || m.k === "map" || m.k === "obj" || m.k === "null" || m.k === "undef" ||
+      m.k === "unknown"
+    ) {
       out.push(m);
     } else {
       out.push({ k: "bool", lit: false });
@@ -555,14 +562,15 @@ function membersComparable(a: Member, b: Member): boolean {
   if (a.k === "obj" && b.k === "obj") {
     return objRelated(a.obj, b.obj, "covariant") || objRelated(b.obj, a.obj, "covariant");
   }
-  return a.k === "undef" && b.k === "undef";
+  return a.k === b.k && (a.k === "null" || a.k === "undef");
 }
 
 // Whether tsc accepts `a === b` (TS2367 is reported when the types have no overlap).
-// Any type can be compared with `undefined` itself.
+// Any type can be compared with `undefined` or `null` itself.
 export function equalityComparable(a: Type, b: Type): boolean {
   if (a.length === 0 || b.length === 0) return true;
   if (typeEquals(a, UNDEFINED) || typeEquals(b, UNDEFINED)) return true;
+  if (typeEquals(a, NULL) || typeEquals(b, NULL)) return true;
   for (const x of a) {
     for (const y of b) {
       if (membersComparable(x, y)) return true;
@@ -574,7 +582,7 @@ export function equalityComparable(a: Type, b: Type): boolean {
 function isUnit(t: Type): boolean {
   const only = t[0];
   if (t.length !== 1 || only === undefined) return false;
-  return only.k === "bool" || only.k === "undef" || isLiteralMember(only);
+  return only.k === "bool" || only.k === "null" || only.k === "undef" || isLiteralMember(only);
 }
 
 // Narrowing of a reference of type `t` by `ref === value` (assumeTrue) or its negation.
@@ -621,7 +629,7 @@ export function narrowByEquality(t: Type, value: Type, assumeTrue: boolean): Typ
 }
 
 function isTruthyMember(m: Member): boolean | undefined {
-  if (m.k === "undef") return false;
+  if (m.k === "null" || m.k === "undef") return false;
   if (m.k === "unknown") return undefined;
   if (m.k === "bool") return m.lit;
   if (m.k === "str") return m.lit === undefined ? undefined : m.lit.length > 0;
@@ -792,6 +800,7 @@ function membersToString(t: Type, aliases: string[]): string {
   for (const m of t) {
     if (m.k === "obj") parts.push(objToString(m.obj));
   }
+  if (hasMember(t, "null")) parts.push("null");
   if (hasMember(t, "undef")) parts.push("undefined");
   return parts.join(" | ");
 }

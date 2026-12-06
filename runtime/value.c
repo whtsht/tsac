@@ -5,6 +5,7 @@ bool tsac_val_eq(TsValue a, TsValue b) {
   if (a.tag != b.tag) return false;
   switch (a.tag) {
   case TSAC_TAG_UNDEFINED:
+  case TSAC_TAG_NULL:
     return true;
   case TSAC_TAG_NUMBER:
     return a.u.num == b.u.num;
@@ -22,6 +23,7 @@ bool tsac_val_eq(TsValue a, TsValue b) {
 }
 
 static TsString str_undefined = {9, {'u', 'n', 'd', 'e', 'f', 'i', 'n', 'e', 'd'}};
+static TsString str_null = {4, {'n', 'u', 'l', 'l'}};
 static TsString str_number = {6, {'n', 'u', 'm', 'b', 'e', 'r'}};
 static TsString str_boolean = {7, {'b', 'o', 'o', 'l', 'e', 'a', 'n'}};
 static TsString str_string = {6, {'s', 't', 'r', 'i', 'n', 'g'}};
@@ -66,6 +68,7 @@ static void check_arr(TsArray *a, const char *arr_type, const char *target) {
 TsValue tsac_check_val(TsValue v, uint32_t tags, const char *arr_type, const char *target) {
   if ((tags & (1u << v.tag)) == 0) {
     if (v.tag == TSAC_TAG_ARRAY) array_cast_failed(v.u.arr, target);
+    if (v.tag == TSAC_TAG_NULL) cast_failed("null", "", target);
     TsString *name = tsac_typeof(v);
     char actual[16];
     for (uint32_t i = 0; i < name->len; i++) actual[i] = (char)name->data[i];
@@ -85,6 +88,8 @@ TsString *tsac_str_from_val(TsValue v) {
   switch (v.tag) {
   case TSAC_TAG_UNDEFINED:
     return &str_undefined;
+  case TSAC_TAG_NULL:
+    return &str_null;
   case TSAC_TAG_NUMBER:
     return tsac_str_from_num(v.u.num);
   case TSAC_TAG_BOOLEAN:

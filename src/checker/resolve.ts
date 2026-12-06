@@ -9,6 +9,7 @@ import {
   boolLit,
   findProp,
   mapOf,
+  NULL,
   NUMBER,
   numLit,
   ObjType,
@@ -30,6 +31,7 @@ const BUILTIN_TYPE_NAMES: string[] = [
   "string",
   "boolean",
   "undefined",
+  "null",
   "void",
   "unknown",
   "any",
@@ -201,6 +203,7 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
     if (t.name === "boolean") return BOOLEAN;
     if (t.name === "string") return STRING;
     if (t.name === "undefined") return UNDEFINED;
+    if (t.name === "null") return NULL;
     if (t.name === "unknown" || t.name === "any") return UNKNOWN;
     report(cx, t.pos, "'void' is only allowed as a return type");
     return NUMBER;

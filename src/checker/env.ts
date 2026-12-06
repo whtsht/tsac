@@ -16,7 +16,7 @@ import {
   normalize,
   NUMBER,
   propertyType,
-  removeUndefined,
+  removeNullish,
   Type,
   typeEquals,
   UNDEFINED,
@@ -292,7 +292,7 @@ export function narrowRef(cx: Cx, e: Expr, env: Env): Ref | undefined {
 function memberRef(cx: Cx, e: Expr & { kind: "Member" }, env: Env): Ref | undefined {
   const base = narrowRef(cx, e.object, env);
   if (base === undefined) return undefined;
-  const t = removeUndefined(refType(env, base));
+  const t = removeNullish(refType(env, base));
   const rep = repOfType(t);
   if (e.name === "length" && (rep === "str" || rep === "arr")) {
     return {

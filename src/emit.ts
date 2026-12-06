@@ -84,7 +84,7 @@ function typeofTags(name: string): string[] {
   if (name === "number") return ["TSAC_TAG_NUMBER"];
   if (name === "boolean") return ["TSAC_TAG_BOOLEAN"];
   if (name === "string") return ["TSAC_TAG_STRING"];
-  if (name === "object") return ["TSAC_TAG_ARRAY", "TSAC_TAG_OBJECT", "TSAC_TAG_MAP"];
+  if (name === "object") return ["TSAC_TAG_ARRAY", "TSAC_TAG_OBJECT", "TSAC_TAG_MAP", "TSAC_TAG_NULL"];
   return [];
 }
 
@@ -275,7 +275,7 @@ function temp(st: EmitState): string {
 }
 
 function isConstant(e: TExpr): boolean {
-  return e.k === "num" || e.k === "bool" || e.k === "str" || e.k === "undef";
+  return e.k === "num" || e.k === "bool" || e.k === "str" || e.k === "undef" || e.k === "null";
 }
 
 // Evaluates operands in order. Returns C declarations of temporaries and the operand expressions
@@ -421,6 +421,8 @@ function expr(st: EmitState, e: TExpr): string {
       return stringLiteral(st, e.v);
     case "undef":
       return "TSAC_UNDEFINED";
+    case "null":
+      return "TSAC_NULL";
     case "var":
       return e.sym.cname;
     case "assign": {
@@ -496,11 +498,12 @@ function expr(st: EmitState, e: TExpr): string {
       const op = e.op === "===" ? "==" : e.op === "!==" ? "!=" : e.op;
       return withDecls(s.decls, "(" + l + " " + op + " " + r + ")");
     }
-    case "isundef": {
-      if (repOf(e.e) === "val") return "(" + expr(st, e.e) + ".tag == TSAC_TAG_UNDEFINED)";
-      // A value of another representation is never undefined
-      if (!hasSideEffect(e.e)) return "false";
-      return "((void)" + expr(st, e.e) + ", false)";
+    case "isundef":
+    case "isnull": {
+      const tag = e.k === "isundef" ? "TSAC_TAG_UNDEFINED" : "TSAC_TAG_NULL";
+      if (repOf(e.e) === "val") return "(" + expr(st, e.e) + ".tag == " + tag + ")";
+      // A value of another representation is neither undefined nor null
+      return after(st, e.e, "false");
     }
     case "box":
       return "tsac_box_" + repName(repOf(e.e)) + "(" + expr(st, e.e) + ")";
@@ -509,8 +512,8 @@ function expr(st: EmitState, e: TExpr): string {
     case "coalesce": {
       const t = temp(st);
       const other = e.rep === "val" ? t : t + ".u." + payload(e.rep);
-      return "({ TsValue " + t + " = " + expr(st, e.l) + "; " + t + ".tag == TSAC_TAG_UNDEFINED ? " +
-        expr(st, e.r) + " : " + other + "; })";
+      return "({ TsValue " + t + " = " + expr(st, e.l) + "; " + t + ".tag == TSAC_TAG_UNDEFINED || " + t +
+        ".tag == TSAC_TAG_NULL ? " + expr(st, e.r) + " : " + other + "; })";
     }
     case "tostr":
       return "tsac_str_from_" + repName(repOf(e.e)) + "(" + expr(st, e.e) + ")";

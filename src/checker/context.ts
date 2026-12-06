@@ -160,7 +160,11 @@ export function failed(r: Checked): boolean {
 // property because the value can be undefined
 export function receiverError(r: Checked): string | undefined {
   if (hasMember(r.ty, "unknown")) return "Object is of type 'unknown'.";
-  if (hasMember(r.ty, "undef")) return "Object is possibly 'undefined'.";
+  const isNull = hasMember(r.ty, "null");
+  const isUndef = hasMember(r.ty, "undef");
+  if (isNull && isUndef) return "Object is possibly 'null' or 'undefined'.";
+  if (isNull) return "Object is possibly 'null'.";
+  if (isUndef) return "Object is possibly 'undefined'.";
   return undefined;
 }
 

@@ -110,8 +110,10 @@ typedef struct TsValue {
 #define TSAC_TAG_ARRAY 4u
 #define TSAC_TAG_OBJECT 5u
 #define TSAC_TAG_MAP 6u
+#define TSAC_TAG_NULL 7u
 
 #define TSAC_UNDEFINED ((TsValue){TSAC_TAG_UNDEFINED, {.num = 0}})
+#define TSAC_NULL ((TsValue){TSAC_TAG_NULL, {.num = 0}})
 
 static inline TsValue tsac_box_num(double v) { return (TsValue){TSAC_TAG_NUMBER, {.num = v}}; }
 static inline TsValue tsac_box_bool(bool v) { return (TsValue){TSAC_TAG_BOOLEAN, {.boolean = v}}; }

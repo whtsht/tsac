@@ -72,6 +72,7 @@ export type TExpr =
   | { k: "bool"; v: boolean }
   | { k: "str"; v: string }
   | { k: "undef" }
+  | { k: "null" }
   | { k: "var"; sym: VarSym }
   // For a property target, the object is evaluated before the value
   | { k: "assign"; target: LValue; value: TExpr }
@@ -89,6 +90,7 @@ export type TExpr =
   | { k: "cmp"; op: CmpOp; l: TExpr; r: TExpr; rep: Rep }
   // e === undefined
   | { k: "isundef"; e: TExpr }
+  | { k: "isnull"; e: TExpr }
   // Conversion to a tagged value
   | { k: "box"; e: TExpr }
   // Payload of a tagged value; the static type guarantees that the tag matches rep
@@ -299,11 +301,13 @@ export function repOf(e: TExpr): Rep {
     case "not":
     case "cmp":
     case "isundef":
+    case "isnull":
     case "typeis":
     case "and":
     case "or":
       return "bool";
     case "undef":
+    case "null":
     case "box":
       return "val";
     case "unbox":
@@ -349,6 +353,7 @@ export function hasSideEffect(e: TExpr): boolean {
     case "bool":
     case "str":
     case "undef":
+    case "null":
     case "var":
       return false;
     case "assign":
@@ -371,6 +376,7 @@ export function hasSideEffect(e: TExpr): boolean {
     case "strlen":
     case "arrlen":
     case "isundef":
+    case "isnull":
     case "box":
     case "unbox":
     case "typeof":

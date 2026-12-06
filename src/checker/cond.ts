@@ -14,7 +14,8 @@ import {
   hasMember,
   narrowByTruthiness,
   Narrowing,
-  removeUndefined,
+  NULL,
+  removeNullish,
   truthyPart,
   Type,
   typeofImplied,
@@ -61,6 +62,7 @@ function anyAssignsTo(es: Expr[], name: string): boolean {
 function assignsTo(e: Expr, name: string): boolean {
   switch (e.kind) {
     case "Num":
+    case "Null":
     case "Str":
     case "Bool":
     case "Ident":
@@ -212,11 +214,13 @@ function checkTypeofEquality(
 }
 
 export function equalityExpr(op: CmpOp, l: Checked, r: Checked): TExpr {
-  if (r.e.k !== "undef" && l.e.k !== "undef") {
+  let test: TExpr | undefined = undefined;
+  if (r.e.k === "undef" || l.e.k === "undef") test = { k: "isundef", e: r.e.k === "undef" ? l.e : r.e };
+  else if (r.e.k === "null" || l.e.k === "null") test = { k: "isnull", e: r.e.k === "null" ? l.e : r.e };
+  if (test === undefined) {
     if (l.rep === r.rep) return { k: "cmp", op: op, l: l.e, r: r.e, rep: l.rep };
     return { k: "cmp", op: op, l: coerce(l, "val"), r: coerce(r, "val"), rep: "val" };
   }
-  const test: TExpr = { k: "isundef", e: r.e.k === "undef" ? l.e : r.e };
   return op === "===" ? test : { k: "not", e: test };
 }
 
@@ -232,6 +236,8 @@ function nullishSyntaxError(e: Expr): string | undefined {
       return undefined;
     case "Ident":
       return u.name === "undefined" ? "This expression is always nullish." : undefined;
+    case "Null":
+      return "This expression is always nullish.";
     case "Binary":
       if (u.op === "??" || u.op === "||" || u.op === "&&") return undefined;
       break;
@@ -250,13 +256,13 @@ function nullishSyntaxError(e: Expr): string | undefined {
 
 interface CoalesceParts {
   l: Checked;
-  // Environment after the left operand when it is not undefined
+  // Environment after the left operand when it is neither undefined nor null
   nonNull: Env;
-  // Environment after the left operand when it is undefined (the right operand is evaluated in it)
+  // Environment after the left operand when it is undefined or null (the right operand is evaluated in it)
   nullish: Env;
 }
 
-// Left operand of `l ?? r`. tsc narrows the left operand to undefined while checking the right
+// Left operand of `l ?? r`. tsc narrows the left operand to undefined or null while checking the right
 // operand, and to its other members on the path that skips the right operand.
 function coalesceLeft(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CoalesceParts {
   const err = nullishSyntaxError(e.left);
@@ -268,14 +274,15 @@ function coalesceLeft(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CoalesceP
   const ref = narrowRef(cx, e.left, env);
   if (ref !== undefined) {
     narrowIn(nonNull, ref, { k: "eq", value: UNDEFINED, isEq: false }, true);
-    narrowIn(nullish, ref, { k: "eq", value: UNDEFINED, isEq: true }, true);
+    narrowIn(nonNull, ref, { k: "eq", value: NULL, isEq: false }, true);
+    narrowIn(nullish, ref, { k: "eq", value: union(NULL, UNDEFINED), isEq: true }, true);
   }
   return { l: l, nonNull: nonNull, nullish: nullish };
 }
 
 function coalesceResult(l: Checked, r: Checked): Checked {
-  if (!hasMember(l.ty, "undef")) return l;
-  const ty = union(removeUndefined(l.ty), r.ty);
+  if (!hasMember(l.ty, "undef") && !hasMember(l.ty, "null")) return l;
+  const ty = union(removeNullish(l.ty), r.ty);
   const rep = repOfType(ty);
   return { e: { k: "coalesce", l: l.e, r: coerce(r, rep), rep: rep }, ty: ty, rep: rep };
 }
@@ -289,7 +296,7 @@ export function checkCoalesce(
   const p = coalesceLeft(cx, e, env);
   // As in tsc, the contextual type of the right operand is that of the whole expression or else the
   // type of the left operand
-  const ctx = expected === undefined ? removeUndefined(p.l.ty) : expected;
+  const ctx = expected === undefined ? removeNullish(p.l.ty) : expected;
   const r = checkValue(cx, e.right, p.nullish, ctx);
   assignEnv(env, joinEnvs([p.nonNull, p.nullish]));
   return coalesceResult(p.l, r);

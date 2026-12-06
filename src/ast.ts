@@ -3,7 +3,7 @@
 export type TypeNode =
   | {
     kind: "TPrim";
-    name: "number" | "string" | "boolean" | "undefined" | "void" | "unknown" | "any";
+    name: "number" | "string" | "boolean" | "undefined" | "null" | "void" | "unknown" | "any";
     pos: number;
   }
   | { kind: "TArray"; elem: TypeNode; pos: number }
@@ -59,6 +59,7 @@ export type UnaryOp = "-" | "+" | "!" | "~" | "typeof";
 
 export type Expr =
   | { kind: "Num"; value: number; pos: number }
+  | { kind: "Null"; pos: number }
   | { kind: "Str"; value: string; pos: number }
   | { kind: "Bool"; value: boolean; pos: number }
   | { kind: "Ident"; name: string; pos: number }

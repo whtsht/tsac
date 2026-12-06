@@ -10,6 +10,7 @@ import {
   hasMember,
   isNumberType,
   Member,
+  NULL,
   NUMBER,
   numLit,
   STRING,
@@ -162,6 +163,8 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return { e: { k: "num", v: e.value }, ty: numLit(e.value), rep: "f64" };
     case "Bool":
       return { e: { k: "bool", v: e.value }, ty: boolLit(e.value), rep: "bool" };
+    case "Null":
+      return { e: { k: "null" }, ty: NULL, rep: "val" };
     case "Str":
       return { e: { k: "str", v: e.value }, ty: strLit(e.value), rep: "str" };
     case "Ident":
@@ -321,6 +324,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
 // Tags of TsValue (runtime/tsac.h) for the members of a type
 function memberTag(m: Member): number {
   if (m.k === "undef") return 0;
+  if (m.k === "null") return 7;
   if (m.k === "num") return 1;
   if (m.k === "bool") return 2;
   if (m.k === "str") return 3;

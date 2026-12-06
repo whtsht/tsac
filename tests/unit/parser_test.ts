@@ -20,6 +20,8 @@ function ex(e: Expr): string {
   switch (e.kind) {
     case "Num":
       return String(e.value);
+    case "Null":
+      return "null";
     case "Str":
       return JSON.stringify(e.value);
     case "Bool":
@@ -170,6 +172,7 @@ Deno.test("statements", () => {
   );
   assertEquals(p("for (const v of xs) { while (v) break; }"), "(for-of const v xs {(while v (break))})");
   assertEquals(p('throw new Error("e");'), '(throw (new Error "e"))');
+  assertEquals(p("let x: T | null = null;"), "(let x:(T|null) null)");
   assertEquals(
     p("switch (x.k) { case 'a': case -1: f(); break; default: { let y = 1; } } switch (x) {}"),
     '(switch (. x k) (case "a") (case (- 1) (call f) (break)) (default {(let y 1)}))\n(switch x)',
@@ -211,7 +214,6 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "a && b ?? c;",
       "x?.y;",
       "x!;",
-      "null;",
       "class A {}",
       "switch (x) { case 1: let y = 1; }",
       "switch (x) { default: break; default: }",
@@ -288,7 +290,7 @@ Deno.test("Map types, new expressions and destructuring of Map entries", () => {
 
 Deno.test("type syntax", () => {
   assertEquals(p("let a: (number | undefined)[][] = b;"), "(let a:(number|undefined)[][] b)");
-  assertEquals(rejects("let a: null = b;"), true);
+  assertEquals(p("let a: null = b;"), "(let a:null b)");
   assertEquals(rejects("let a: Array<number> = b;"), true);
   assertEquals(p('type K = "a" | 1 | -2 | true;'), '(type K ("a"|1|-2|true))');
   assertEquals(

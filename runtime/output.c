@@ -73,6 +73,9 @@ void tsac_log_val(TsValue v) {
   case TSAC_TAG_UNDEFINED:
     tsac_out_bytes("undefined", 9);
     return;
+  case TSAC_TAG_NULL:
+    tsac_out_bytes("null", 4);
+    return;
   case TSAC_TAG_NUMBER:
     tsac_log_num(v.u.num);
     return;

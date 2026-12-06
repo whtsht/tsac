@@ -500,7 +500,7 @@ export function hasMember(t: Type, k: MemberKind): boolean {
 export function removeNullish(t: Type): Type {
   const out: Member[] = [];
   for (const m of t) {
-    if (m.k !== "undef") out.push(m);
+    if (m.k !== "undef" && m.k !== "null") out.push(m);
   }
   return out;
 }

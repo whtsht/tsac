@@ -38,6 +38,12 @@ const o: { a: number | null } = { a: null };
 console.log(o.a === null ? "empty" : "full");
 o.a = 2;
 console.log(o.a ?? 0);
+// The type of l ?? r excludes null and undefined from the type of l
+function orDefault(x: string | null): string {
+  const y: string = x ?? "default";
+  return y;
+}
+console.log("orDefault:", orDefault(null), orDefault("given"));
 const m = new Map<string, string | null>();
 m.set("k", null);
 console.log("map:", m.get("k"), m.get("missing"), m.get("k") ?? "default");

@@ -495,8 +495,9 @@ function checkForOf(cx: Cx, s: Stmt & { kind: "ForOf" }, env: Env, out: TStmt[])
     if (b.kind === "Pair") report(cx, b.keyPos, pairOnly);
     const elem = arrayElem(iter.ty);
     if (elem === undefined && !failed(iter)) {
-      if (hasMember(iter.ty, "undef")) {
-        report(cx, s.iter.pos, "Object is possibly 'undefined'.");
+      const recvErr = receiverError(iter);
+      if (recvErr !== undefined) {
+        report(cx, s.iter.pos, recvErr);
       } else if (iter.rep === "str") {
         report(cx, s.iter.pos, "for-of over strings is not supported");
       } else {

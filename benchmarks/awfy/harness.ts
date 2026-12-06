@@ -1,0 +1,58 @@
+// This code is derived from the SOM benchmarks, see AUTHORS.md file.
+//
+// Copyright (c) 2015-2016 Stefan Marr <git@stefan-marr.de>
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the 'Software'), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+// THE SOFTWARE.
+//
+// Ported to TypeScript for tsac from the JavaScript version in
+// https://github.com/smarr/are-we-fast-yet (benchmarks/JavaScript/harness.js, commit 44ee62e2).
+
+import { args, exit, write } from "./host.ts";
+import { Run } from "./run.ts";
+
+function processArguments(argv: string[]): Run {
+  const run = new Run(argv[0] as string);
+
+  if (argv.length > 1) {
+    run.numIterations = parseInt(argv[1] as string, 10);
+    if (argv.length > 2) {
+      run.innerIterations = parseInt(argv[2] as string, 10);
+    }
+  }
+  return run;
+}
+
+function printUsage(): void {
+  write("harness.ts [benchmark] [num-iterations [inner-iter]]\n");
+  write("\n");
+  write("  benchmark      - benchmark class name\n");
+  write("  num-iterations - number of times to execute benchmark, default: 1\n");
+  write("  inner-iter     - number of times the benchmark is executed in an inner loop,\n");
+  write("                   which is measured in total, default: 1\n");
+}
+
+const argv = args();
+if (argv.length < 1) {
+  printUsage();
+  exit(1);
+}
+
+const run = processArguments(argv);
+run.runBenchmark();
+run.printTotal();

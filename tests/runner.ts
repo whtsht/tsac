@@ -1,22 +1,20 @@
 // End-to-end test runner.
 //
 // tests/run/*.ts and tests/throw/*.ts:
-//   1. `deno check` must accept the file (tsac's accepted programs must also be accepted by tsc).
-//   2. The file is run with `deno run -A` (a native binary has no permission checks) and the native
+//   1. The file is run with `deno run -A` (a native binary has no permission checks) and the native
 //      binary built by tsac is run, both in the repository root. Stdout, the exit code and the kind of
 //      an uncaught exception must be equal.
-//   3. For tests/run, Deno must exit with the code in the header `// exit: <code>` (0 without one).
+//   2. For tests/run, Deno must exit with the code in the header `// exit: <code>` (0 without one).
 //      For tests/throw, Deno must exit with code 1 because of an uncaught exception.
 // tests/cast/*.ts:
-//   A failed `as` check, the one place where tsac differs from JavaScript on purpose. `deno check`
-//   must accept the file and Deno must run it without an exception; the native binary must print
-//   the same stdout and then exit with code 1 because of an uncaught TypeError. The failing `as`
-//   must therefore be the last operation with an observable effect.
+//   A failed `as` check, the one place where tsac differs from JavaScript on purpose. Deno must run the
+//   file without an exception; the native binary must print the same stdout and then exit with code 1
+//   because of an uncaught TypeError. The failing `as` must therefore be the last operation with an
+//   observable effect.
 // tests/reject/*.ts:
-//   tsac must reject the file. Header comments state the expectation:
-//     // error: <text that must appear in tsac's diagnostics>
-//     // tsc: accept | reject   (whether `deno check` accepts the file; verified)
-//   "tsc: accept" marks a restriction of the tsac subset; "tsc: reject" marks an error tsc also reports.
+//   tsac must reject the file. The header comment `// error: <text>` gives a text that must appear in
+//   tsac's diagnostics.
+// The files are not type-checked by tsc: tsac's accepted programs need not be accepted by tsc.
 // A subdirectory of these directories is one test of a program with several modules; its main.ts is the
 // entry module (and holds the headers of a reject test).
 
@@ -53,15 +51,8 @@ function listTests(dir: string): string[] {
   return files.sort();
 }
 
-async function tscAccepts(file: string): Promise<{ ok: boolean; output: string }> {
-  const r = await run("deno", ["check", "--quiet", file]);
-  return { ok: r.code === 0, output: r.stdout + r.stderr };
-}
-
 async function testCast(file: string): Promise<string[]> {
   const errors: string[] = [];
-  const tsc = await tscAccepts(file);
-  if (!tsc.ok) errors.push("deno check rejects the file:\n" + tsc.output);
   const exe = outDir + file.replace(/\//g, "_").replace(/\.ts$/, "");
   const build = await run("deno", ["run", "-A", "src/main.ts", file, "-o", exe]);
   if (build.code !== 0) {
@@ -82,8 +73,6 @@ async function testCast(file: string): Promise<string[]> {
 
 async function testRun(file: string, expectThrow: boolean): Promise<string[]> {
   const errors: string[] = [];
-  const tsc = await tscAccepts(file);
-  if (!tsc.ok) errors.push("deno check rejects the file:\n" + tsc.output);
   const exe = outDir + file.replace(/\//g, "_").replace(/\.ts$/, "");
   const build = await run("deno", ["run", "-A", "src/main.ts", file, "-o", exe]);
   if (build.code !== 0) {
@@ -123,21 +112,12 @@ async function testReject(file: string): Promise<string[]> {
   const errors: string[] = [];
   const src = Deno.readTextFileSync(root + file);
   const expectedError = header(src, "error");
-  const expectedTsc = header(src, "tsc");
-  if (expectedError === undefined || (expectedTsc !== "accept" && expectedTsc !== "reject")) {
-    return ["missing '// error:' or '// tsc: accept|reject' header"];
-  }
+  if (expectedError === undefined) return ["missing '// error:' header"];
   const exe = outDir + file.replace(/\//g, "_").replace(/\.ts$/, "");
   const build = await run("deno", ["run", "-A", "src/main.ts", file, "-o", exe]);
   if (build.code !== 1) errors.push("tsac exit code is " + build.code + ", expected 1\n" + build.stderr);
   else if (!build.stderr.includes(expectedError)) {
     errors.push("diagnostics do not contain '" + expectedError + "':\n" + build.stderr);
-  }
-  const tsc = await tscAccepts(file);
-  if (tsc.ok !== (expectedTsc === "accept")) {
-    errors.push(
-      "deno check " + (tsc.ok ? "accepts" : "rejects") + " the file, header says '" + expectedTsc + "'",
-    );
   }
   return errors;
 }

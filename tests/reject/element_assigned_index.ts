@@ -1,5 +1,4 @@
 // error: Operator '+' cannot be applied
-// tsc: reject
 // tsc does not narrow a[i] when i is assigned after its declaration
 function f(a: number[], n: number): number {
   let i = n;

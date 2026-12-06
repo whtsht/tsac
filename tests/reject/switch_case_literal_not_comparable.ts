@@ -1,5 +1,4 @@
 // error: Type '"c"' is not comparable to type '"a" | "b"'.
-// tsc: reject
 function f(x: "a" | "b"): number {
   switch (x) {
     case "a":

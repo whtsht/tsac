@@ -1,5 +1,4 @@
 // error: Property 'r' does not exist on type 'Shape'.
-// tsc: accept
 // The call may replace h.s with a square. tsc keeps the narrowing of h.s after the call; tsac discards
 // it
 type Shape = { kind: "circle"; r: number } | { kind: "square"; side: number };

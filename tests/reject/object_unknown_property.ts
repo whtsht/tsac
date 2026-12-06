@@ -1,5 +1,4 @@
 // error: Property 'z' does not exist on type 'Point'.
-// tsc: reject
 interface Point {
   x: number;
 }

@@ -1,5 +1,4 @@
 // error: the intrinsic function 'runCommand' requires CommandResult to be { code: number; stdout: string; stderr: string }
-// tsc: accept
 interface CommandResult {
   code: number | string;
   stdout: string;

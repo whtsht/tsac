@@ -1,5 +1,4 @@
 // error: Right operand of ?? is unreachable because the left operand is never nullish.
-// tsc: reject
 let w: number = 1;
 if (w > 3) w = 2;
 let x: number | undefined = undefined;

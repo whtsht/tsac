@@ -1,5 +1,4 @@
 // error: console.log arguments must be of a primitive type (got 'Point')
-// tsc: accept
 interface Point {
   x: number;
 }

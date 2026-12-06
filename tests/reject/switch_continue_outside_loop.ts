@@ -1,5 +1,4 @@
 // error: continue
-// tsc: reject
 function f(x: number): number {
   switch (x) {
     case 1:

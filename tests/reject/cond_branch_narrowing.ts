@@ -1,5 +1,4 @@
 // error: Operator '+' cannot be applied to types 'number | undefined' and 'number'.
-// tsc: reject
 // A conditional expression used as a condition does not narrow by its branches
 let w: number = 1;
 if (w > 3) w = 2;

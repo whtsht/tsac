@@ -1,5 +1,4 @@
 // error: Object is possibly 'undefined'.
-// tsc: accept
 // other and t are the same object, so the write sets t.leaf to undefined. tsc keeps the narrowing of
 // t.leaf; tsac discards the narrowings of all properties named leaf at the write
 interface Leaf {

@@ -1,5 +1,4 @@
 // error: 'as' with object or Map types is not supported yet
-// tsc: accept
 interface Point {
   x: number;
 }

@@ -1,5 +1,4 @@
 // error: types 'false' and 'true' have no overlap
-// tsc: reject
 // In a condition, the right operand of ?? narrows as a condition
 function next(): boolean {
   return true;

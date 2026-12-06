@@ -1,5 +1,4 @@
 // error: declaration merging of interfaces is not supported
-// tsc: accept
 interface P {
   x: number;
 }

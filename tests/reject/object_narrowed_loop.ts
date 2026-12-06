@@ -1,5 +1,4 @@
 // error: Object is possibly 'undefined'.
-// tsc: accept
 // The second iteration reads t.leaf after clear(t). tsc keeps the narrowing made before the loop;
 // tsac discards it at the call
 interface Leaf {

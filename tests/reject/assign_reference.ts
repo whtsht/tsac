@@ -1,5 +1,4 @@
 // error: types '1' and '2' have no overlap
-// tsc: reject
 // `(x = e) === 1` narrows x
 function next(): number {
   return 1;

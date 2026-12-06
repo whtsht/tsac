@@ -1,5 +1,4 @@
 // error: Operator '+' cannot be applied
-// tsc: reject
 // tsc does not apply aliased conditions to element references (isConstantReference)
 function f(a: number[]): number {
   const ok = a[0] !== undefined;

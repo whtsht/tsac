@@ -1,5 +1,4 @@
 // error: Type 'true' is not assignable to type 'string'.
-// tsc: accept
 // fail(st) sets st.failed to true. tsc keeps st.failed: false after the call, so in the true branch
 // of the test it gives st.failed the type never; tsac gives it the type true
 interface State {

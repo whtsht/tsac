@@ -1,5 +1,4 @@
 // error: 'f' can read 'x' before its declaration has run
-// tsc: accept
 function f(): number {
   return x;
 }

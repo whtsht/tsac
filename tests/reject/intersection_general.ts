@@ -1,6 +1,5 @@
 // A general intersection of object types
 // error: intersection types are supported only in the form
-// tsc: accept
 
 interface A {
   a: number;

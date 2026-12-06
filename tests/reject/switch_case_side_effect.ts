@@ -1,5 +1,4 @@
 // error: case expressions with side effects are not supported
-// tsc: accept
 function g(): number {
   console.log("g");
   return 1;

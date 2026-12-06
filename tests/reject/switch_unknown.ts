@@ -1,5 +1,4 @@
 // error: switching on a value of type 'unknown' is not supported
-// tsc: accept
 function f(x: unknown): number {
   switch (x) {
     case 1:

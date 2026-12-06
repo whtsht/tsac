@@ -92,3 +92,39 @@ function discriminantAfterCall(b: Box): number {
   return 0;
 }
 console.log(discriminantAfterCall({ k: "a" }));
+
+// tsc rejects the following comparisons (TS2367: the types have no overlap), since it compares with
+// the narrowed type from before the change
+
+function lengthCompare(xs: number[]): void {
+  if (xs.length === 0) {
+    xs.push(1);
+    if (xs.length === 1) console.log("one");
+  }
+}
+lengthCompare([]);
+
+function touch(o: { k: number }): void {
+  o.k = 2;
+}
+function propertyCompare(o: { k: number }): void {
+  if (o.k === 1) {
+    touch(o);
+    if (o.k === 2) console.log("two");
+  }
+}
+propertyCompare({ k: 1 });
+
+const sizes = new Map<string, number>();
+if (sizes.size === 0) {
+  sizes.set("a", 1);
+  if (sizes.size === 1) console.log("one");
+}
+
+// tsc applies the aliased condition to sizes2.size, which is readonly
+const sizes2 = new Map<string, number>();
+const empty = sizes2.size === 0;
+if (empty) {
+  sizes2.set("a", 1);
+  if (sizes2.size === 1) console.log("one");
+}

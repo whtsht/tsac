@@ -1,5 +1,4 @@
 // error: Expected 1 arguments, but got 2.
-// tsc: reject
 function f(n: number): number {
   return n;
 }

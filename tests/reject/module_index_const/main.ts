@@ -1,5 +1,4 @@
 // error: Type 'number | undefined' is not assignable to type 'number'.
-// tsc: reject
 // tsc narrows `items[k]` for a constant k, but an imported const is not a constant reference.
 import { k } from "./lib.ts";
 

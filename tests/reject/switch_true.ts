@@ -1,5 +1,4 @@
 // error: 'switch (true)' is not supported
-// tsc: accept
 function f(x: number): number {
   switch (true) {
     case x > 1:

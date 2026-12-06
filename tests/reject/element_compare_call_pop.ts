@@ -1,5 +1,4 @@
 // error: Operator '+' cannot be applied to types 'number | undefined' and 'number'.
-// tsc: accept
 // a[0] is read before drop(a) removes it, so the comparison does not narrow a[0] (tsc narrows it to
 // number)
 function drop(b: number[]): number {

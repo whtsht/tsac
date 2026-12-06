@@ -1,5 +1,4 @@
 // error: types 'string' and 'number' have no overlap
-// tsc: reject
 function f(s: string, n: number): boolean {
   return s === n;
 }

@@ -1,5 +1,4 @@
 // error: Object is possibly 'undefined'.
-// tsc: accept
 // clear(t) sets t.leaf to undefined. tsc keeps the narrowing of t.leaf after the call; tsac discards it
 interface Leaf {
   v: number;

@@ -29,13 +29,11 @@ export interface ModuleScope {
 export interface Env {
   // True when the program point is unreachable
   dead: boolean;
-  // tsc's narrowed types of references (keys: see Ref); a missing entry means the declared type
+  // Narrowed types of references (keys: see Ref); a missing entry means the declared type. Unlike
+  // tsc's, the narrowings of references below a property are discarded where they may change: at calls
+  // to user-defined functions (all property and element references) and at writes to a property (all
+  // references through a property of that name, which may be the same object).
   vars: Map<string, Type>;
-  // Narrowed types that describe the values. They are created like tsc's, but are also discarded where
-  // a reference below a property may change while tsc keeps its narrowing: at calls to user-defined
-  // functions (all property references) and at writes to a property (all references through a
-  // property of that name, which may be the same object).
-  sound: Map<string, Type>;
 }
 
 // A loop or a switch statement: the environments at its break statements and, for a loop, at its
@@ -75,7 +73,7 @@ export interface Cx {
   nextObjId: number;
   // Number of array element types and Map value types being resolved (see resolveTypeNode)
   arrayDepth: number;
-  // Number of invalidations of sound narrowings (see invalidateAll) checked so far
+  // Number of invalidations of narrowings (see invalidateAll) checked so far
   invalidations: number;
 }
 
@@ -147,9 +145,8 @@ export function coerceTo(r: Checked, t: Type): TExpr {
   return coerce(r, repOfType(t));
 }
 
-// tsc accepts any use of a value of type never, but the value of a narrowed reference can exist at
-// run time: tsc does not undo the narrowing of `a.length` when `a.push` changes the length. For a
-// variable, never means the code is unreachable, but its C representation still has to fit.
+// A reference narrowed to never is read only in unreachable code, but the C code for the read still
+// needs a representation for its value.
 export function neverMessage(what: string): string {
   return what + " has type 'never' here; tsac does not support using such a value";
 }

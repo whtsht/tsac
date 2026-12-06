@@ -1,7 +1,7 @@
-// error: reading a property narrowed to 'Leaf' is not supported here
+// error: Object is possibly 'undefined'.
 // tsc: accept
 // t.leaf is read before clearLeaf(t) sets it to undefined, so the comparison is true while t.leaf is
-// undefined afterwards; tsc narrows t.leaf to Leaf
+// undefined afterwards. tsc narrows t.leaf to Leaf; tsac does not narrow it
 interface Leaf {
   v: number;
 }

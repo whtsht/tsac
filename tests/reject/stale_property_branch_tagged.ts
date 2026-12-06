@@ -1,7 +1,7 @@
-// error: reading a property narrowed to 'boolean' is not supported here
+// error: a condition must be of type 'boolean' (got 'boolean | undefined')
 // tsc: accept
-// A property of type boolean | undefined is not stored as a C bool: clear(o) has set o.v to
-// undefined, which the condition would have to test as a boolean
+// clear(o) sets o.v to undefined. tsc keeps the narrowing of o.v to boolean after the call; tsac
+// discards it, and a condition must be a boolean
 interface O {
   v: boolean | undefined;
 }

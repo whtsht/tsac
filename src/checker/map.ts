@@ -147,7 +147,6 @@ export function checkMapMethod(
     const stored: Checked = { e: coerceTo(value, m.value), ty: m.value, rep: repOfType(m.value) };
     args.push(coerce(stored, "val"));
   }
-  // tsc keeps the narrowing of `m.size`; only the sound one is discarded
   invalidateProperty(cx, env, "size");
   if (name === "set") return mapExpr("set", args, m, obj.ty);
   return mapExpr("delete", args, m, BOOLEAN);

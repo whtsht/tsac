@@ -1,6 +1,6 @@
-// error: a call to a user-defined function or a write to a property with the same name may have replaced the array
+// error: Operator '+' cannot be applied to types 'number | undefined' and 'number'.
 // tsc: accept
-// reset(h) replaces h.items, but tsc keeps the narrowing of h.items[0] after the call
+// reset(h) replaces h.items. tsc keeps the narrowing of h.items[0] after the call; tsac discards it
 type Holder = { items: number[] };
 function reset(h: Holder): void {
   h.items = [];

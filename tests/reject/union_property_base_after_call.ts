@@ -1,6 +1,7 @@
-// error: reading a property narrowed to '{ kind: "circle"; r: number; }' is not supported here
+// error: Property 'r' does not exist on type 'Shape'.
 // tsc: accept
-// tsc keeps the narrowing of h.s after the call, which may have replaced h.s with a square
+// The call may replace h.s with a square. tsc keeps the narrowing of h.s after the call; tsac discards
+// it
 type Shape = { kind: "circle"; r: number } | { kind: "square"; side: number };
 interface Holder {
   s: Shape;

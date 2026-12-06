@@ -1,6 +1,5 @@
-// Environments and references: narrowed types of references, the sound narrowings that describe the
-// values (see Env.sound), and the check that a narrowed type read from an environment contains the
-// value.
+// Environments and references: the narrowed types of references, and their invalidation where a
+// reference may change.
 
 import { Expr } from "../ast.ts";
 import { numberToString } from "../sys.ts";
@@ -8,6 +7,7 @@ import { repOfType, VarSym } from "../tir.ts";
 import {
   applyNarrow,
   assignable,
+  hasMember,
   isDiscriminantProperty,
   Member,
   Narrow,
@@ -17,26 +17,24 @@ import {
   NUMBER,
   propertyType,
   removeUndefined,
-  soundNarrow,
   Type,
   typeEquals,
-  typeToString,
   UNDEFINED,
   union,
 } from "../types.ts";
-import { ALIAS_LEVELS, Cx, Env, NO_NARROWING, report } from "./context.ts";
+import { ALIAS_LEVELS, Cx, Env, NO_NARROWING } from "./context.ts";
 import { isConstantName, lookup } from "./names.ts";
 
 export function newEnv(): Env {
-  return { dead: false, vars: new Map(), sound: new Map() };
+  return { dead: false, vars: new Map() };
 }
 
 export function deadEnv(): Env {
-  return { dead: true, vars: new Map(), sound: new Map() };
+  return { dead: true, vars: new Map() };
 }
 
 export function cloneEnv(e: Env): Env {
-  return { dead: e.dead, vars: new Map(e.vars), sound: new Map(e.sound) };
+  return { dead: e.dead, vars: new Map(e.vars) };
 }
 
 function joinMaps(maps: Map<string, Type>[]): Map<string, Type> {
@@ -58,21 +56,18 @@ function joinMaps(maps: Map<string, Type>[]): Map<string, Type> {
 
 export function joinEnvs(envs: Env[]): Env {
   const vars: Map<string, Type>[] = [];
-  const sound: Map<string, Type>[] = [];
   for (const e of envs) {
     if (e.dead) continue;
     vars.push(e.vars);
-    sound.push(e.sound);
   }
   if (vars.length === 0) return deadEnv();
-  return { dead: false, vars: joinMaps(vars), sound: joinMaps(sound) };
+  return { dead: false, vars: joinMaps(vars) };
 }
 
 // Replaces the state of env with that of other
 export function assignEnv(env: Env, other: Env): void {
   env.dead = other.dead || env.dead;
   env.vars = other.vars;
-  env.sound = other.sound;
 }
 
 function mapEquals(a: Map<string, Type>, b: Map<string, Type>): boolean {
@@ -85,37 +80,18 @@ function mapEquals(a: Map<string, Type>, b: Map<string, Type>): boolean {
 }
 
 export function envEquals(a: Env, b: Env): boolean {
-  return a.dead === b.dead && mapEquals(a.vars, b.vars) && mapEquals(a.sound, b.sound);
+  return a.dead === b.dead && mapEquals(a.vars, b.vars);
 }
 
 function varKey(sym: VarSym): string {
   return "" + sym.id;
 }
 
-function typeOfKey(env: Env, key: string, declared: Type): Type {
-  if (env.dead) return declared;
-  const t = env.vars.get(key);
-  if (t !== undefined) return t;
-  return declared;
+export function varType(env: Env, sym: VarSym): Type {
+  if (env.dead) return sym.declared;
+  const t = env.vars.get(varKey(sym));
+  return t === undefined ? sym.declared : t;
 }
-
-function typeOfVar(env: Env, sym: VarSym): Type {
-  return typeOfKey(env, varKey(sym), sym.declared);
-}
-
-// tsc's narrowed type of a variable when it contains the variable's value (see soundNarrow); otherwise
-// reports and returns undefined
-export function trustedVarType(cx: Cx, env: Env, sym: VarSym, pos: number): Type | undefined {
-  const ty = typeOfVar(env, sym);
-  if (describes(ty, soundType(env, { key: varKey(sym), declared: sym.declared }))) {
-    return ty;
-  }
-  report(cx, pos, untrustedNarrowing("a variable", ty, UNTRUSTED_VALUE));
-  return undefined;
-}
-
-const UNTRUSTED_VALUE = "tsc narrowed it by comparing it with a value whose type need not contain the " +
-  "value";
 
 // The part of a reference that identifies its narrowings (see Ref)
 interface RefKey {
@@ -125,8 +101,8 @@ interface RefKey {
 
 // The members of a that are assignable to b and the members of b that are assignable to a. The
 // declared type of a property reference depends on the narrowed type of its object, so it can be
-// narrower than the declared type a narrowing was computed from; tsc computes the narrowing from the
-// current declared type.
+// narrower than the declared type a narrowing was computed from; the narrowing applies to the current
+// declared type.
 function intersect(a: Type, b: Type): Type {
   const out: Member[] = [];
   for (const m of a) {
@@ -138,17 +114,10 @@ function intersect(a: Type, b: Type): Type {
   return normalize(out);
 }
 
-// tsc's narrowed type of a reference
+// The narrowed type of a reference
 export function refType(env: Env, ref: RefKey): Type {
   if (env.dead) return ref.declared;
   const t = env.vars.get(ref.key);
-  return t === undefined ? ref.declared : intersect(t, ref.declared);
-}
-
-// The type of a reference that describes its value (see Env.sound)
-export function soundType(env: Env, ref: RefKey): Type {
-  if (env.dead) return ref.declared;
-  const t = env.sound.get(ref.key);
   return t === undefined ? ref.declared : intersect(t, ref.declared);
 }
 
@@ -165,26 +134,22 @@ export function setKey(env: Env, key: string, t: Type): void {
   if (env.dead) return;
   env.vars.set(key, t);
   deleteBelow(env.vars, key);
-  env.sound.set(key, t);
-  deleteBelow(env.sound, key);
 }
 
 export function setVar(env: Env, sym: VarSym, t: Type): void {
   setKey(env, varKey(sym), t);
 }
 
-// Narrows a reference: its type in vars is narrowed by `how`, and so is its sound type when `sound` is
-// true. When `sound` is false the sound type is kept, as the narrowing need not describe the value.
-function narrowKey(env: Env, ref: RefKey, how: Narrow, sound: boolean): void {
-  if (env.dead) return;
-  const cur = soundType(env, ref);
+// Narrows a reference by `how` when `valid`. A narrowing that is not valid need not describe the value,
+// and the reference keeps its type.
+function narrowKey(env: Env, ref: RefKey, how: Narrow, valid: boolean): void {
+  if (env.dead || !valid) return;
   env.vars.set(ref.key, applyNarrow(refType(env, ref), how));
-  if (sound) env.sound.set(ref.key, applyNarrow(cur, soundNarrow(how)));
 }
 
-// Narrows a reference and, when it is a discriminant property `b.p`, also its object b (tsc's
-// getDiscriminantPropertyAccess). `settled`: no call, no write to a property and no pop has been checked
-// since the reference was read, so the narrowing describes the values of property and element
+// Narrows a reference and, when it is a discriminant property `b.p`, also its object b (as tsc's
+// getDiscriminantPropertyAccess does). `settled`: no call, no write to a property and no pop has been
+// checked since the reference was read, so the narrowing describes the values of property and element
 // references.
 export function narrowIn(env: Env, ref: Ref, how: Narrow, settled: boolean): void {
   narrowKey(env, ref, how, settled || !isChangedByCalls(ref.key));
@@ -228,16 +193,28 @@ function isChangedByCalls(key: string): boolean {
 // array
 export function invalidateAll(cx: Cx, env: Env): void {
   cx.invalidations += 1;
-  for (const k of env.sound.keys()) {
-    if (isChangedByCalls(k)) env.sound.delete(k);
+  for (const k of env.vars.keys()) {
+    if (isChangedByCalls(k)) env.vars.delete(k);
   }
 }
 
 // pop removes the last element of some array: every element reference may name that element
 export function invalidateElements(cx: Cx, env: Env): void {
   cx.invalidations += 1;
-  for (const k of env.sound.keys()) {
-    if (k.includes("[")) env.sound.delete(k);
+  for (const k of env.vars.keys()) {
+    if (k.includes("[")) env.vars.delete(k);
+  }
+}
+
+// push adds an element to some array: an element reference whose narrowed type includes undefined (or
+// unknown, which absorbs it) may name that element. The other element references name elements that
+// exist, which push does not change.
+export function invalidateMissingElements(cx: Cx, env: Env): void {
+  cx.invalidations += 1;
+  for (const [k, t] of env.vars) {
+    if (k.charAt(k.length - 1) === "]" && (hasMember(t, "undef") || hasMember(t, "unknown"))) {
+      env.vars.delete(k);
+    }
   }
 }
 
@@ -247,12 +224,12 @@ export function invalidateElements(cx: Cx, env: Env): void {
 export function invalidateProperty(cx: Cx, env: Env, name: string): void {
   cx.invalidations += 1;
   const part = "." + name;
-  for (const k of env.sound.keys()) {
+  for (const k of env.vars.keys()) {
     let at = k.indexOf(part);
     while (at >= 0) {
       const next = k.charAt(at + part.length);
       if (next === "" || next === "." || next === "[") {
-        env.sound.delete(k);
+        env.vars.delete(k);
         break;
       }
       at = k.indexOf(part, at + 1);
@@ -282,8 +259,7 @@ function refSym(cx: Cx, e: Expr): VarSym | undefined {
 // (see elementRef).
 // `constant` tells whether tsc applies aliased conditions to it (isConstantReference).
 // For a property reference `b.p`, base is the reference b and prop is p. Its declared type is the
-// type of p in tsc's narrowed type of b. A property is read only after its object is read, and that
-// read is accepted only when tsc's type of the object contains its sound type (describes).
+// type of p in the narrowed type of b.
 export interface Ref {
   key: string;
   sym: VarSym;
@@ -434,30 +410,4 @@ export function applyNarrowing(n: Narrowing, env: Env, assumeTrue: boolean, leve
       if (level >= ALIAS_LEVELS) return cloneEnv(env);
       return applyNarrowing(n.n, env, assumeTrue, level + 1);
   }
-}
-
-// tsc's narrowed type of a reference may be used in place of its sound type when it contains every
-// value of the sound type. Literal precision matters: a discriminant's literal selects an object's
-// member, and a switch whose case values cover a literal type makes the code after it unreachable.
-export function describes(ty: Type, sound: Type): boolean {
-  return assignable(sound, ty);
-}
-
-export const UNTRUSTED_LENGTH =
-  "tsc keeps the narrowing of 'length' after calls to push and pop, which change it, " +
-  "after calls to user-defined functions, and after writes to properties named 'length'";
-
-export const UNTRUSTED_ELEMENT = "tsc keeps the narrowing of an element where it need not describe the " +
-  "value: a call to pop may have removed the element, and a call to a user-defined function or a write " +
-  "to a property with the same name may have replaced the array or removed the element";
-
-export const UNTRUSTED_SIZE = "tsc keeps the narrowing of 'size' after calls to set and delete, which " +
-  "change it, after calls to user-defined functions, and after writes to properties named 'size'";
-
-export const UNTRUSTED_NARROWING =
-  "tsc keeps the narrowing where it need not describe the value: a call to a " +
-  "user-defined function or a write to a property with the same name may have changed the value";
-
-export function untrustedNarrowing(what: string, ty: Type, reason: string): string {
-  return "reading " + what + " narrowed to '" + typeToString(ty) + "' is not supported here (" + reason + ")";
 }

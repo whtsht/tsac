@@ -4,17 +4,15 @@
 // Narrowing is flow-sensitive, as in tsc: an environment maps each variable to its narrowed type at
 // the current program point. Conditions produce one environment for the true branch and one for the
 // false branch; branches are joined by union; loops are iterated until the loop-head environment
-// stops changing. tsac tracks literal types so that it rejects comparisons tsc rejects (TS2367).
-// Iterations used to compute a loop fixed point run in "dry" mode: their diagnostics are discarded
-// and only the final pass reports errors and produces IR.
+// stops changing. tsac tracks literal types, which select the members of discriminated unions and
+// make the code after an exhaustive switch unreachable, and which reject comparisons as tsc does
+// (TS2367). Iterations used to compute a loop fixed point run in "dry" mode: their diagnostics are
+// discarded and only the final pass reports errors and produces IR.
 //
-// Besides variables, tsc narrows property references such as `a.length` and `o.p`. An assignment to
-// `a` discards that narrowing, but a call such as `a.push(1)` does not, although it changes the
-// length. tsac reproduces this so that it rejects the comparisons tsc rejects, and keeps a second set
-// of narrowings that describe the values (Env.sound). A read is accepted only where tsc's narrowed
-// type contains every value of the sound type, so the type of every accepted expression contains its
-// value. This includes literal types: a discriminant's literal selects an object's member, and an
-// exhaustive switch makes the code after it unreachable.
+// Besides variables, property references such as `a.length` and `o.p` and element references are
+// narrowed. The type of every accepted expression contains its value, so these narrowings are
+// discarded wherever the reference may change: tsc keeps them after calls such as `a.push(1)` or a
+// call to a user-defined function that writes `o.p`, and tsac does not (see Env.vars).
 //
 // tsc also narrows through a `const` whose initializer is a condition (`const c = x === 1; if (c)`
 // narrows x), but only references it considers constant: `const` variables, and parameters and `let`

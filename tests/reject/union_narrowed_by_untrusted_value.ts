@@ -1,6 +1,7 @@
-// error: reading a variable narrowed to '{ k: "b"; w: string; }' is not supported here
+// error: Property 'w' does not exist on type 'T'.
 // tsc: accept
-// tsc keeps `b.k: "b"` after setA, so t.k === b.k would select the member of "b" while b.k is "a"
+// setA(b) sets b.k to "a". tsc keeps b.k: "b" after the call, so t.k === b.k would select the member
+// of "b"; tsac discards that narrowing, so t keeps both members
 type T = { k: "a"; v: number } | { k: "b"; w: string };
 interface Box {
   k: "a" | "b";

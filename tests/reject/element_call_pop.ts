@@ -1,6 +1,7 @@
-// error: a call to a user-defined function or a write to a property with the same name may have replaced the array or removed the element
+// error: Operator '+' cannot be applied to types 'number | undefined' and 'number'.
 // tsc: accept
-// drop(a) removes a[0], but tsc keeps the narrowing of a[0] after the call
+// drop(a) removes a[0]. tsc keeps the narrowing of a[0] after the call; tsac discards it, so a[0]
+// has type number | undefined
 function drop(b: number[]): void {
   b.pop();
 }

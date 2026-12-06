@@ -1,6 +1,7 @@
-// error: reading a variable narrowed to 'number' is not supported here
+// error: Type 'number | undefined' is not assignable to type 'number'.
 // tsc: accept
-// tsc keeps `b.p: number` after clear, so x === b.p would narrow x to number while both are undefined
+// clear(b) sets b.p to undefined. tsc keeps b.p: number after the call, so x === b.p would narrow x to
+// number; tsac discards that narrowing, so x keeps its type
 interface Box {
   p: number | undefined;
 }

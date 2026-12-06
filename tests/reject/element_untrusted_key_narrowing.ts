@@ -1,6 +1,7 @@
-// error: reading a property narrowed to '0' is not supported here
+// error: Operator '*' cannot be applied to types 'number | string | undefined' and 'number'.
 // tsc: accept
-// i would have tsc's type 0 but the value 1, so tsc would record the typeof check of a[1] for a[0]
+// bump(b) sets b.n to 1, so i is 1 and the typeof check narrows a[1]. tsc keeps b.n: 0 after the call
+// and would narrow a[0]; tsac discards that narrowing, so i has type number and the check narrows a[i]
 interface Box {
   n: number;
 }

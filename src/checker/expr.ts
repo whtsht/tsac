@@ -23,7 +23,7 @@ import {
 } from "../types.ts";
 import { afterAssign, checkIndex, checkMember, checkTarget } from "./access.ts";
 import { checkCall, rejectUnknown } from "./call.ts";
-import { checkCoalesce, checkCompared, checkConditional, condAsValue } from "./cond.ts";
+import { checkCoalesce, checkConditional, condAsValue } from "./cond.ts";
 import {
   Checked,
   coerce,
@@ -37,7 +37,7 @@ import {
   requireNumber,
   unparen,
 } from "./context.ts";
-import { trustedVarType } from "./env.ts";
+import { varType } from "./env.ts";
 import { checkArrayLit, checkObjectLit } from "./literal.ts";
 import { checkNew } from "./map.ts";
 import { isImported, lookup } from "./names.ts";
@@ -88,8 +88,7 @@ function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
     if (reads === undefined) cx.reads.set(cx.func, [sym]);
     else reads.push(sym);
   }
-  const ty = trustedVarType(cx, env, sym, pos);
-  if (ty === undefined) return errorResult();
+  const ty = varType(env, sym);
   if (ty.length === 0 && sym.declared.length > 0) {
     report(cx, pos, neverMessage("'" + name + "'"));
     return errorResult();
@@ -162,8 +161,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
     case "Unary": {
       if (e.op === "!") return condAsValue(cx, e, env);
       if (e.op === "typeof") {
-        // typeof uses only the run-time tag, so any element or property may be read for it
-        const r = checkCompared(cx, e.operand, env);
+        const r = checkExpr(cx, e.operand, env, false);
         return { e: { k: "typeof", e: r.e }, ty: TYPEOF_RESULT, rep: "str" };
       }
       const r = checkExpr(cx, e.operand, env, false);
@@ -284,9 +282,9 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
     case "Call":
       return checkCall(cx, e, env);
     case "Member":
-      return checkMember(cx, e, env, "value");
+      return checkMember(cx, e, env);
     case "Index":
-      return checkIndex(cx, e, env, "value");
+      return checkIndex(cx, e, env);
     case "Cond":
       return checkConditional(cx, e, env, undefined);
     case "New":

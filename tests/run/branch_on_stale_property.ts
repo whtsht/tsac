@@ -1,5 +1,5 @@
-// A boolean property whose narrowing tsc keeps after a call is tested as a condition. tsc's type
-// there is the narrowed literal, but the test reads the actual value.
+// A boolean property whose narrowing tsc keeps after a call is tested as a condition. tsac discards
+// the narrowing at the call, so the property has type boolean there.
 
 interface State {
   failed: boolean;
@@ -20,7 +20,7 @@ function fresh(): State {
   return { failed: false, steps: 0 };
 }
 
-// tsc's type of the second st.failed is false; its value is true
+// tsc's type of the second st.failed is false; tsac's is boolean, and its value is true
 function ifTest(st: State): string {
   if (st.failed) return "a";
   fail(st);

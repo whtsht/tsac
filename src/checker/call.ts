@@ -28,7 +28,7 @@ import {
   report,
   requireNumber,
 } from "./context.ts";
-import { invalidateAll, invalidateElements, invalidateProperty } from "./env.ts";
+import { invalidateAll, invalidateElements, invalidateMissingElements, invalidateProperty } from "./env.ts";
 import { checkExpr, checkValue } from "./expr.ts";
 import { checkMapMethod } from "./map.ts";
 import { lookup } from "./names.ts";
@@ -313,7 +313,6 @@ function checkArrayMethod(
   if (name === "pop") {
     const args = checkArgs(cx, e, env, obj.e, [], 0, []);
     if (args === undefined) return errorResult();
-    // tsc keeps the narrowing of `x.length` and of the elements; only the sound ones are discarded
     invalidateProperty(cx, env, "length");
     invalidateElements(cx, env);
     return { e: { k: "arrfn", fn: "pop", elem: rep, args: args }, ty: union(elem, UNDEFINED), rep: "val" };
@@ -376,8 +375,8 @@ function checkMethodCall(
     const a = onlyArg(cx, e, "push");
     if (a === undefined) return errorResult();
     const value = argTo(cx, a.pos, checkValue(cx, a, env, elem), elem);
-    // tsc keeps the narrowing of `x.length`; only the sound one is discarded
     invalidateProperty(cx, env, "length");
+    invalidateMissingElements(cx, env);
     return {
       e: { k: "push", elem: repOfType(elem), arr: obj.e, value: value },
       ty: NUMBER,

@@ -154,10 +154,8 @@ export type Narrowing =
 // "truthy": the reference is truthy or falsy; "clause": the reference is the discriminant of a switch
 // and control enters the clauses start..end-1 from the switch (see narrowBySwitch); "disc": the
 // reference is an object whose property `prop`, a discriminant, is narrowed by `how`.
-// For "eq", `sound` is a type that contains the compared value; tsc's type `value` can be narrower
-// (see soundNarrow).
 export type Narrow =
-  | { k: "eq"; value: Type; isEq: boolean; sound: Type }
+  | { k: "eq"; value: Type; isEq: boolean }
   | { k: "typeof"; name: string; isEq: boolean }
   | { k: "truthy"; truthy: boolean }
   | { k: "clause"; types: Type[]; start: number; end: number }
@@ -168,7 +166,7 @@ export type Narrow =
 export function negateNarrow(n: Narrow): Narrow {
   switch (n.k) {
     case "eq":
-      return { k: "eq", value: n.value, isEq: !n.isEq, sound: n.sound };
+      return { k: "eq", value: n.value, isEq: !n.isEq };
     case "typeof":
       return { k: "typeof", name: n.name, isEq: !n.isEq };
     case "truthy":
@@ -177,22 +175,6 @@ export function negateNarrow(n: Narrow): Narrow {
       return n;
     case "disc":
       return { k: "disc", prop: n.prop, how: negateNarrow(n.how) };
-  }
-}
-
-// The narrowing by the types that contain the compared values. An operand of `===` is read for its
-// tag only, so its type can be tsc's narrowed type, which the checker otherwise accepts only where it
-// contains the value. Narrowing by such a type can remove the member the value belongs to: `x !== y`
-// removes the unit type of y from x, `x === y` keeps the members of x comparable to y, and comparing
-// a discriminant selects members by the literal.
-export function soundNarrow(n: Narrow): Narrow {
-  switch (n.k) {
-    case "eq":
-      return { k: "eq", value: n.sound, isEq: n.isEq, sound: n.sound };
-    case "disc":
-      return { k: "disc", prop: n.prop, how: soundNarrow(n.how) };
-    default:
-      return n;
   }
 }
 

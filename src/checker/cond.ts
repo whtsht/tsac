@@ -22,7 +22,7 @@ import {
   UNDEFINED,
   union,
 } from "../types.ts";
-import { checkIndex, checkMember, ReadUse, writableVar } from "./access.ts";
+import { writableVar } from "./access.ts";
 import { rejectUnknown } from "./call.ts";
 import {
   Checked,
@@ -48,7 +48,6 @@ import {
   narrowRef,
   refNarrowing,
   setVar,
-  soundType,
 } from "./env.ts";
 import { checkExpr, checkValue } from "./expr.ts";
 
@@ -133,31 +132,13 @@ function typeofComparison(e: Expr & { kind: "Binary" }): { operand: Expr; name: 
   return undefined;
 }
 
-// An operand of ===, !== or typeof: these use only the run-time tag and payload of a tagged value,
-// so any element or property may be read for them
-export function checkCompared(cx: Cx, e: Expr, env: Env): Checked {
-  const u = unparen(e);
-  if (u.kind === "Index") return checkIndex(cx, u, env, "tag");
-  if (u.kind === "Member") return checkMember(cx, u, env, "tag");
-  return checkExpr(cx, e, env, false);
-}
-
-// A type that contains the value of an operand of `===`, which is read for its tag only
-// (checkCompared): the sound type of a reference (see soundNarrow)
-function operandSound(cx: Cx, e: Expr, env: Env, r: Checked): Type {
-  const ref = narrowRef(cx, e, env);
-  return ref === undefined ? r.ty : soundType(env, ref);
-}
-
 function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResult {
-  const l = checkCompared(cx, e.left, env);
-  const leftSoundType = operandSound(cx, e.left, env, l);
+  const l = checkExpr(cx, e.left, env, false);
   const mark = cx.invalidations;
-  const r = checkCompared(cx, e.right, env);
-  const rightSoundType = operandSound(cx, e.right, env, r);
+  const r = checkExpr(cx, e.right, env, false);
   // The left operand is read before the right one is evaluated: if that evaluation can change a
   // property, the comparison need not describe the property's value afterwards
-  const leftSound = cx.invalidations === mark;
+  const leftSettled = cx.invalidations === mark;
   const tc = typeofComparison(e);
   if (tc !== undefined) return checkTypeofEquality(cx, e, env, l, r, tc.operand, tc.name);
   rejectUnknown(cx, l.ty, e.left.pos, "comparing");
@@ -180,17 +161,15 @@ function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResu
   let n = NO_NARROWING;
   const lr = narrowRef(cx, e.left, env);
   if (lr !== undefined && !assignsTo(e.right, lr.sym.name)) {
-    const sound = rightSoundType;
-    narrowIn(t, lr, { k: "eq", value: r.ty, isEq: isEq, sound: sound }, leftSound);
-    narrowIn(f, lr, { k: "eq", value: r.ty, isEq: !isEq, sound: sound }, leftSound);
-    n = refNarrowing(lr, { k: "eq", value: r.ty, isEq: isEq, sound: sound });
+    narrowIn(t, lr, { k: "eq", value: r.ty, isEq: isEq }, leftSettled);
+    narrowIn(f, lr, { k: "eq", value: r.ty, isEq: !isEq }, leftSettled);
+    n = refNarrowing(lr, { k: "eq", value: r.ty, isEq: isEq });
   }
   const rr = narrowRef(cx, e.right, env);
   if (rr !== undefined) {
-    const sound = leftSoundType;
-    narrowIn(t, rr, { k: "eq", value: l.ty, isEq: isEq, sound: sound }, true);
-    narrowIn(f, rr, { k: "eq", value: l.ty, isEq: !isEq, sound: sound }, true);
-    n = bothNarrowing(n, refNarrowing(rr, { k: "eq", value: l.ty, isEq: isEq, sound: sound }));
+    narrowIn(t, rr, { k: "eq", value: l.ty, isEq: isEq }, true);
+    narrowIn(f, rr, { k: "eq", value: l.ty, isEq: !isEq }, true);
+    n = bothNarrowing(n, refNarrowing(rr, { k: "eq", value: l.ty, isEq: isEq }));
   }
   return { e: equalityExpr(isEq ? "===" : "!==", l, r), ty: BOOLEAN, rep: "bool", t: t, f: f, n: n };
 }
@@ -291,8 +270,8 @@ function coalesceLeft(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CoalesceP
   const nullish = cloneEnv(env);
   const ref = narrowRef(cx, e.left, env);
   if (ref !== undefined) {
-    narrowIn(nonNull, ref, { k: "eq", value: UNDEFINED, isEq: false, sound: UNDEFINED }, true);
-    narrowIn(nullish, ref, { k: "eq", value: UNDEFINED, isEq: true, sound: UNDEFINED }, true);
+    narrowIn(nonNull, ref, { k: "eq", value: UNDEFINED, isEq: false }, true);
+    narrowIn(nullish, ref, { k: "eq", value: UNDEFINED, isEq: true }, true);
   }
   return { l: l, nonNull: nonNull, nullish: nullish };
 }
@@ -322,14 +301,14 @@ export function checkCoalesce(
 // `cond ? then : else`. As in tsc, each branch is checked with the narrowing of its outcome of the
 // condition and with the contextual type of the whole expression, and the type is the union of the
 // types of the branches. tsc does not narrow by the branches when the whole expression is a condition
-// (narrowType has no case for a conditional expression), so checkCondFor checks it as a value.
+// (narrowType has no case for a conditional expression), so checkCond checks it as a value.
 export function checkConditional(
   cx: Cx,
   e: Expr & { kind: "Cond" },
   env: Env,
   expected: Type | undefined,
 ): Checked {
-  const c = checkBranch(cx, e.cond, env);
+  const c = checkCond(cx, e.cond, env);
   requireBoolean(cx, c.ty, e.cond.pos);
   const a = checkValue(cx, e.then, c.t, expected);
   const b = checkValue(cx, e.else, c.f, expected);
@@ -390,18 +369,7 @@ function checkAssignCond(cx: Cx, e: Expr & { kind: "Assign" }, env: Env): CondRe
 }
 
 export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
-  return checkCondFor(cx, e, env, "value");
-}
-
-// The condition of an if statement, a loop or a conditional expression: its value only selects a branch
-export function checkBranch(cx: Cx, e: Expr, env: Env): CondResult {
-  return checkCondFor(cx, e, env, "branch");
-}
-
-// use is "branch" when the value of e only selects a branch. The operands of `!`, `&&` and `||` then
-// do too: the value of `a && b` is the value of a or of b.
-function checkCondFor(cx: Cx, e: Expr, env: Env, use: ReadUse): CondResult {
-  if (e.kind === "Paren") return checkCondFor(cx, e.expr, env, use);
+  if (e.kind === "Paren") return checkCond(cx, e.expr, env);
   if (e.kind === "Bool") {
     return {
       e: { k: "bool", v: e.value },
@@ -413,7 +381,7 @@ function checkCondFor(cx: Cx, e: Expr, env: Env, use: ReadUse): CondResult {
     };
   }
   if (e.kind === "Unary" && e.op === "!") {
-    const c = checkCondFor(cx, e.operand, env, use);
+    const c = checkCond(cx, e.operand, env);
     requireBoolean(cx, c.ty, e.operand.pos);
     return {
       e: { k: "not", e: c.e },
@@ -425,9 +393,9 @@ function checkCondFor(cx: Cx, e: Expr, env: Env, use: ReadUse): CondResult {
     };
   }
   if (e.kind === "Binary" && e.op === "&&") {
-    const a = checkCondFor(cx, e.left, env, use);
+    const a = checkCond(cx, e.left, env);
     requireBoolean(cx, a.ty, e.left.pos);
-    const b = checkCondFor(cx, e.right, a.t, use);
+    const b = checkCond(cx, e.right, a.t);
     requireBoolean(cx, b.ty, e.right.pos);
     const ty = canBeTruthy(a.ty) ? union(falsyPart(a.ty), b.ty) : a.ty;
     return {
@@ -440,9 +408,9 @@ function checkCondFor(cx: Cx, e: Expr, env: Env, use: ReadUse): CondResult {
     };
   }
   if (e.kind === "Binary" && e.op === "||") {
-    const a = checkCondFor(cx, e.left, env, use);
+    const a = checkCond(cx, e.left, env);
     requireBoolean(cx, a.ty, e.left.pos);
-    const b = checkCondFor(cx, e.right, a.f, use);
+    const b = checkCond(cx, e.right, a.f);
     requireBoolean(cx, b.ty, e.right.pos);
     const ty = canBeFalsy(a.ty) ? union(truthyPart(a.ty), b.ty) : a.ty;
     return {
@@ -462,9 +430,7 @@ function checkCondFor(cx: Cx, e: Expr, env: Env, use: ReadUse): CondResult {
     return checkAssignCond(cx, e, env);
   }
   const u = unparen(e);
-  const r = use === "branch" && u.kind === "Member"
-    ? checkMember(cx, u, env, use)
-    : checkExpr(cx, e, env, false);
+  const r = checkExpr(cx, e, env, false);
   let t = cloneEnv(env);
   let f = cloneEnv(env);
   let n = NO_NARROWING;

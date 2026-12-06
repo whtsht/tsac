@@ -1,6 +1,6 @@
-// error: a call to pop may have removed the element
+// error: Operator '+' cannot be applied to types 'number | undefined' and 'number'.
 // tsc: accept
-// tsc keeps the narrowing of a[0] to number after the pop, while the element no longer exists
+// The pop removes a[0]. tsc keeps the narrowing of a[0] to number after the pop; tsac discards it
 function f(a: number[]): number {
   if (a[0] !== undefined) {
     a.pop();

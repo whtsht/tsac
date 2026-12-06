@@ -13,7 +13,7 @@ export interface SourceFile {
   base: number;
 }
 
-export function lineCol(src: string, pos: number): { line: number; col: number } {
+function lineCol(src: string, pos: number): { line: number; col: number } {
   let line = 1;
   let col = 1;
   let i = 0;

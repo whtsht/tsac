@@ -31,7 +31,7 @@ import { typeEquals, UNDEFINED } from "./types.ts";
 import { acceptsUndefined } from "./checker/call.ts";
 import { Cx, ModuleScope, report, Scope, TopCall } from "./checker/context.ts";
 import { newEnv } from "./checker/env.ts";
-import { declares, predeclare } from "./checker/names.ts";
+import { declares, declaresAny, predeclare } from "./checker/names.ts";
 import { checkCtorEnd, checkNoCtor, declareClass, newFuncSym } from "./checker/class.ts";
 import { registerTypes, resolveTypes } from "./checker/resolve.ts";
 import { checkIntrinsic } from "./checker/intrinsics.ts";
@@ -79,7 +79,8 @@ function checkFunctionBody(cx: Cx, top: Scope, f: FuncDecl, dir: string): TFunc 
   const b = top.names.get(f.name);
   if (b === undefined || b.k !== "func") return undefined;
   const fn = b.fn;
-  if (f.intrinsic !== undefined) return { sym: fn, body: [], intrinsic: checkIntrinsic(cx, f, fn, dir) };
+  const keys = f.intrinsic;
+  if (keys !== undefined) return { sym: fn, body: [], intrinsic: checkIntrinsic(cx, f, keys, fn, dir) };
   return checkBody(cx, top, fn, f.body, f.pos);
 }
 
@@ -92,8 +93,7 @@ function checkClassBodies(cx: Cx, top: Scope, c: ClassDecl, funcs: TFunc[]): voi
   const init = cls.ctor;
   if (ctor === undefined || init === undefined) checkNoCtor(cx, cls);
   else {
-    const self = init.params[0];
-    if (self !== undefined) cx.ctor = { cls: cls, self: self };
+    cx.ctor = cls;
     funcs.push(checkBody(cx, top, init, ctor.body, ctor.pos));
     cx.ctor = undefined;
   }
@@ -317,7 +317,7 @@ function importNames(cx: Cx, modules: Module[], scopes: ModuleScope[], i: number
     const from = target.prog.body;
     const ns = d.namespace;
     if (ns !== undefined) {
-      if (declares(m.prog.body, ns.name, true, false) || declares(m.prog.body, ns.name, false, false)) {
+      if (declaresAny(m.prog.body, ns.name)) {
         report(cx, ns.pos, "Import declaration conflicts with local declaration of '" + ns.name + "'.");
       } else if (scope.imports.has(ns.name)) {
         report(cx, ns.pos, "Duplicate identifier '" + ns.name + "'.");
@@ -327,7 +327,7 @@ function importNames(cx: Cx, modules: Module[], scopes: ModuleScope[], i: number
       }
     }
     for (const n of d.names) {
-      if (declares(m.prog.body, n.name, true, false) || declares(m.prog.body, n.name, false, false)) {
+      if (declaresAny(m.prog.body, n.name)) {
         report(cx, n.pos, "Import declaration conflicts with local declaration of '" + n.name + "'.");
         continue;
       }
@@ -337,7 +337,7 @@ function importNames(cx: Cx, modules: Module[], scopes: ModuleScope[], i: number
       }
       const isType = declares(from, n.name, true, true);
       if (!isType && !declares(from, n.name, false, true)) {
-        const declared = declares(from, n.name, true, false) || declares(from, n.name, false, false);
+        const declared = declaresAny(from, n.name);
         report(
           cx,
           n.pos,

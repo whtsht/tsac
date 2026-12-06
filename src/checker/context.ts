@@ -27,13 +27,6 @@ export interface ClassSym {
   sym: VarSym;
 }
 
-// The constructor being checked and its `this`. Until every property is assigned, `this` is only used
-// to read and write properties (see checkThis).
-export interface CtorCx {
-  cls: ClassSym;
-  self: VarSym;
-}
-
 // A scope; the scope without a parent is the top-level scope of a module, which also holds the
 // bindings that the module imports
 export interface Scope {
@@ -103,7 +96,9 @@ export interface Cx {
   invalidations: number;
   // Classes by the id of their instance types
   classes: Map<number, ClassSym>;
-  ctor: CtorCx | undefined;
+  // The class whose constructor is being checked. Until every property is assigned, `this` is only used
+  // to read and write properties (see checkThis).
+  ctor: ClassSym | undefined;
 }
 
 // The type of a class is registered with a TypeDecl of an interface with the class's properties

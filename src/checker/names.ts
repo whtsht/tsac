@@ -18,10 +18,16 @@ export function declares(stmts: Stmt[], name: string, types: boolean, exportedOn
   return false;
 }
 
+// Whether stmts declare name at the top level as a type or as a value
+export function declaresAny(stmts: Stmt[], name: string): boolean {
+  return declares(stmts, name, true, false) || declares(stmts, name, false, false);
+}
+
 // The binding of `ns.name` when e is that expression and ns is a namespace import: the value that the
-// module exports as name. Reports an error and returns undefined when there is no such value. Returns
-// undefined without a report, and sets isNamespace to false, when the object of e is not a namespace.
-export interface NamespaceMember {
+// module exports as name. Returns undefined when there is no such value, after reporting an error.
+// Returns undefined without a report, and sets isNamespace to false, when the object of e is not a
+// namespace.
+interface NamespaceMember {
   isNamespace: boolean;
   binding: Binding | undefined;
 }
@@ -39,17 +45,9 @@ export function namespaceMember(cx: Cx, e: Expr & { kind: "Member" }): Namespace
     );
     return { isNamespace: true, binding: undefined };
   }
-  const b = ns.mod.top.names.get(e.name);
-  if (b === undefined) {
-    report(
-      cx,
-      e.pos,
-      "'" + obj.name + "." + e.name + "' is read before the module that declares it has been " +
-        "evaluated (JavaScript throws a ReferenceError; in an import cycle, a module can be evaluated " +
-        "before a module it imports)",
-    );
-  }
-  return { isNamespace: true, binding: b };
+  // Every module declares its values before any code is checked, so the binding is missing only when
+  // its declaration has been reported as an error
+  return { isNamespace: true, binding: ns.mod.top.names.get(e.name) };
 }
 
 // Finds the binding of name. A reference to an imported binding marks its import declaration as

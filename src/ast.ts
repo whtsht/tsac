@@ -56,7 +56,7 @@ export type BinaryOp =
   | ">>"
   | ">>>";
 export type AssignOp = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" | ">>>=";
-export type UnaryOp = "-" | "+" | "!" | "~" | "typeof";
+type UnaryOp = "-" | "+" | "!" | "~" | "typeof";
 
 export type Expr =
   | { kind: "Num"; value: number; pos: number }
@@ -89,8 +89,6 @@ export interface VarDecl {
   // Whether the declaration has the `export` modifier (only at the top level of a module)
   exported: boolean;
   pos: number;
-  // End offset of the declaration including its initializer (used to detect use before declaration)
-  end: number;
 }
 
 export interface Param {

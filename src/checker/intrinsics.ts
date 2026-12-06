@@ -117,9 +117,15 @@ function isCommandResult(o: ObjType): boolean {
   return true;
 }
 
-// Checks the declaration of an intrinsic function (f.intrinsic is set) whose symbol is fn, declared in
-// the module whose directory is dir (Module.dir). Returns its code.
-export function checkIntrinsic(cx: Cx, f: FuncDecl, fn: FuncSym, dir: string): TIntrinsic | undefined {
+// Checks the declaration f of an intrinsic function, whose tokens have the keys (FuncDecl.intrinsic) and
+// whose symbol is fn, declared in the module whose directory is dir (Module.dir). Returns its code.
+export function checkIntrinsic(
+  cx: Cx,
+  f: FuncDecl,
+  keys: string[],
+  fn: FuncSym,
+  dir: string,
+): TIntrinsic | undefined {
   const def = findIntrinsic(f.name);
   if (def === undefined) {
     const names: string[] = [];
@@ -127,7 +133,7 @@ export function checkIntrinsic(cx: Cx, f: FuncDecl, fn: FuncSym, dir: string): T
     report(cx, f.pos, "'" + f.name + "' is not an intrinsic function (they are " + names.join(", ") + ")");
     return undefined;
   }
-  if (f.intrinsic === undefined || !sameKeys(f.intrinsic, def.source)) {
+  if (!sameKeys(keys, def.source)) {
     report(
       cx,
       f.pos,

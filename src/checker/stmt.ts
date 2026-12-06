@@ -511,7 +511,7 @@ function checkForOf(cx: Cx, s: Stmt & { kind: "ForOf" }, env: Env, out: TStmt[])
     }
     for (const sym of syms) sym.declared = elem === undefined ? NEVER : elem;
   } else {
-    const m = iter.rep === "map" && iter.ty.length === 1 ? onlyMap(iter.ty) : undefined;
+    const m = iter.rep === "map" ? onlyMap(iter.ty) : undefined;
     if (m === undefined && iter.rep === "map") {
       report(cx, s.iter.pos, "iterating a union of Map types is not supported");
     }

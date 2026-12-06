@@ -374,7 +374,7 @@ Deno.test("positions are offset by the base of the file", () => {
   const diags: Diag[] = [];
   const prog = parse("let x = 1;", 100, diags);
   const s = prog.body[0];
-  assertEquals(s !== undefined && s.kind === "VarDecl" ? [s.pos, s.end] : [], [100, 109]);
+  assertEquals(s !== undefined && s.kind === "VarDecl" ? s.pos : -1, 100);
   parse("let y = #;", 200, diags);
   assertEquals(diags.map((d) => d.pos), [208]);
 });

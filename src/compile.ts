@@ -4,7 +4,7 @@ import { emitC } from "./emit.ts";
 import { loadModules } from "./modules.ts";
 
 // files holds the source files of the diagnostics; it is empty when the entry cannot be read
-export interface CompileResult {
+interface CompileResult {
   c: string | undefined;
   diags: Diag[];
   files: SourceFile[];

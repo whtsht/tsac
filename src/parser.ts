@@ -100,7 +100,6 @@ const RESERVED: string[] = [
 
 // Keywords reported as unsupported when they appear in an expression
 const UNSUPPORTED_EXPR_KEYWORDS: string[] = [
-  "this",
   "super",
   "function",
   "class",
@@ -114,19 +113,13 @@ const UNSUPPORTED_EXPR_KEYWORDS: string[] = [
 function cur(st: ParseState): Token {
   const t = st.toks[st.i];
   if (t !== undefined) return t;
-  return { kind: "eof", text: "", value: "", num: 0, pos: 0, end: 0, nlBefore: false, marked: false };
+  return { kind: "eof", text: "", value: "", num: 0, pos: 0, nlBefore: false, marked: false };
 }
 
 function next(st: ParseState): Token {
   const t = st.toks[st.i + 1];
   if (t !== undefined) return t;
   return cur(st);
-}
-
-function prevEnd(st: ParseState): number {
-  const t = st.toks[st.i - 1];
-  if (t !== undefined) return t.end;
-  return 0;
 }
 
 function err(st: ParseState, pos: number, message: string): void {
@@ -801,7 +794,6 @@ function parseVarDecl(st: ParseState): VarDecl {
     init: init,
     exported: false,
     pos: kw.pos,
-    end: prevEnd(st),
   };
 }
 
@@ -1462,7 +1454,6 @@ export function parse(src: string, base: number, diags: Diag[]): Program {
   const toks = tokenize(src, diags);
   for (const t of toks) {
     t.pos += base;
-    t.end += base;
   }
   for (let i = before; i < diags.length; i++) {
     const d = diags[i];

@@ -23,7 +23,7 @@ import {
   widen,
 } from "../types.ts";
 import { afterAssign, checkIndex, checkMember, checkTarget } from "./access.ts";
-import { checkCall, rejectUnknown } from "./call.ts";
+import { checkCall, notEvaluatedMessage, recordRead, rejectUnknown } from "./call.ts";
 import { checkThis } from "./class.ts";
 import { checkCoalesce, checkConditional, condAsValue } from "./cond.ts";
 import {
@@ -87,7 +87,6 @@ export function checkBinding(
   pos: number,
   env: Env,
 ): Checked {
-  const name = text;
   if (b.k === "func") {
     report(cx, pos, "functions cannot be used as values (not supported)");
     return errorResult();
@@ -102,16 +101,11 @@ export function checkBinding(
   }
   const sym = b.sym;
   if (!sym.ready && imported) {
-    report(
-      cx,
-      pos,
-      "'" + name + "' is read before the module that declares it has been evaluated (JavaScript throws a " +
-        "ReferenceError; in an import cycle, a module can be evaluated before a module it imports)",
-    );
+    report(cx, pos, notEvaluatedMessage(text));
     return errorResult();
   }
   if (!sym.ready) {
-    report(cx, pos, "Block-scoped variable '" + name + "' used before its declaration.");
+    report(cx, pos, "Block-scoped variable '" + text + "' used before its declaration.");
     return errorResult();
   }
   if (sym.isTopLevel && cx.func !== undefined) {
@@ -122,13 +116,11 @@ export function checkBinding(
       return errorResult();
     }
     sym.global = true;
-    const reads = cx.reads.get(cx.func);
-    if (reads === undefined) cx.reads.set(cx.func, [sym]);
-    else reads.push(sym);
+    recordRead(cx, sym);
   }
   const ty = varType(env, sym);
   if (ty.length === 0 && sym.declared.length > 0) {
-    report(cx, pos, neverMessage("'" + name + "'"));
+    report(cx, pos, neverMessage("'" + text + "'"));
     return errorResult();
   }
   const declRep = repOfType(sym.declared);
@@ -149,8 +141,9 @@ function toStr(cx: Cx, r: Checked, pos: number): TExpr {
 }
 
 // Checks an expression whose value goes to a location of type `expected` (a declaration with a type
-// annotation, an assignment, an argument or a return value). An array literal takes its element
-// type from the expected type, as tsc's contextual typing does, and so does `new Map()` its type.
+// annotation, an assignment, an argument or a return value). As in tsc's contextual typing, the
+// expected type applies to array and object literals, `new Map()`, `new Array()`, the right operand of
+// `??` and the branches of `?:`.
 export function checkValue(cx: Cx, e: Expr, env: Env, expected: Type | undefined): Checked {
   const u = unparen(e);
   if (u.kind === "ArrayLit") return checkArrayLit(cx, u, env, expected);

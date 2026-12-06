@@ -19,23 +19,10 @@ import {
   widen,
 } from "../types.ts";
 import { Checked, coerceTo, Cx, Env, errorResult, failed, NEVER, report, unparen } from "./context.ts";
+import { onlyArrayElem } from "./env.ts";
 import { checkValue } from "./expr.ts";
 import { lookup } from "./names.ts";
 import { invarianceNote, layoutOf } from "./resolve.ts";
-
-// Element type for an array literal whose contextual type is `expected`. tsc takes the element
-// types of the array members of a union; tsac uses the element type only when there is one array
-// member.
-function contextualElem(expected: Type | undefined): Type | undefined {
-  if (expected === undefined) return undefined;
-  let elem: Type | undefined = undefined;
-  for (const m of expected) {
-    if (m.k !== "arr") continue;
-    if (elem !== undefined) return undefined;
-    elem = m.elem;
-  }
-  return elem;
-}
 
 export function checkArrayLit(
   cx: Cx,
@@ -43,7 +30,9 @@ export function checkArrayLit(
   env: Env,
   expected: Type | undefined,
 ): Checked {
-  const ctxElem = contextualElem(expected);
+  // tsc takes the element types of the array members of a union; tsac uses the element type only when
+  // there is one array member
+  const ctxElem = expected === undefined ? undefined : onlyArrayElem(expected);
   const elems: Checked[] = [];
   let acc: Type = NEVER;
   for (const x of e.elems) {

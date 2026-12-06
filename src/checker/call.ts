@@ -1,4 +1,6 @@
-// Calls of functions, of console.log, Math and String functions, and of methods of strings and arrays.
+// Calls of functions (including namespace members and intrinsic functions), of console.log, Math
+// functions, String.fromCharCode and parseInt, and of methods of strings, arrays and classes. Also
+// `new Array`.
 
 import { Expr } from "../ast.ts";
 import { FuncSym, MathFn, repOfType, StrFn, strFnRep, TExpr, VarSym } from "../tir.ts";
@@ -119,8 +121,8 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     report(
       cx,
       callee.pos,
-      "only calls to top-level functions, supported methods, console.log, Math.floor, Math.sqrt and " +
-        "String.fromCharCode are supported",
+      "only calls of declared functions and of methods are supported (calling a function value is not " +
+        "supported)",
     );
     return errorResult();
   } else {
@@ -156,6 +158,20 @@ export function recordCall(cx: Cx, fn: FuncSym, pos: number): void {
   }
 }
 
+// Records a read of the top-level binding sym in the current function for the check of top-level calls
+export function recordRead(cx: Cx, sym: VarSym): void {
+  if (cx.func === undefined) return;
+  const reads = cx.reads.get(cx.func);
+  if (reads === undefined) cx.reads.set(cx.func, [sym]);
+  else reads.push(sym);
+}
+
+// The message for a read of name before the module that declares it has been evaluated
+export function notEvaluatedMessage(name: string): string {
+  return "'" + name + "' is read before the module that declares it has been evaluated (JavaScript " +
+    "throws a ReferenceError; in an import cycle, a module can be evaluated before a module it imports)";
+}
+
 // Checks the arguments of a call of a user-defined function with the given parameters, of which the
 // first `required` are not optional. Returns the arguments followed by undefined for each omitted
 // optional parameter, or undefined when the number of arguments is wrong.
@@ -176,17 +192,10 @@ export function checkCallArgs(
   const args: TExpr[] = [];
   let i = 0;
   for (const a of argExprs) {
+    // The count check above guarantees a parameter for each argument
     const p = params[i];
-    const r = checkValue(cx, a, env, p === undefined ? undefined : p.declared);
-    if (p !== undefined && !assignable(r.ty, p.declared)) {
-      report(
-        cx,
-        a.pos,
-        "Argument of type '" + typeToString(r.ty) + "' is not assignable to parameter of type '" +
-          typeToString(p.declared) + "'." + invarianceNote(r.ty, p.declared),
-      );
-    }
-    args.push(p === undefined ? r.e : coerceTo(r, p.declared));
+    if (p === undefined) break;
+    args.push(argTo(cx, a.pos, checkValue(cx, a, env, p.declared), p.declared));
     i += 1;
   }
   while (i < params.length) {
@@ -239,13 +248,14 @@ function isPrimitiveType(t: Type): boolean {
   return true;
 }
 
-// Whether a function with this return type may end without a value (tsc 5.1 and later)
 function mathFunction(name: string): MathFn | undefined {
   if (name === "floor" || name === "sqrt" || name === "abs" || name === "round") return name;
   if (name === "max" || name === "min") return name;
   return undefined;
 }
 
+// Whether t accepts undefined. A function with such a return type may end without a value (tsc 5.1 and
+// later).
 export function acceptsUndefined(t: Type): boolean {
   return hasMember(t, "undef") || hasMember(t, "unknown");
 }
@@ -511,6 +521,7 @@ function checkMethodCall(
   env: Env,
 ): Checked {
   const obj = checkExpr(cx, callee.object, env, false);
+  if (failed(obj)) return errorResult();
   const recvErr = receiverError(obj);
   if (recvErr !== undefined) {
     report(cx, callee.pos, recvErr);

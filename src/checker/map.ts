@@ -1,4 +1,5 @@
-// Maps: `new Map` and the methods get, set, has and delete.
+// Maps: `new Map` and the methods get, set, has and delete. checkNew also dispatches `new` of classes and
+// of Array.
 
 import { Expr } from "../ast.ts";
 import { MapFn, mapFnRep, repOfType, TExpr } from "../tir.ts";
@@ -103,7 +104,7 @@ export function checkMapMethod(
   obj: Checked,
   env: Env,
 ): Checked {
-  const m = obj.ty.length === 1 ? onlyMap(obj.ty) : undefined;
+  const m = onlyMap(obj.ty);
   if (m === undefined) {
     report(cx, callee.pos, "method calls on a union of Map types are not supported");
     return errorResult();

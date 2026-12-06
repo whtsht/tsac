@@ -3,7 +3,7 @@
 import { Diag } from "./diag.ts";
 import { numberFromString, stringFromCharCodes } from "./sys.ts";
 
-export type TokenKind = "num" | "str" | "ident" | "punct" | "eof";
+type TokenKind = "num" | "str" | "ident" | "punct" | "eof";
 
 export interface Token {
   kind: TokenKind;
@@ -14,7 +14,6 @@ export interface Token {
   // num: numeric value
   num: number;
   pos: number;
-  end: number;
   // Whether a line terminator precedes this token (used to detect a newline after `return` etc.)
   nlBefore: boolean;
   // Whether a line comment that is exactly INTRINSIC_MARK precedes this token, separated from it only by
@@ -231,7 +230,8 @@ function readNumber(st: LexState): number {
       digits = readDigits(st, 2);
       text = "0b" + digits;
     }
-    if (digits.length === 0) {
+    // When readDigits has reported a misplaced separator (0x_1), the literal is not reported again
+    if (digits.length === 0 && st.diags.length === errorsBefore) {
       fail(st, start, "numeric literal has no digits");
       return 0;
     }
@@ -407,7 +407,6 @@ export function tokenize(src: string, diags: Diag[]): Token[] {
         value: "",
         num: 0,
         pos: start,
-        end: start,
         nlBefore: nl,
         marked: marked,
       });
@@ -423,7 +422,6 @@ export function tokenize(src: string, diags: Diag[]): Token[] {
         value: text,
         num: v,
         pos: start,
-        end: st.pos,
         nlBefore: nl,
         marked: marked,
       });
@@ -436,7 +434,6 @@ export function tokenize(src: string, diags: Diag[]): Token[] {
         value: v,
         num: 0,
         pos: start,
-        end: st.pos,
         nlBefore: nl,
         marked: marked,
       });
@@ -453,7 +450,6 @@ export function tokenize(src: string, diags: Diag[]): Token[] {
         value: text,
         num: 0,
         pos: start,
-        end: st.pos,
         nlBefore: nl,
         marked: marked,
       });
@@ -481,7 +477,6 @@ export function tokenize(src: string, diags: Diag[]): Token[] {
         value: matched,
         num: 0,
         pos: start,
-        end: st.pos,
         nlBefore: nl,
         marked: marked,
       });
@@ -493,7 +488,6 @@ export function tokenize(src: string, diags: Diag[]): Token[] {
     value: "",
     num: 0,
     pos: st.pos,
-    end: st.pos,
     nlBefore: false,
     marked: false,
   });

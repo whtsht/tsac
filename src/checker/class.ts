@@ -12,7 +12,7 @@
 import { ClassDecl, Expr, Param, TypeNode } from "../ast.ts";
 import { FuncSym, TExpr, VarSym } from "../tir.ts";
 import { findProp, ObjType, Type, UNDEFINED, union } from "../types.ts";
-import { acceptsUndefined, checkCallArgs, recordCall } from "./call.ts";
+import { acceptsUndefined, checkCallArgs, notEvaluatedMessage, recordCall, recordRead } from "./call.ts";
 import { Checked, ClassSym, Cx, Env, errorResult, NEVER, report, Scope, unparen } from "./context.ts";
 import { invalidateAll } from "./env.ts";
 import { isImported, newVarSym } from "./names.ts";
@@ -137,7 +137,7 @@ function unassigned(cls: ClassSym, env: Env): string | undefined {
 // A read of property name of `this` (also by a compound assignment or an update) in a constructor
 export function checkThisPropRead(cx: Cx, env: Env, name: string, pos: number): void {
   const c = cx.ctor;
-  if (c === undefined || !isRequired(c.cls.obj, name) || isAssigned(env, name)) return;
+  if (c === undefined || !isRequired(c.obj, name) || isAssigned(env, name)) return;
   report(cx, pos, "Property '" + name + "' is used before being assigned.");
 }
 
@@ -145,7 +145,7 @@ export function checkThisPropRead(cx: Cx, env: Env, name: string, pos: number): 
 export function checkThis(cx: Cx, env: Env, pos: number): void {
   const c = cx.ctor;
   if (c === undefined) return;
-  const p = unassigned(c.cls, env);
+  const p = unassigned(c, env);
   if (p === undefined) return;
   report(
     cx,
@@ -160,15 +160,10 @@ export function checkThis(cx: Cx, env: Env, pos: number): void {
 export function checkCtorEnd(cx: Cx, env: Env, returnPos: number | undefined): void {
   const c = cx.ctor;
   if (c === undefined) return;
-  for (const f of c.cls.decl.fields) {
-    if (!isRequired(c.cls.obj, f.name) || isAssigned(env, f.name)) continue;
-    if (returnPos === undefined) {
-      report(
-        cx,
-        f.pos,
-        "Property '" + f.name + "' has no initializer and is not definitely assigned in the constructor.",
-      );
-    } else {
+  for (const f of c.decl.fields) {
+    if (!isRequired(c.obj, f.name) || isAssigned(env, f.name)) continue;
+    if (returnPos === undefined) reportUnassigned(cx, f.name, f.pos);
+    else {
       report(
         cx,
         returnPos,
@@ -181,13 +176,16 @@ export function checkCtorEnd(cx: Cx, env: Env, returnPos: number | undefined): v
 // A class declared without a constructor leaves its properties undefined
 export function checkNoCtor(cx: Cx, cls: ClassSym): void {
   for (const f of cls.decl.fields) {
-    if (!isRequired(cls.obj, f.name)) continue;
-    report(
-      cx,
-      f.pos,
-      "Property '" + f.name + "' has no initializer and is not definitely assigned in the constructor.",
-    );
+    if (isRequired(cls.obj, f.name)) reportUnassigned(cx, f.name, f.pos);
   }
+}
+
+function reportUnassigned(cx: Cx, name: string, pos: number): void {
+  report(
+    cx,
+    pos,
+    "Property '" + name + "' has no initializer and is not definitely assigned in the constructor.",
+  );
 }
 
 // `new C(args)`. JavaScript initializes the binding of a class when its declaration runs, so the same
@@ -199,24 +197,14 @@ export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, cls: ClassSym, 
   }
   const sym = cls.sym;
   if (!sym.ready && isImported(cx, e.callee)) {
-    report(
-      cx,
-      e.pos,
-      "'" + e.callee +
-        "' is read before the module that declares it has been evaluated (JavaScript throws a " +
-        "ReferenceError; in an import cycle, a module can be evaluated before a module it imports)",
-    );
+    report(cx, e.pos, notEvaluatedMessage(e.callee));
     return errorResult();
   }
   if (!sym.ready) {
     report(cx, e.pos, "Class '" + cls.name + "' used before its declaration.");
     return errorResult();
   }
-  if (cx.func !== undefined) {
-    const reads = cx.reads.get(cx.func);
-    if (reads === undefined) cx.reads.set(cx.func, [sym]);
-    else reads.push(sym);
-  }
+  recordRead(cx, sym);
   const ctor = cls.ctor;
   let args: TExpr[] = [];
   if (ctor === undefined) {

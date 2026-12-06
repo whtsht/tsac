@@ -32,11 +32,11 @@ export type Member =
   | { k: "undef" }
   | { k: "unknown" };
 
-export type MemberKind = "num" | "bool" | "str" | "arr" | "map" | "obj" | "null" | "undef" | "unknown";
+type MemberKind = "num" | "bool" | "str" | "arr" | "map" | "obj" | "null" | "undef" | "unknown";
 
 export type Type = Member[];
 
-export interface Prop {
+interface Prop {
   name: string;
   type: Type;
 }
@@ -69,17 +69,6 @@ export function findProp(o: ObjType, name: string): Prop | undefined {
   return undefined;
 }
 
-// The object type of the only object member of t; undefined if t has no or several object members
-export function onlyObject(t: Type): ObjType | undefined {
-  let found: ObjType | undefined = undefined;
-  for (const m of t) {
-    if (m.k !== "obj") continue;
-    if (found !== undefined) return undefined;
-    found = m.obj;
-  }
-  return found;
-}
-
 // Pairs of object types assumed to be related while their properties are compared
 interface Assumption {
   a: ObjType;
@@ -96,7 +85,7 @@ function assumed(a: ObjType, b: ObjType, rel: string): boolean {
   return false;
 }
 
-// Whether every property of t is a property of s whose type is related by propRel:
+// Whether every property of t is a property of s whose type is related by rel:
 // "eq" (identical types, used by tsac's assignability), "covariant" (assignable, tsc's rule) or
 // "same" (both directions of "eq": structurally identical object types)
 function objRelated(s: ObjType, t: ObjType, rel: string): boolean {
@@ -271,7 +260,7 @@ export function typesComparable(a: Type, b: Type): boolean {
 // tsc's narrowTypeBySwitchOnDiscriminant. `types` are the types of the case expressions in clause
 // order, with never for the default clause; control enters the clauses start..end-1 directly from the
 // switch (start === end: no case matches and there is no default clause).
-export function narrowBySwitch(t: Type, types: Type[], start: number, end: number): Type {
+function narrowBySwitch(t: Type, types: Type[], start: number, end: number): Type {
   const clauseTypes = types.slice(start, end);
   let hasDefault = start === end;
   let disc: Type = [];
@@ -482,13 +471,6 @@ export function isNumberType(t: Type): boolean {
   return true;
 }
 
-export function isStringType(t: Type): boolean {
-  for (const m of t) {
-    if (m.k !== "str") return false;
-  }
-  return true;
-}
-
 export function hasMember(t: Type, k: MemberKind): boolean {
   for (const m of t) {
     if (m.k === k) return true;
@@ -567,23 +549,17 @@ export function equalityComparable(a: Type, b: Type): boolean {
   if (a.length === 0 || b.length === 0) return true;
   if (typeEquals(a, UNDEFINED) || typeEquals(b, UNDEFINED)) return true;
   if (typeEquals(a, NULL) || typeEquals(b, NULL)) return true;
-  for (const x of a) {
-    for (const y of b) {
-      if (membersComparable(x, y)) return true;
-    }
-  }
-  return false;
+  return typesComparable(a, b);
 }
 
 function isUnit(t: Type): boolean {
   const only = t[0];
-  if (t.length !== 1 || only === undefined) return false;
-  return only.k === "bool" || only.k === "null" || only.k === "undef" || isLiteralMember(only);
+  return t.length === 1 && only !== undefined && isUnitMember(only);
 }
 
 // Narrowing of a reference of type `t` by `ref === value` (assumeTrue) or its negation.
 // Follows tsc's narrowTypeByEquality for the members tsac supports.
-export function narrowByEquality(t: Type, value: Type, assumeTrue: boolean): Type {
+function narrowByEquality(t: Type, value: Type, assumeTrue: boolean): Type {
   // Every type is comparable to never (areTypesComparable), so nothing is filtered
   if (value.length === 0) return t;
   if (assumeTrue) {
@@ -644,7 +620,7 @@ export function narrowByTruthiness(t: Type, assumeTrue: boolean): Type {
 }
 
 // Result of `typeof` for a value of the member (arrays and maps are objects)
-export function typeofName(m: Member): string {
+function typeofName(m: Member): string {
   if (m.k === "num") return "number";
   if (m.k === "bool") return "boolean";
   if (m.k === "str") return "string";
@@ -665,7 +641,7 @@ export function typeofImplied(name: string): Type | undefined {
 // Narrowing of a reference of type `t` by `typeof ref === name` (assumeTrue) or its negation
 // (tsc's narrowTypeByTypeof). unknown is replaced by the implied type in the true branch and kept
 // in the false branch; the caller rejects names without an implied type when t contains unknown.
-export function narrowByTypeof(t: Type, name: string, assumeTrue: boolean): Type {
+function narrowByTypeof(t: Type, name: string, assumeTrue: boolean): Type {
   const out: Member[] = [];
   for (const m of t) {
     if (m.k === "unknown") {

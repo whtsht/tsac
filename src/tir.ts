@@ -196,9 +196,20 @@ export type TStmt =
     exhaustive: boolean;
   };
 
+// The code of an intrinsic function (see src/checker/intrinsics.ts)
+export type TIntrinsic =
+  // Returns the result of the runtime function fn applied to the parameters
+  | { k: "runtime"; fn: string }
+  // Returns a string that the compiler computes
+  | { k: "string"; value: string }
+  // runCommand: an object of this layout with the properties code, stdout and stderr
+  | { k: "command"; layout: Layout };
+
 export interface TFunc {
   sym: FuncSym;
   body: TStmt[];
+  // Set for an intrinsic function, whose body is empty
+  intrinsic: TIntrinsic | undefined;
 }
 
 export interface TProgram {

@@ -2,9 +2,11 @@
 //
 // tests/run/*.ts and tests/throw/*.ts:
 //   1. `deno check` must accept the file (tsac's accepted programs must also be accepted by tsc).
-//   2. The file is run with Deno and the native binary built by tsac is run.
-//      Stdout, the exit code and the kind of an uncaught exception must be equal.
-//   3. For tests/throw, Deno must exit with code 1 because of an uncaught exception.
+//   2. The file is run with `deno run -A` (a native binary has no permission checks) and the native
+//      binary built by tsac is run, both in the repository root. Stdout, the exit code and the kind of
+//      an uncaught exception must be equal.
+//   3. For tests/run, Deno must exit with the code in the header `// exit: <code>` (0 without one).
+//      For tests/throw, Deno must exit with code 1 because of an uncaught exception.
 // tests/cast/*.ts:
 //   A failed `as` check, the one place where tsac differs from JavaScript on purpose. `deno check`
 //   must accept the file and Deno must run it without an exception; the native binary must print
@@ -66,7 +68,7 @@ async function testCast(file: string): Promise<string[]> {
     errors.push("tsac failed:\n" + build.stderr);
     return errors;
   }
-  const expected = await run("deno", ["run", file]);
+  const expected = await run("deno", ["run", "-A", file]);
   const actual = await run(exe, []);
   if (expected.code !== 0) errors.push("Deno exited with " + expected.code + ":\n" + expected.stderr);
   if (expected.stdout !== actual.stdout) {
@@ -88,15 +90,16 @@ async function testRun(file: string, expectThrow: boolean): Promise<string[]> {
     errors.push("tsac failed:\n" + build.stderr);
     return errors;
   }
-  const expected = await run("deno", ["run", file]);
+  const expected = await run("deno", ["run", "-A", file]);
   const actual = await run(exe, []);
   const ek = exceptionKind(expected.stderr);
   const ak = exceptionKind(actual.stderr);
   if (expectThrow && (expected.code !== 1 || ek === "")) {
     errors.push("Deno did not throw (exit " + expected.code + "):\n" + expected.stderr);
   }
-  if (!expectThrow && expected.code !== 0) {
-    errors.push("Deno exited with " + expected.code + ":\n" + expected.stderr);
+  const exitCode = Number(header(Deno.readTextFileSync(root + file), "exit") ?? "0");
+  if (!expectThrow && expected.code !== exitCode) {
+    errors.push("Deno exited with " + expected.code + ", expected " + exitCode + ":\n" + expected.stderr);
   }
   if (expected.stdout !== actual.stdout) {
     errors.push("stdout differs\n--- deno\n" + expected.stdout + "--- tsac\n" + actual.stdout);

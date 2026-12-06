@@ -18,6 +18,17 @@ export interface Token {
   end: number;
   // Whether a line terminator precedes this token (used to detect a newline after `return` etc.)
   nlBefore: boolean;
+  // Whether a line comment that is exactly INTRINSIC_MARK precedes this token, separated from it only by
+  // whitespace and comments
+  marked: boolean;
+}
+
+export const INTRINSIC_MARK = "// @tsac-intrinsic";
+
+// Identifies a token by its kind and contents: the value of a string literal (so that the quotes do not
+// matter) and the source text of other tokens
+export function tokenKey(t: Token): string {
+  return t.kind + " " + (t.kind === "str" ? t.value : t.text);
 }
 
 // Matched longest first
@@ -117,6 +128,8 @@ interface LexState {
   src: string;
   pos: number;
   diags: Diag[];
+  // Set by skipTrivia when it skips INTRINSIC_MARK
+  marked: boolean;
 }
 
 function fail(st: LexState, pos: number, message: string): void {
@@ -140,9 +153,11 @@ function skipTrivia(st: LexState): boolean {
       nl = true;
       st.pos += 1;
     } else if (c === 47 && peek(st, 1) === 47) {
+      const start = st.pos;
       while (st.pos < st.src.length && !isLineTerminator(peek(st, 0))) {
         st.pos += 1;
       }
+      if (st.src.slice(start, st.pos) === INTRINSIC_MARK) st.marked = true;
     } else if (c === 47 && peek(st, 1) === 42) {
       const start = st.pos;
       st.pos += 2;
@@ -372,26 +387,55 @@ function readString(st: LexState): string {
 }
 
 export function tokenize(src: string, diags: Diag[]): Token[] {
-  const st: LexState = { src: src, pos: 0, diags: diags };
+  const st: LexState = { src: src, pos: 0, diags: diags, marked: false };
   const toks: Token[] = [];
   const errorsBefore = diags.length;
   while (diags.length === errorsBefore) {
+    st.marked = false;
     const nl = skipTrivia(st);
+    const marked = st.marked;
     if (diags.length !== errorsBefore) break;
     const start = st.pos;
     if (st.pos >= src.length) {
-      toks.push({ kind: "eof", text: "", value: "", num: 0, pos: start, end: start, nlBefore: nl });
+      toks.push({
+        kind: "eof",
+        text: "",
+        value: "",
+        num: 0,
+        pos: start,
+        end: start,
+        nlBefore: nl,
+        marked: marked,
+      });
       return toks;
     }
     const c = peek(st, 0);
     if (isDigit(c) || (c === 46 && isDigit(peek(st, 1)))) {
       const v = readNumber(st);
       const text = src.slice(start, st.pos);
-      toks.push({ kind: "num", text: text, value: text, num: v, pos: start, end: st.pos, nlBefore: nl });
+      toks.push({
+        kind: "num",
+        text: text,
+        value: text,
+        num: v,
+        pos: start,
+        end: st.pos,
+        nlBefore: nl,
+        marked: marked,
+      });
     } else if (c === 34 || c === 39) {
       const v = readString(st);
       const text = src.slice(start, st.pos);
-      toks.push({ kind: "str", text: text, value: v, num: 0, pos: start, end: st.pos, nlBefore: nl });
+      toks.push({
+        kind: "str",
+        text: text,
+        value: v,
+        num: 0,
+        pos: start,
+        end: st.pos,
+        nlBefore: nl,
+        marked: marked,
+      });
     } else if (isIdentStart(c)) {
       while (isIdentPart(peek(st, 0))) st.pos += 1;
       if (peek(st, 0) === 92 || peek(st, 0) > 127) {
@@ -399,7 +443,16 @@ export function tokenize(src: string, diags: Diag[]): Token[] {
         break;
       }
       const text = src.slice(start, st.pos);
-      toks.push({ kind: "ident", text: text, value: text, num: 0, pos: start, end: st.pos, nlBefore: nl });
+      toks.push({
+        kind: "ident",
+        text: text,
+        value: text,
+        num: 0,
+        pos: start,
+        end: st.pos,
+        nlBefore: nl,
+        marked: marked,
+      });
     } else if (c === 96) {
       fail(st, start, "template literals are not supported");
     } else {
@@ -426,9 +479,19 @@ export function tokenize(src: string, diags: Diag[]): Token[] {
         pos: start,
         end: st.pos,
         nlBefore: nl,
+        marked: marked,
       });
     }
   }
-  toks.push({ kind: "eof", text: "", value: "", num: 0, pos: st.pos, end: st.pos, nlBefore: false });
+  toks.push({
+    kind: "eof",
+    text: "",
+    value: "",
+    num: 0,
+    pos: st.pos,
+    end: st.pos,
+    nlBefore: false,
+    marked: false,
+  });
   return toks;
 }

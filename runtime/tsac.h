@@ -220,6 +220,41 @@ void tsac_log_end(void);
 // buf must have room for 32 bytes.
 int tsac_format_number(double v, char *buf);
 
+// ---- Host operations ----
+// The intrinsic functions of src/sys.ts (see src/checker/intrinsics.ts). Each behaves as the body of
+// the TypeScript function does under `deno run -A`; the conditions that Deno's documentation leaves
+// open were measured with Deno 2.9.8. Paths and texts are converted to UTF-8 with U+FFFD in place of
+// a lone surrogate, and bytes are decoded as UTF-8 by the WHATWG decoder, which replaces each maximal
+// invalid subsequence with U+FFFD, as Deno does.
+
+// Number(text): StringToNumber (ECMAScript 7.1.4.1.1)
+double tsac_sys_number_from_string(TsString *text);
+// Deno.readTextFileSync: the contents (a byte order mark is kept), or undefined when the file cannot
+// be read
+TsValue tsac_sys_read_text_file(TsString *path);
+// Deno.writeTextFileSync: creates the file with mode 0666 (minus the umask) or truncates it. Returns
+// whether the text was written.
+bool tsac_sys_write_text_file(TsString *path, TsString *text);
+// Deno.args.slice(): a new array of the command line arguments after the program name
+TsArray *tsac_sys_args(void);
+// console.error with one string
+void tsac_sys_print_err(TsString *text);
+// Deno.exit
+_Noreturn void tsac_sys_exit(double code);
+// Deno.cwd()
+TsString *tsac_sys_current_directory(void);
+
+// The properties of the result of runCommand
+typedef struct TsCommandOutput {
+  double code;
+  TsString *out;
+  TsString *err;
+} TsCommandOutput;
+
+// new Deno.Command(cmd, { args }).outputSync() with the output decoded by a TextDecoder (which removes a
+// byte order mark)
+TsCommandOutput tsac_sys_run_command(TsString *cmd, TsArray *args);
+
 // Entry point produced by the compiler (top-level statements)
 void tsac_main(void);
 

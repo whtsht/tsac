@@ -3,7 +3,7 @@
 import { Program } from "./ast.ts";
 import { Diag, SourceFile } from "./diag.ts";
 import { parse } from "./parser.ts";
-import { readTextFile } from "./sys.ts";
+import { currentDirectory, readTextFile } from "./sys.ts";
 
 export interface Module {
   file: SourceFile;
@@ -11,6 +11,9 @@ export interface Module {
   // For each import declaration, the index of the imported module in the module list; -1 when the
   // module could not be loaded (the error is reported)
   deps: number[];
+  // The path of the module's directory as `new URL(".", import.meta.url).pathname` gives it in Deno:
+  // absolute, with a final "/", percent-encoded (see urlPath)
+  dir: string;
 }
 
 // The directory part of a path including its final "/"; "" for a path without "/"
@@ -49,6 +52,45 @@ export function resolveModulePath(importer: string, spec: string): string {
   return (absolute ? "/" : "") + segs.join("/");
 }
 
+const HEX_DIGITS = "0123456789ABCDEF";
+
+function percentEncodeByte(b: number): string {
+  return "%" + HEX_DIGITS.charAt(Math.floor(b / 16)) + HEX_DIGITS.charAt(b % 16);
+}
+
+// Percent-encodes a file path as the path of a file URL. Deno creates module URLs with Rust's url crate
+// (Url::from_file_path), which encodes the UTF-8 bytes of the C0 controls, space, '"', '#', '%', '<',
+// '>', '?', backslash, '`', '{', '}', DEL and all non-ASCII characters (measured with Deno 2.9.8). A lone
+// surrogate, which a path from the command line cannot contain, is encoded as U+FFFD.
+export function urlPath(path: string): string {
+  let out = "";
+  for (let i = 0; i < path.length; i++) {
+    let c = path.charCodeAt(i);
+    const d = path.charCodeAt(i + 1);
+    if (c >= 0xd800 && c <= 0xdbff && d >= 0xdc00 && d <= 0xdfff) {
+      c = 0x10000 + (c - 0xd800) * 0x400 + (d - 0xdc00);
+      i += 1;
+    } else if (c >= 0xd800 && c <= 0xdfff) {
+      c = 0xfffd;
+    }
+    if (c < 0x80) {
+      const ch = path.charAt(i);
+      if (c <= 0x20 || c === 0x7f || '"#%<>?\\`{}'.includes(ch)) out += percentEncodeByte(c);
+      else out += ch;
+    } else if (c < 0x800) {
+      out += percentEncodeByte(0xc0 + Math.floor(c / 0x40)) + percentEncodeByte(0x80 + c % 0x40);
+    } else if (c < 0x10000) {
+      out += percentEncodeByte(0xe0 + Math.floor(c / 0x1000)) +
+        percentEncodeByte(0x80 + Math.floor(c / 0x40) % 0x40) + percentEncodeByte(0x80 + c % 0x40);
+    } else {
+      out += percentEncodeByte(0xf0 + Math.floor(c / 0x40000)) +
+        percentEncodeByte(0x80 + Math.floor(c / 0x1000) % 0x40) +
+        percentEncodeByte(0x80 + Math.floor(c / 0x40) % 0x40) + percentEncodeByte(0x80 + c % 0x40);
+    }
+  }
+  return out;
+}
+
 function isRelativeTsPath(spec: string): boolean {
   return (spec.startsWith("./") || spec.startsWith("../")) && spec.length > 3 &&
     spec.slice(spec.length - 3) === ".ts";
@@ -63,7 +105,15 @@ export function loadModules(entry: string, diags: Diag[]): Module[] {
   const modules: Module[] = [];
   const index = new Map<string, number>();
   const entryPath = resolveModulePath("", entry);
-  modules.push({ file: { path: entryPath, text: text, base: 0 }, prog: parse(text, 0, diags), deps: [] });
+  // Deno resolves the path of the entry module against the current directory without resolving
+  // symbolic links; the paths of imported modules are resolved against it
+  const root = entryPath.startsWith("/") ? "" : currentDirectory() + "/";
+  modules.push({
+    file: { path: entryPath, text: text, base: 0 },
+    prog: parse(text, 0, diags),
+    deps: [],
+    dir: urlPath(dirName(resolveModulePath(root, entryPath))),
+  });
   index.set(entryPath, 0);
   let nextBase = text.length + 1;
   for (let i = 0; i < modules.length; i++) {
@@ -97,6 +147,7 @@ export function loadModules(entry: string, diags: Diag[]): Module[] {
         file: { path: path, text: src, base: nextBase },
         prog: parse(src, nextBase, diags),
         deps: [],
+        dir: urlPath(dirName(resolveModulePath(root, path))),
       });
       nextBase += src.length + 1;
     }

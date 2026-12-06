@@ -1,17 +1,17 @@
 // All host (Deno) dependent operations live in this file.
-// When self-hosting, functions marked `// @tsac-intrinsic` will be replaced with runtime functions.
+// tsac compiles a function marked `// @tsac-intrinsic` into a call to a runtime function that behaves as
+// the body does under `deno run -A`. tsac accepts such a declaration only if its text is the one
+// that tsac implements (src/checker/intrinsics.ts), and does not parse the body.
 
 // @tsac-intrinsic
 export function numberFromString(text: string): number {
   return Number(text);
 }
 
-// @tsac-intrinsic
 export function numberToString(n: number): string {
-  return String(n);
+  return "" + n;
 }
 
-// @tsac-intrinsic
 export function stringFromCharCodes(codes: number[]): string {
   let out = "";
   for (const c of codes) {
@@ -49,7 +49,6 @@ export function printErr(text: string): void {
   console.error(text);
 }
 
-// @tsac-intrinsic
 export function print(text: string): void {
   console.log(text);
 }
@@ -74,6 +73,11 @@ export function runCommand(cmd: string, cmdArgs: string[]): CommandResult {
     stdout: dec.decode(out.stdout),
     stderr: dec.decode(out.stderr),
   };
+}
+
+// @tsac-intrinsic
+export function currentDirectory(): string {
+  return Deno.cwd();
 }
 
 // @tsac-intrinsic

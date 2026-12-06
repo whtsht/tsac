@@ -96,6 +96,9 @@ export interface FuncDecl {
   params: Param[];
   ret: TypeNode;
   body: Stmt[];
+  // For a declaration marked `// @tsac-intrinsic`: the keys (tokenKey) of its tokens from `function` to
+  // the closing brace. The body of such a declaration is not parsed and body is empty.
+  intrinsic: string[] | undefined;
   exported: boolean;
   pos: number;
 }

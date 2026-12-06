@@ -35,6 +35,7 @@ import { Cx, ModuleScope, report, Scope, TopCall } from "./checker/context.ts";
 import { newEnv } from "./checker/env.ts";
 import { newVarSym, predeclare } from "./checker/names.ts";
 import { registerTypes, resolveType, resolveTypes } from "./checker/resolve.ts";
+import { checkIntrinsic } from "./checker/intrinsics.ts";
 import { checkStmt } from "./checker/stmt.ts";
 
 function declareFunction(cx: Cx, top: Scope, f: FuncDecl, cname: string): void {
@@ -86,10 +87,12 @@ function stmtHasReturn(s: Stmt): boolean {
   }
 }
 
-function checkFunctionBody(cx: Cx, top: Scope, f: FuncDecl): TFunc | undefined {
+// dir is the directory of the module (Module.dir)
+function checkFunctionBody(cx: Cx, top: Scope, f: FuncDecl, dir: string): TFunc | undefined {
   const b = top.names.get(f.name);
   if (b === undefined || b.k !== "func") return undefined;
   const fn = b.fn;
+  if (f.intrinsic !== undefined) return { sym: fn, body: [], intrinsic: checkIntrinsic(cx, f, fn, dir) };
   const scope: Scope = { names: new Map(), parent: top };
   for (const p of fn.params) scope.names.set(p.name, { k: "var", sym: p });
   cx.scope = scope;
@@ -123,7 +126,7 @@ function checkFunctionBody(cx: Cx, top: Scope, f: FuncDecl): TFunc | undefined {
   cx.scope = top;
   cx.func = undefined;
   cx.ret = undefined;
-  return { sym: fn, body: body };
+  return { sym: fn, body: body, intrinsic: undefined };
 }
 
 export function check(modules: Module[], diags: Diag[]): TProgram {
@@ -266,7 +269,7 @@ function checkProgram(
     enter(cx, scope);
     for (const s of m.prog.body) {
       if (s.kind !== "FuncDecl") continue;
-      const f = checkFunctionBody(cx, scope.top, s);
+      const f = checkFunctionBody(cx, scope.top, s, m.dir);
       if (f !== undefined) funcs.push(f);
     }
   }

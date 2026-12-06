@@ -325,3 +325,42 @@ Deno.test("positions are offset by the base of the file", () => {
   parse("let y = #;", 200, diags);
   assertEquals(diags.map((d) => d.pos), [208]);
 });
+
+Deno.test("an intrinsic declaration keeps its tokens and its body is not parsed", () => {
+  const diags: Diag[] = [];
+  const prog = parse(
+    "// @tsac-intrinsic\nexport function f(s: string): number { try { return g('{'); } catch { return 0; } }\n" +
+      "// other comment\n// @tsac-intrinsic\n/* block */ function h(): void { console.error(1); }",
+    0,
+    diags,
+  );
+  assertEquals(diags, []);
+  const f = prog.body[0];
+  const h = prog.body[1];
+  assertEquals(f !== undefined && f.kind === "FuncDecl" ? [f.exported, f.body.length] : [], [true, 0]);
+  const keys = "ident function|ident f|punct (|ident s|punct :|ident string|punct )|punct :|ident number|" +
+    "punct {|ident try|punct {|ident return|ident g|punct (|str {|punct )|punct ;|punct }|ident catch|" +
+    "punct {|ident return|num 0|punct ;|punct }|punct }";
+  assertEquals(f !== undefined && f.kind === "FuncDecl" ? f.intrinsic : [], keys.split("|"));
+  assertEquals(
+    h !== undefined && h.kind === "FuncDecl" && h.intrinsic !== undefined ? h.intrinsic.length : 0,
+    15,
+  );
+  const plain = parse("function k(): void {}", 0, diags).body[0];
+  assertEquals(plain !== undefined && plain.kind === "FuncDecl" ? plain.intrinsic : [], undefined);
+});
+
+Deno.test("the intrinsic mark must precede a top-level function declaration", () => {
+  for (
+    const src of [
+      "// @tsac-intrinsic\nconst x = 1;",
+      "// @tsac-intrinsic",
+      "function f(): void {\n  // @tsac-intrinsic\n  g();\n}",
+      "// @tsac-intrinsic\nexport const x = 1;",
+      "// @tsac-intrinsic\nfunction f(): void { g();",
+    ]
+  ) {
+    assertEquals(rejects(src), true, src);
+  }
+  assertEquals(rejects("// @tsac-intrinsic extra\nconst x = 1;"), false);
+});

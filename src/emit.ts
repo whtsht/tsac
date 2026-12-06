@@ -23,6 +23,7 @@ import {
   repOfType,
   StrFn,
   TExpr,
+  TIntrinsic,
   TProgram,
   TStmt,
 } from "./tir.ts";
@@ -762,6 +763,39 @@ function switchStmt(st: EmitState, s: TStmt & { k: "switch" }): void {
   line(st, "}");
 }
 
+function intrinsicBody(st: EmitState, fn: FuncSym, code: TIntrinsic): void {
+  st.indent += 1;
+  const params: string[] = [];
+  for (const p of fn.params) params.push(p.cname);
+  switch (code.k) {
+    case "runtime": {
+      const call = code.fn + "(" + params.join(", ") + ")";
+      line(st, fn.ret === undefined ? call + ";" : "return " + call + ";");
+      break;
+    }
+    case "string":
+      line(st, "return " + stringLiteral(st, code.value) + ";");
+      break;
+    case "command": {
+      // The checker has verified that the layout has the properties code: number, stdout: string and
+      // stderr: string
+      const n = layoutNumber(st, code.layout);
+      const struct = "TsObj_" + n;
+      line(st, "TsCommandOutput r = tsac_sys_run_command(" + params.join(", ") + ");");
+      line(
+        st,
+        struct + "* o = (" + struct + "*)tsac_obj_new(sizeof(" + struct + "), &tsac_shape_" + n + ", true);",
+      );
+      line(st, "o->" + fieldName("code") + " = r.code;");
+      line(st, "o->" + fieldName("stdout") + " = r.out;");
+      line(st, "o->" + fieldName("stderr") + " = r.err;");
+      line(st, "return (TsObject*)o;");
+      break;
+    }
+  }
+  st.indent -= 1;
+}
+
 function signature(fn: FuncSym): string {
   const params: string[] = [];
   for (const p of fn.params) params.push(cType(repOfType(p.declared)) + " " + p.cname);
@@ -786,7 +820,8 @@ export function emitC(prog: TProgram): string {
   for (const f of prog.funcs) {
     line(st, "");
     line(st, signature(f.sym) + " {");
-    block(st, f.body);
+    if (f.intrinsic !== undefined) intrinsicBody(st, f.sym, f.intrinsic);
+    else block(st, f.body);
     line(st, "}");
   }
   line(st, "");

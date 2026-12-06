@@ -22,7 +22,7 @@ import {
   VarDecl,
 } from "./ast.ts";
 import { Diag } from "./diag.ts";
-import { Token, tokenize } from "./lexer.ts";
+import { INTRINSIC_MARK, Token, tokenize, tokenKey } from "./lexer.ts";
 
 interface ParseState {
   toks: Token[];
@@ -33,6 +33,8 @@ interface ParseState {
   // Number of enclosing switch statements in the current function (break may leave them)
   switchDepth: number;
   inFunction: boolean;
+  // Indices of the marked tokens (Token.marked) that start an intrinsic function declaration
+  usedMarks: Map<number, boolean>;
 }
 
 // Words that cannot be binding names in a strict-mode module, plus names the PoC rejects as bindings
@@ -107,7 +109,7 @@ const UNSUPPORTED_EXPR_KEYWORDS: string[] = [
 function cur(st: ParseState): Token {
   const t = st.toks[st.i];
   if (t !== undefined) return t;
-  return { kind: "eof", text: "", value: "", num: 0, pos: 0, end: 0, nlBefore: false };
+  return { kind: "eof", text: "", value: "", num: 0, pos: 0, end: 0, nlBefore: false, marked: false };
 }
 
 function next(st: ParseState): Token {
@@ -287,6 +289,7 @@ function expectTypeArgsEnd(st: ParseState): void {
       pos: t.pos + 1,
       end: t.end,
       nlBefore: false,
+      marked: false,
     };
     return;
   }
@@ -783,8 +786,35 @@ function parseBlock(st: ParseState): Stmt[] {
   return body;
 }
 
+// Skips the block of an intrinsic function, which is not parsed. Returns the index of its closing brace.
+function skipBlock(st: ParseState): number {
+  expectPunct(st, "{");
+  let depth = 1;
+  while (!st.failed) {
+    const t = cur(st);
+    if (t.kind === "eof") {
+      err(st, t.pos, "expected '}' but found end of file");
+      break;
+    }
+    if (t.kind === "punct" && t.text === "{") depth += 1;
+    if (t.kind === "punct" && t.text === "}") depth -= 1;
+    if (depth === 0) break;
+    st.i += 1;
+  }
+  const end = st.i;
+  st.i += 1;
+  return end;
+}
+
 function parseFunction(st: ParseState): FuncDecl {
   const pos = cur(st).pos;
+  const start = st.i;
+  let markIndex = -1;
+  const prev = st.toks[start - 1];
+  if (cur(st).marked) markIndex = start;
+  else if (prev !== undefined && prev.marked && prev.kind === "ident" && prev.text === "export") {
+    markIndex = start - 1;
+  }
   st.i += 1;
   if (isPunct(st, "*")) err(st, cur(st).pos, "generator functions are not supported");
   const name = bindingName(st);
@@ -811,6 +841,25 @@ function parseFunction(st: ParseState): FuncDecl {
   }
   expectPunct(st, ":");
   const ret = parseType(st);
+  if (markIndex >= 0) {
+    st.usedMarks.set(markIndex, true);
+    const end = skipBlock(st);
+    const keys: string[] = [];
+    for (let i = start; i <= end; i++) {
+      const t = st.toks[i];
+      if (t !== undefined) keys.push(tokenKey(t));
+    }
+    return {
+      kind: "FuncDecl",
+      name: name,
+      params: params,
+      ret: ret,
+      body: [],
+      intrinsic: keys,
+      exported: false,
+      pos: pos,
+    };
+  }
   const savedLoop = st.loopDepth;
   const savedSwitch = st.switchDepth;
   st.loopDepth = 0;
@@ -820,7 +869,16 @@ function parseFunction(st: ParseState): FuncDecl {
   st.inFunction = false;
   st.loopDepth = savedLoop;
   st.switchDepth = savedSwitch;
-  return { kind: "FuncDecl", name: name, params: params, ret: ret, body: body, exported: false, pos: pos };
+  return {
+    kind: "FuncDecl",
+    name: name,
+    params: params,
+    ret: ret,
+    body: body,
+    intrinsic: undefined,
+    exported: false,
+    pos: pos,
+  };
 }
 
 function parseLoopBody(st: ParseState): Stmt {
@@ -1207,6 +1265,7 @@ export function parse(src: string, base: number, diags: Diag[]): Program {
     loopDepth: 0,
     switchDepth: 0,
     inFunction: false,
+    usedMarks: new Map(),
   };
   const imports: ImportDecl[] = [];
   const body: Stmt[] = [];
@@ -1216,6 +1275,12 @@ export function parse(src: string, base: number, diags: Diag[]): Program {
       if (!st.failed) imports.push(d);
     } else if (isKeyword(st, "export")) body.push(parseExport(st));
     else body.push(parseStatement(st, true));
+  }
+  for (let i = 0; i < toks.length && !st.failed; i++) {
+    const t = toks[i];
+    if (t !== undefined && t.marked && !st.usedMarks.has(i)) {
+      err(st, t.pos, "'" + INTRINSIC_MARK + "' must be followed by a function declaration");
+    }
   }
   return { imports: imports, body: body };
 }

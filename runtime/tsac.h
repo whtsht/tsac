@@ -172,8 +172,9 @@ TsString *tsac_typeof(TsValue v);
 TsValue tsac_check_val(TsValue v, uint32_t tags, const char *arr_type, const char *target);
 TsArray *tsac_check_arr(TsArray *a, const char *arr_type, const char *target);
 // `as` to a type whose only object member is a class with instances of the given shape: the value must
-// have one of the tags and, when it is an object, that shape
-TsValue tsac_check_instance(TsValue v, uint32_t tags, const TsShape *shape, const char *target);
+// pass tsac_check_val and, when it is an object, have that shape
+TsValue tsac_check_instance(TsValue v, uint32_t tags, const char *arr_type, const TsShape *shape,
+                            const char *target);
 TsObject *tsac_check_obj(TsObject *o, const TsShape *shape, const char *target);
 
 // Creates an array of len elements; the caller stores the elements.

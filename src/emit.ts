@@ -609,7 +609,8 @@ function expr(st: EmitState, e: TExpr): string {
         if (repOf(e.e) === "obj") {
           return "tsac_check_obj(" + expr(st, e.e) + ", " + shape + ", " + target + ")";
         }
-        return "tsac_check_instance(" + expr(st, e.e) + ", " + mask + "u, " + shape + ", " + target + ")";
+        return "tsac_check_instance(" + expr(st, e.e) + ", " + mask + "u, " + arrType + ", " + shape + ", " +
+          target + ")";
       }
       if (repOf(e.e) === "arr") {
         return "tsac_check_arr(" + expr(st, e.e) + ", " + arrType + ", " + target + ")";

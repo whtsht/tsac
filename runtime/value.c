@@ -105,8 +105,9 @@ TsObject *tsac_check_obj(TsObject *o, const TsShape *shape, const char *target) 
   return o;
 }
 
-TsValue tsac_check_instance(TsValue v, uint32_t tags, const TsShape *shape, const char *target) {
-  tsac_check_val(v, tags, NULL, target);
+TsValue tsac_check_instance(TsValue v, uint32_t tags, const char *arr_type, const TsShape *shape,
+                            const char *target) {
+  tsac_check_val(v, tags, arr_type, target);
   if (v.tag == TSAC_TAG_OBJECT) tsac_check_obj(v.u.obj, shape, target);
   return v;
 }

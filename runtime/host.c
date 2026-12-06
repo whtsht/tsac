@@ -1,6 +1,4 @@
 // tsac runtime: host operations, the intrinsic functions (src/checker/intrinsics.ts)
-// Declares pipe2, which creates pipes that are closed on exec
-#define _GNU_SOURCE
 #include "internal.h"
 
 #include <errno.h>
@@ -98,14 +96,19 @@ bool tsac_sys_write_text_file(TsString *path, TsString *text) {
   return close(fd) == 0 && ok;
 }
 
+// The string decoded from the NUL-terminated UTF-8 bytes s; throws a RangeError when it exceeds the
+// maximum string length
+static TsString *decode_c_string(const char *s) {
+  TsString *r = tsac_utf8_decode((const unsigned char *)s, strlen(s), false);
+  if (r == NULL) tsac_throw("RangeError", "Invalid string length");
+  return r;
+}
+
 TsArray *tsac_sys_args(void) {
   uint32_t n = saved_argc > 1 ? (uint32_t)(saved_argc - 1) : 0;
   TsArray *a = tsac_arr_new(n, sizeof(TsString *), true, "string");
   for (uint32_t i = 0; i < n; i++) {
-    const char *arg = saved_argv[i + 1];
-    TsString *s = tsac_utf8_decode((const unsigned char *)arg, strlen(arg), false);
-    if (s == NULL) tsac_throw("RangeError", "Invalid string length");
-    TSAC_ARR_DATA(a, TsString *)[i] = s;
+    TSAC_ARR_DATA(a, TsString *)[i] = decode_c_string(saved_argv[i + 1]);
   }
   return a;
 }
@@ -137,11 +140,7 @@ TsString *tsac_sys_current_directory(void) {
   size_t cap = 256;
   for (;;) {
     char *buf = tsac_gc_alloc(cap, false);
-    if (getcwd(buf, cap) != NULL) {
-      TsString *s = tsac_utf8_decode((const unsigned char *)buf, strlen(buf), false);
-      if (s == NULL) tsac_throw("RangeError", "Invalid string length");
-      return s;
-    }
+    if (getcwd(buf, cap) != NULL) return decode_c_string(buf);
     if (errno != ERANGE) {
       // Deno does not start when the current directory cannot be read
       int e = errno;

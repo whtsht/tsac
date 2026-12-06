@@ -1,4 +1,4 @@
-// error: continue
+// error: continue is only allowed inside a loop
 function f(x: number): number {
   switch (x) {
     case 1:

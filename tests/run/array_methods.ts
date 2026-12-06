@@ -1,4 +1,4 @@
-// Array.prototype.includes, pop, concat and slice
+// Array.prototype.includes, pop, concat, slice and fill
 
 function show(a: number[]): string {
   let s = "[";
@@ -110,3 +110,17 @@ console.log(arr("i", xs).includes(num("v", 20)), trace.log);
 // The argument of concat is evaluated before the receiver's elements are copied
 const grow = [1];
 console.log("-", show(grow.concat(grow.slice(0, grow.push(2)))), show(grow));
+
+// fill stores the value in each representation of the elements, counting negative positions from the end
+const bools = [false, false, false, false];
+bools.fill(true, 1, -1);
+console.log(bools[0], bools[1], bools[2], bools[3]);
+const letters = ["a", "b", "c"];
+letters.fill("z", -2);
+let joined = "";
+for (const l of letters) joined += l;
+console.log(joined);
+const rows = [[1], [2], [3]];
+const row = [0];
+rows.fill(row, 0, 2);
+console.log(rows[0] === row, rows[1] === row, rows[2] === row);

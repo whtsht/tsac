@@ -40,8 +40,7 @@ int tsac_str_compare(TsString *a, TsString *b) {
 }
 
 double tsac_str_char_code_at(TsString *s, double pos) {
-  // ToIntegerOrInfinity: NaN becomes 0, other values are truncated toward zero
-  double p = isnan(pos) ? 0 : trunc(pos);
+  double p = tsac_to_integer(pos);
   if (p < 0 || p >= (double)s->len) return NAN;
   return (double)s->data[(size_t)p];
 }
@@ -50,7 +49,7 @@ TsString tsac_str_empty = {0, {0}};
 
 // ToIntegerOrInfinity of a position, clamped to [0, len]
 static uint32_t clamp_pos(double pos, uint32_t len) {
-  double p = isnan(pos) ? 0 : trunc(pos);
+  double p = tsac_to_integer(pos);
   if (p < 0) return 0;
   return p > (double)len ? len : (uint32_t)p;
 }
@@ -64,7 +63,7 @@ static TsString *substring(TsString *s, uint32_t from, uint32_t to) {
 }
 
 TsString *tsac_str_char_at(TsString *s, double pos) {
-  double p = isnan(pos) ? 0 : trunc(pos);
+  double p = tsac_to_integer(pos);
   if (p < 0 || p >= (double)s->len) return &tsac_str_empty;
   return substring(s, (uint32_t)p, (uint32_t)p + 1);
 }
@@ -96,7 +95,7 @@ double tsac_str_index_of(TsString *s, TsString *search, double pos) {
 }
 
 TsString *tsac_str_repeat(TsString *s, double count) {
-  double n = isnan(count) ? 0 : trunc(count);
+  double n = tsac_to_integer(count);
   if (n < 0 || n == INFINITY) {
     // V8's message shows the count as given, before ToIntegerOrInfinity
     char num[32];

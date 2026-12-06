@@ -27,25 +27,16 @@ static void *arr_slot_for_push(TsArray *a) {
   return (char *)a->data + (size_t)a->len * a->elem_size;
 }
 
-double tsac_arr_push_f64(TsArray *a, double v) {
-  *(double *)arr_slot_for_push(a) = v;
-  return (double)++a->len;
-}
+#define DEFINE_PUSH(NAME, T)                                                                       \
+  double tsac_arr_push_##NAME(TsArray *a, T v) {                                                   \
+    *(T *)arr_slot_for_push(a) = v;                                                                \
+    return (double)++a->len;                                                                       \
+  }
 
-double tsac_arr_push_bool(TsArray *a, bool v) {
-  *(bool *)arr_slot_for_push(a) = v;
-  return (double)++a->len;
-}
-
-double tsac_arr_push_ptr(TsArray *a, void *v) {
-  *(void **)arr_slot_for_push(a) = v;
-  return (double)++a->len;
-}
-
-double tsac_arr_push_val(TsArray *a, TsValue v) {
-  *(TsValue *)arr_slot_for_push(a) = v;
-  return (double)++a->len;
-}
+DEFINE_PUSH(f64, double)
+DEFINE_PUSH(bool, bool)
+DEFINE_PUSH(ptr, void *)
+DEFINE_PUSH(val, TsValue)
 
 bool tsac_arr_includes_f64(TsArray *a, double v) {
   double *d = TSAC_ARR_DATA(a, double);
@@ -177,10 +168,8 @@ static uint32_t valid_length(double len) {
 
 TsArray *tsac_arr_new_holes(double len, const char *elem_type) {
   uint32_t n = valid_length(len);
-  if (n > TSAC_ARR_MAX_LEN) unsupported_length();
-  TsArray *a = tsac_arr_new(n, sizeof(TsValue), true, elem_type);
-  TsValue *d = TSAC_ARR_DATA(a, TsValue);
-  for (uint32_t k = 0; k < n; k++) d[k] = TSAC_HOLE;
+  TsArray *a = tsac_arr_new(0, sizeof(TsValue), true, elem_type);
+  grow_with_holes(a, n);
   return a;
 }
 

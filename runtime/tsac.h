@@ -14,10 +14,6 @@ typedef struct TsString {
   uint16_t data[];
 } TsString;
 
-// Maximum string length, equal to V8's String::kMaxLength on 64-bit targets. Creating a longer
-// string throws a RangeError, as in V8.
-#define TSAC_STR_MAX_LEN 536870888u
-
 TsString *tsac_str_concat(TsString *a, TsString *b);
 // ToString of a number (Number::toString; -0 gives "0") and of a boolean
 TsString *tsac_str_from_num(double v);
@@ -41,8 +37,10 @@ TsString *tsac_str_repeat(TsString *s, double count);
 // String.fromCharCode with one argument
 TsString *tsac_str_from_char_code(double code);
 
-// Mutable array. Elements are stored unboxed in the representation of the element type (double,
-// bool, or a pointer for strings and arrays); the generated code knows the element type statically.
+// Mutable array. Elements are stored in the representation of the element type. It is double, bool,
+// a pointer for strings, arrays, objects and maps, or TsValue when the element type is a union of
+// members with different representations (such as number | undefined). The generated code knows the
+// element type statically.
 // len <= cap; data has room for cap elements.
 typedef struct TsArray {
   uint32_t len;
@@ -62,10 +60,6 @@ typedef struct TsArray {
 
 #define TSAC_ARR_DATA(a, T) ((T *)(a)->data)
 
-// Maximum length of an array: in V8 (measured with Deno 2.9.8), push throws
-// "RangeError: Invalid array length" when the array already has 2^27 elements, and concat throws it
-// when the result would have more than 2^27 elements.
-#define TSAC_ARR_MAX_LEN 134217728u
 
 // Shape of an object layout: for each property, a number naming it (assigned by the compiler) and its
 // byte offset in the object. Shapes are static. The instances of a class have a shape of their own,
@@ -123,7 +117,6 @@ typedef struct TsValue {
 
 #define TSAC_UNDEFINED ((TsValue){TSAC_TAG_UNDEFINED, {.num = 0}})
 #define TSAC_NULL ((TsValue){TSAC_TAG_NULL, {.num = 0}})
-#define TSAC_HOLE ((TsValue){TSAC_TAG_HOLE, {.num = 0}})
 
 static inline TsValue tsac_unhole(TsValue v) { return v.tag == TSAC_TAG_HOLE ? TSAC_UNDEFINED : v; }
 
@@ -223,14 +216,7 @@ TsArray *tsac_arr_fill_ptr(TsArray *a, void *v, double start, double end);
 TsArray *tsac_arr_fill_val(TsArray *a, TsValue v, double start, double end);
 
 // Map whose keys are all numbers or all strings, compared with SameValueZero (+0 and -0 are one key,
-// and so are all NaNs). The layout follows V8's OrderedHashMap: entries are appended in insertion
-// order to the entry array of a table, a deleted entry stays in the array marked as deleted, and
-// buckets chain the entries by hash. When the entry array is full, the map moves its entries to a new
-// table: of the same capacity when at least half of the entries are deleted, otherwise of twice the
-// capacity. A deletion that leaves fewer live entries than a quarter of the capacity moves them to a
-// table of half the capacity. The replaced table records its successor, so an iterator that was
-// walking it continues in the new table (see tsac_map_next). The capacities and the conditions are
-// those of V8, so a set throws "RangeError: Map maximum size exceeded" exactly where V8 throws it.
+// and so are all NaNs). internal.h describes the layout.
 typedef union TsMapKey {
   double num;
   TsString *str;
@@ -243,20 +229,11 @@ typedef struct TsMapEntry {
 
 typedef struct TsMapTable TsMapTable;
 
-struct TsMap {
-  TsMapTable *table;
-  bool string_keys;
-};
-
 // Position of a for-of loop over a map: the next entry to visit in table
 typedef struct TsMapIter {
   TsMapTable *table;
   uint32_t pos;
 } TsMapIter;
-
-// V8's OrderedHashMap::MaxCapacity on 64-bit targets: a map holds at most 2^24 entries, deleted
-// entries included (measured with Deno 2.9.8)
-#define TSAC_MAP_MAX_CAPACITY 16777216u
 
 TsMap *tsac_map_new(bool string_keys);
 // new Map(src): a new map with the entries of src, added in order
@@ -273,16 +250,13 @@ double tsac_map_size(TsMap *m);
 TsMapIter tsac_map_iter(TsMap *m);
 TsMapEntry *tsac_map_next(TsMapIter *it);
 
-// Reports an uncaught exception the way Deno does and exits with code 1.
-_Noreturn void tsac_throw(const char *kind, const char *message);
 // Ends the program with an uncaught Error. message is NULL for new Error().
 _Noreturn void tsac_throw_error(TsString *message);
 // Reached when no case of a switch that the checker has proven exhaustive matches; aborts with an
 // internal error.
 _Noreturn void tsac_unreachable(void);
 
-// console.log: tsac_log_begin, then one call per argument separated by tsac_log_sep, then tsac_log_end
-void tsac_log_begin(void);
+// console.log: one call per argument separated by tsac_log_sep, then tsac_log_end
 void tsac_log_sep(void);
 void tsac_log_num(double v);
 void tsac_log_bool(bool v);
@@ -290,10 +264,6 @@ void tsac_log_str(TsString *s);
 // A value that is not an array, an object or a map
 void tsac_log_val(TsValue v);
 void tsac_log_end(void);
-
-// Formats a number like Number::toString (ECMAScript 6.1.6.1.20). Returns the length written.
-// buf must have room for 32 bytes.
-int tsac_format_number(double v, char *buf);
 
 // ---- Host operations ----
 // The intrinsic functions (see src/checker/intrinsics.ts). Each behaves as the body of

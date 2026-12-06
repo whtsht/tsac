@@ -6,7 +6,7 @@
 //    its own C code. Building the native compiler again from that code would give the same compiler, so
 //    the test does not do it.
 
-import { listTests, root, run, runJobs } from "./common.ts";
+import { listTests, outputPath, root, run, runJobs } from "./common.ts";
 
 const outDir = root + "out/selfhost/";
 const nativeCompiler = outDir + "tsac";
@@ -28,7 +28,7 @@ function removeIfExists(path: string): void {
 }
 
 async function compare(file: string): Promise<string[]> {
-  const base = outDir + file.replace(/\//g, "_").replace(/\.ts$/, "");
+  const base = outputPath(outDir, file);
   const denoC = base + ".deno.c";
   const nativeC = base + ".native.c";
   removeIfExists(denoC);

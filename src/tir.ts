@@ -1,5 +1,6 @@
 // Typed intermediate representation produced by the checker and consumed by the C emitter.
-// Every implicit conversion is explicit in this tree, so the emitter does not consult types.
+// Every implicit conversion is explicit in this tree. The emitter consults types only to derive the
+// representations of variables and return values.
 
 import { Member, Narrowing, Type } from "./types.ts";
 
@@ -21,7 +22,7 @@ export interface Layout {
   className: string | undefined;
 }
 
-export interface Field {
+interface Field {
   name: string;
   rep: Rep;
 }
@@ -45,7 +46,7 @@ export interface VarSym {
   // Declared type (annotation, or the widened type of the initializer for `let`)
   declared: Type;
   isConst: boolean;
-  // Top-level variables cannot be referenced from functions yet
+  // Functions can read top-level const variables but cannot reference top-level let variables yet
   isTopLevel: boolean;
   // False until the declaration has been checked (detects use before declaration)
   ready: boolean;
@@ -94,8 +95,8 @@ export type TExpr =
   | { k: "bitnot"; e: TExpr }
   | { k: "not"; e: TExpr }
   | { k: "arith"; op: ArithOp; l: TExpr; r: TExpr }
-  // Operands have the same representation (f64, bool, str or val); val operands are compared
-  // with strict equality only
+  // Operands have the same representation. val operands are compared with strict equality only,
+  // and arr and obj operands are compared by reference.
   | { k: "cmp"; op: CmpOp; l: TExpr; r: TExpr; rep: Rep }
   // e === undefined
   | { k: "isundef"; e: TExpr }
@@ -112,7 +113,7 @@ export type TExpr =
   // Payload of a tagged value; the static type guarantees that the tag matches rep
   | { k: "unbox"; rep: Rep; e: TExpr }
   // l ?? r where l is a tagged value: r (already in representation rep) is evaluated only when l
-  // is undefined; otherwise the result is l converted to rep
+  // is undefined or null; otherwise the result is l converted to rep
   | { k: "coalesce"; l: TExpr; r: TExpr; rep: Rep }
   | { k: "typeof"; e: TExpr }
   // typeof e === name
@@ -200,7 +201,7 @@ export function strFnRep(fn: StrFn): Rep {
 // the same type), "slice" (start and end, both given) and "fill" (the value, start and end, all given).
 export type ArrFn = "includes" | "pop" | "concat" | "slice" | "fill";
 
-export function arrFnRep(fn: ArrFn): Rep {
+function arrFnRep(fn: ArrFn): Rep {
   if (fn === "includes") return "bool";
   if (fn === "pop") return "val";
   return "arr";
@@ -285,7 +286,7 @@ function repOfMember(m: Member): Rep {
   return "val";
 }
 
-export function lvalueRep(lv: LValue): Rep {
+function lvalueRep(lv: LValue): Rep {
   if (lv.k === "var") return repOfType(lv.sym.declared);
   if (lv.k === "elem") return "val";
   if (lv.k === "arrlen") return "f64";

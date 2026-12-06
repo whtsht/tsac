@@ -13,6 +13,7 @@
 
 import { numberToString } from "./sys.ts";
 import {
+  ArithOp,
   ArrFn,
   FuncSym,
   hasSideEffect,
@@ -281,11 +282,6 @@ function lvalue(st: EmitState, lv: LValue): { pre: string; ref: string } {
   return { pre: pre, ref: "(*" + p + ")" };
 }
 
-function withPre(pre: string, e: string): string {
-  if (pre.length === 0) return e;
-  return "({ " + pre + e + "; })";
-}
-
 function temp(st: EmitState): string {
   const t = "t" + st.nextTemp;
   st.nextTemp += 1;
@@ -322,6 +318,7 @@ function sequence(st: EmitState, operands: TExpr[]): { decls: string; vals: stri
   return { decls: decls, vals: vals };
 }
 
+// The C expression e preceded by the C declarations and statements decls
 function withDecls(decls: string, e: string): string {
   if (decls.length === 0) return e;
   return "({ " + decls + e + "; })";
@@ -329,6 +326,47 @@ function withDecls(decls: string, e: string): string {
 
 function elemRef(arr: string, elem: Rep, index: string): string {
   return "TSAC_ARR_DATA(" + arr + ", " + cType(elem) + ")[" + index + "]";
+}
+
+// The element of arr at index in representation elem; a hole reads as undefined
+function elemRead(arr: string, elem: Rep, index: string): string {
+  const read = elemRef(arr, elem, index);
+  return elem === "val" ? "tsac_unhole(" + read + ")" : read;
+}
+
+// The element of arr at k as a tagged value, or undefined when k is negative
+function elemOrUndefined(arr: string, elem: Rep, k: string): string {
+  const read = elemRead(arr, elem, k);
+  const value = elem === "val" ? read : "tsac_box_" + repName(elem) + "(" + read + ")";
+  return k + " < 0 ? TSAC_UNDEFINED : " + value;
+}
+
+// A new object of the layout, with its properties uninitialized
+function objNew(st: EmitState, layout: Layout): string {
+  const n = layoutNumber(st, layout);
+  return "tsac_obj_new(sizeof(TsObj_" + n + "), &tsac_shape_" + n + ", " +
+    (layoutHasPointers(layout) ? "true" : "false") + ")";
+}
+
+// `target op= value`, or `target += value` on strings when op is undefined
+function compoundAssign(st: EmitState, target: LValue, op: ArithOp | undefined, value: TExpr): string {
+  const lv = lvalue(st, target);
+  if (!hasSideEffect(value)) {
+    return withDecls(lv.pre, "(" + lv.ref + " = " + combine(op, lv.ref, expr(st, value)) + ")");
+  }
+  const t = temp(st);
+  const u = temp(st);
+  const ty = op === undefined ? "TsString*" : "double";
+  return withDecls(
+    lv.pre,
+    "({ " + ty + " " + t + " = " + lv.ref + "; " + ty + " " + u + " = " + expr(st, value) + "; " + lv.ref +
+      " = " + combine(op, t, u) + "; })",
+  );
+}
+
+function combine(op: ArithOp | undefined, l: string, r: string): string {
+  if (op === undefined) return "tsac_str_concat(" + l + ", " + r + ")";
+  return arith(op, l, r);
 }
 
 function strFnName(fn: StrFn): string {
@@ -476,48 +514,21 @@ function expr(st: EmitState, e: TExpr): string {
       // The value is evaluated before the store; a store inside the value must not be unsequenced
       // with the outer store (`x = (x = 5) + 1`)
       const lv = lvalue(st, target);
-      if (!hasSideEffect(e.value)) return withPre(lv.pre, "(" + lv.ref + " = " + expr(st, e.value) + ")");
+      if (!hasSideEffect(e.value)) return withDecls(lv.pre, "(" + lv.ref + " = " + expr(st, e.value) + ")");
       const t = temp(st);
-      return withPre(
+      return withDecls(
         lv.pre,
         "({ " + cType(repOf(e.value)) + " " + t + " = " + expr(st, e.value) + "; " + lv.ref + " = " + t +
           "; })",
       );
     }
-    case "compound": {
-      const lv = lvalue(st, e.target);
-      if (!hasSideEffect(e.value)) {
-        return withPre(lv.pre, "(" + lv.ref + " = " + arith(e.op, lv.ref, expr(st, e.value)) + ")");
-      }
-      const t = temp(st);
-      const u = temp(st);
-      return withPre(
-        lv.pre,
-        "({ double " + t + " = " + lv.ref + "; double " + u + " = " + expr(st, e.value) + "; " + lv.ref +
-          " = " +
-          arith(e.op, t, u) + "; })",
-      );
-    }
-    case "append": {
-      const lv = lvalue(st, e.target);
-      if (!hasSideEffect(e.value)) {
-        return withPre(
-          lv.pre,
-          "(" + lv.ref + " = tsac_str_concat(" + lv.ref + ", " + expr(st, e.value) + "))",
-        );
-      }
-      const t = temp(st);
-      const u = temp(st);
-      return withPre(
-        lv.pre,
-        "({ TsString* " + t + " = " + lv.ref + "; TsString* " + u + " = " + expr(st, e.value) + "; " +
-          lv.ref +
-          " = tsac_str_concat(" + t + ", " + u + "); })",
-      );
-    }
+    case "compound":
+      return compoundAssign(st, e.target, e.op, e.value);
+    case "append":
+      return compoundAssign(st, e.target, undefined, e.value);
     case "update": {
       const lv = lvalue(st, e.target);
-      return withPre(lv.pre, e.prefix ? "(" + e.op + lv.ref + ")" : "(" + lv.ref + e.op + ")");
+      return withDecls(lv.pre, e.prefix ? "(" + e.op + lv.ref + ")" : "(" + lv.ref + e.op + ")");
     }
     case "neg":
       return "(-" + expr(st, e.e) + ")";
@@ -622,6 +633,7 @@ function expr(st: EmitState, e: TExpr): string {
       return withDecls(s.decls, "tsac_str_concat(" + (s.vals[0] ?? "") + ", " + (s.vals[1] ?? "") + ")");
     }
     case "strlen":
+    case "arrlen":
       return "((double)" + expr(st, e.e) + "->len)";
     case "strfn": {
       const s = sequence(st, e.args);
@@ -650,8 +662,6 @@ function expr(st: EmitState, e: TExpr): string {
       }
       return code + t + "; })";
     }
-    case "arrlen":
-      return "((double)" + expr(st, e.e) + "->len)";
     case "newarr":
       return "tsac_arr_new_holes(" + expr(st, e.len) + ", " + cString(e.elemType) + ")";
     case "index": {
@@ -665,11 +675,8 @@ function expr(st: EmitState, e: TExpr): string {
         return "({ " + decl + elemRef(arr, e.elem, at) + "; })";
       }
       const k = temp(st);
-      const elem = elemRef(arr, e.elem, k);
-      const value = "tsac_box_" + repName(e.elem) + "(" + elem + ")";
       return "({ " + decl + "int64_t " + k + " = tsac_arr_index(" + arr + ", " + expr(st, e.index) + "); " +
-        k +
-        " < 0 ? TSAC_UNDEFINED : " + value + "; })";
+        elemOrUndefined(arr, e.elem, k) + "; })";
     }
     case "objlit": {
       // The values are evaluated in source order before the object is allocated
@@ -682,9 +689,7 @@ function expr(st: EmitState, e: TExpr): string {
         vals.push(t);
       }
       const o = temp(st);
-      code += "TsObj_" + n + "* " + o + " = (TsObj_" + n + "*)tsac_obj_new(sizeof(TsObj_" + n +
-        "), &tsac_shape_" +
-        n + ", " + (layoutHasPointers(e.layout) ? "true" : "false") + "); ";
+      code += "TsObj_" + n + "* " + o + " = (TsObj_" + n + "*)" + objNew(st, e.layout) + "; ";
       let i = 0;
       for (const init of e.inits) {
         const f = e.layout.fields[init.field];
@@ -696,12 +701,9 @@ function expr(st: EmitState, e: TExpr): string {
     case "new": {
       // The properties stay uninitialized until the constructor assigns them; the checker rejects a read
       // before the assignment
-      const n = layoutNumber(st, e.layout);
       const s = sequence(st, e.args);
       const o = temp(st);
-      let code = "({ " + s.decls + "TsObject* " + o + " = tsac_obj_new(sizeof(TsObj_" + n +
-        "), &tsac_shape_" +
-        n + ", " + (layoutHasPointers(e.layout) ? "true" : "false") + "); ";
+      let code = "({ " + s.decls + "TsObject* " + o + " = " + objNew(st, e.layout) + "; ";
       const init = e.init;
       if (init !== undefined) code += init.cname + "(" + [o].concat(s.vals).join(", ") + "); ";
       return code + o + "; })";
@@ -723,12 +725,8 @@ function expr(st: EmitState, e: TExpr): string {
         // push overwrites it
         const arr = temp(st);
         const k = temp(st);
-        const elem = elemRef(arr, e.elem, k);
-        const value = e.elem === "val"
-          ? "tsac_unhole(" + elem + ")"
-          : "tsac_box_" + repName(e.elem) + "(" + elem + ")";
         return "({ TsArray* " + arr + " = " + expr(st, recv) + "; int64_t " + k + " = tsac_arr_pop(" + arr +
-          "); " + k + " < 0 ? TSAC_UNDEFINED : " + value + "; })";
+          "); " + elemOrUndefined(arr, e.elem, k) + "; })";
       }
       const s = sequence(st, e.args);
       return withDecls(s.decls, arrFnName(e.fn, e.elem) + "(" + s.vals.join(", ") + ")");
@@ -756,7 +754,6 @@ function expr(st: EmitState, e: TExpr): string {
         code += cType(repOf(a)) + " " + t + " = " + expr(st, a) + "; ";
         vals.push(t);
       }
-      code += "tsac_log_begin(); ";
       let i = 0;
       for (const a of e.args) {
         if (i > 0) code += "tsac_log_sep(); ";
@@ -823,11 +820,7 @@ function stmt(st: EmitState, s: TStmt): void {
       line(st, "TsArray* " + arr + " = " + expr(st, s.iter) + ";");
       line(st, "for (uint32_t " + index + " = 0; " + index + " < " + arr + "->len; " + index + "++) {");
       st.indent += 1;
-      const read = elemRef(arr, elem, index);
-      line(
-        st,
-        cType(elem) + " " + s.sym.cname + " = " + (elem === "val" ? "tsac_unhole(" + read + ")" : read) + ";",
-      );
+      line(st, cType(elem) + " " + s.sym.cname + " = " + elemRead(arr, elem, index) + ";");
       for (const b of s.body) stmt(st, b);
       st.indent -= 1;
       line(st, "}");
@@ -938,10 +931,7 @@ function intrinsicBody(st: EmitState, fn: FuncSym, code: TIntrinsic): void {
       const n = layoutNumber(st, code.layout);
       const struct = "TsObj_" + n;
       line(st, "TsCommandOutput r = tsac_sys_run_command(" + params.join(", ") + ");");
-      line(
-        st,
-        struct + "* o = (" + struct + "*)tsac_obj_new(sizeof(" + struct + "), &tsac_shape_" + n + ", true);",
-      );
+      line(st, struct + "* o = (" + struct + "*)" + objNew(st, code.layout) + ";");
       line(st, "o->" + fieldName("code") + " = r.code;");
       line(st, "o->" + fieldName("stdout") + " = r.out;");
       line(st, "o->" + fieldName("stderr") + " = r.err;");

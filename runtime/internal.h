@@ -9,6 +9,41 @@
 #include <stdlib.h>
 #include <string.h>
 
+// Maximum string length, equal to V8's String::kMaxLength on 64-bit targets. Creating a longer
+// string throws a RangeError, as in V8.
+#define TSAC_STR_MAX_LEN 536870888u
+
+// Maximum length of an array: in V8 (measured with Deno 2.9.8), push throws
+// "RangeError: Invalid array length" when the array already has 2^27 elements, and concat throws it
+// when the result would have more than 2^27 elements.
+#define TSAC_ARR_MAX_LEN 134217728u
+
+#define TSAC_HOLE ((TsValue){TSAC_TAG_HOLE, {.num = 0}})
+
+// The layout of a map follows V8's OrderedHashMap: entries are appended in insertion order to the
+// entry array of a table, a deleted entry stays in the array marked as deleted, and buckets chain the
+// entries by hash. When the entry array is full, the map moves its entries to a new
+// table: of the same capacity when at least half of the entries are deleted, otherwise of twice the
+// capacity. A deletion that leaves fewer live entries than a quarter of the capacity moves them to a
+// table of half the capacity. The replaced table records its successor, so an iterator that was
+// walking it continues in the new table (see tsac_map_next). The capacities and the conditions are
+// those of V8, so a set throws "RangeError: Map maximum size exceeded" exactly where V8 throws it.
+struct TsMap {
+  TsMapTable *table;
+  bool string_keys;
+};
+
+// V8's OrderedHashMap::MaxCapacity on 64-bit targets: a map holds at most 2^24 entries, deleted
+// entries included (measured with Deno 2.9.8)
+#define TSAC_MAP_MAX_CAPACITY 16777216u
+
+// Reports an uncaught exception the way Deno does and exits with code 1.
+_Noreturn void tsac_throw(const char *kind, const char *message);
+
+// Formats a number like Number::toString (ECMAScript 6.1.6.1.20). Returns the length written.
+// buf must have room for 32 bytes.
+int tsac_format_number(double v, char *buf);
+
 // Allocates with the garbage collector; has_pointers tells whether the collector must scan the block.
 // Aborts when memory is exhausted.
 static inline void *tsac_gc_alloc(size_t size, bool has_pointers) {
@@ -30,9 +65,12 @@ static inline TsString *tsac_str_alloc(uint64_t len) {
   return s;
 }
 
+// ToIntegerOrInfinity (ECMAScript 7.1.5): NaN becomes 0, and other values are truncated toward zero
+static inline double tsac_to_integer(double x) { return isnan(x) ? 0 : trunc(x); }
+
 // Position given relative to the end when negative (the start and end of slice), clamped to [0, len]
 static inline uint32_t tsac_relative_pos(double pos, uint32_t len) {
-  double p = isnan(pos) ? 0 : trunc(pos);
+  double p = tsac_to_integer(pos);
   if (p < 0) p += (double)len;
   if (p < 0) return 0;
   return p > (double)len ? len : (uint32_t)p;

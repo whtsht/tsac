@@ -18,7 +18,7 @@
 // A subdirectory of these directories is one test of a program with several modules; its main.ts is the
 // entry module (and holds the headers of a reject test).
 
-import { listTests, root, run, runJobs } from "./common.ts";
+import { listTests, Outcome, outputPath, root, run, runJobs } from "./common.ts";
 
 const outDir = root + "out/tests/";
 
@@ -27,16 +27,26 @@ function exceptionKind(stderr: string): string {
   return m === null ? "" : (m[1] ?? "");
 }
 
-async function testCast(file: string): Promise<string[]> {
-  const errors: string[] = [];
-  const exe = outDir + file.replace(/\//g, "_").replace(/\.ts$/, "");
+// Compiles file with tsac, then runs it with Deno and as the compiled program. Returns undefined when
+// the compilation fails.
+async function buildAndRun(
+  file: string,
+  errors: string[],
+): Promise<{ expected: Outcome; actual: Outcome } | undefined> {
+  const exe = outputPath(outDir, file);
   const build = await run("deno", ["run", "-A", "src/main.ts", file, "-o", exe]);
   if (build.code !== 0) {
     errors.push("tsac failed:\n" + build.stderr);
-    return errors;
+    return undefined;
   }
-  const expected = await run("deno", ["run", "-A", file]);
-  const actual = await run(exe, []);
+  return { expected: await run("deno", ["run", "-A", file]), actual: await run(exe, []) };
+}
+
+async function testCast(file: string): Promise<string[]> {
+  const errors: string[] = [];
+  const runs = await buildAndRun(file, errors);
+  if (runs === undefined) return errors;
+  const { expected, actual } = runs;
   if (expected.code !== 0) errors.push("Deno exited with " + expected.code + ":\n" + expected.stderr);
   if (expected.stdout !== actual.stdout) {
     errors.push("stdout differs\n--- deno\n" + expected.stdout + "--- tsac\n" + actual.stdout);
@@ -49,14 +59,9 @@ async function testCast(file: string): Promise<string[]> {
 
 async function testRun(file: string, expectThrow: boolean): Promise<string[]> {
   const errors: string[] = [];
-  const exe = outDir + file.replace(/\//g, "_").replace(/\.ts$/, "");
-  const build = await run("deno", ["run", "-A", "src/main.ts", file, "-o", exe]);
-  if (build.code !== 0) {
-    errors.push("tsac failed:\n" + build.stderr);
-    return errors;
-  }
-  const expected = await run("deno", ["run", "-A", file]);
-  const actual = await run(exe, []);
+  const runs = await buildAndRun(file, errors);
+  if (runs === undefined) return errors;
+  const { expected, actual } = runs;
   const ek = exceptionKind(expected.stderr);
   const ak = exceptionKind(actual.stderr);
   if (expectThrow && (expected.code !== 1 || ek === "")) {
@@ -89,8 +94,7 @@ async function testReject(file: string): Promise<string[]> {
   const src = Deno.readTextFileSync(root + file);
   const expectedError = header(src, "error");
   if (expectedError === undefined) return ["missing '// error:' header"];
-  const exe = outDir + file.replace(/\//g, "_").replace(/\.ts$/, "");
-  const build = await run("deno", ["run", "-A", "src/main.ts", file, "-o", exe]);
+  const build = await run("deno", ["run", "-A", "src/main.ts", file, "-o", outputPath(outDir, file)]);
   if (build.code !== 1) errors.push("tsac exit code is " + build.code + ", expected 1\n" + build.stderr);
   else if (!build.stderr.includes(expectedError)) {
     errors.push("diagnostics do not contain '" + expectedError + "':\n" + build.stderr);

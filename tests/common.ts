@@ -14,6 +14,11 @@ export async function run(cmd: string, args: string[]): Promise<Outcome> {
   return { code: out.code, stdout: dec.decode(out.stdout), stderr: dec.decode(out.stderr) };
 }
 
+// The path in dir of the output for the test file
+export function outputPath(dir: string, file: string): string {
+  return dir + file.replace(/\//g, "_").replace(/\.ts$/, "");
+}
+
 export function listTests(dir: string): string[] {
   const files: string[] = [];
   try {

@@ -34,8 +34,6 @@ void tsac_out_bytes(const char *s, size_t n) {
 
 // ---- console.log ----
 
-void tsac_log_begin(void) {}
-
 void tsac_log_sep(void) { tsac_out_bytes(" ", 1); }
 
 void tsac_log_num(double v) {

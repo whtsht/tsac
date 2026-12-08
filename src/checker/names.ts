@@ -2,7 +2,7 @@
 
 import { Expr, Stmt } from "../ast.ts";
 import { VarSym } from "../tir.ts";
-import { Binding, Cx, NEVER, report, Scope } from "./context.ts";
+import { Binding, ClosureCtx, Cx, NEVER, report, Scope } from "./context.ts";
 import { captureVar } from "./closure.ts";
 
 // Whether stmts declare name at the top level, as a type if types is true and as a value otherwise (a
@@ -72,17 +72,30 @@ export function lookup(cx: Cx, name: string): Binding | undefined {
   return undefined;
 }
 
-// The number of arrow functions whose bodies contain the reference to name and do not declare name
+// The number of arrow functions whose bodies contain the reference to name and do not declare name. The
+// scope of the parameters of an arrow function also holds the variables that it captures, which are
+// declared outside of it.
 export function closuresCrossed(cx: Cx, name: string): number {
   let s: Scope | undefined = cx.scope;
   let crossed = 0;
   while (s !== undefined) {
-    if (s.names.has(name)) return crossed;
     const c = cx.closures[cx.closures.length - 1 - crossed];
-    if (c !== undefined && c.scope === s) crossed += 1;
+    const atClosure = c !== undefined && c.scope === s;
+    const b = s.names.get(name);
+    if (b !== undefined && !(atClosure && c !== undefined && b.k === "var" && isCapture(c, b.sym))) {
+      return crossed;
+    }
+    if (atClosure) crossed += 1;
     s = s.parent;
   }
   return crossed;
+}
+
+function isCapture(c: ClosureCtx, sym: VarSym): boolean {
+  for (const v of c.caps) {
+    if (v === sym) return true;
+  }
+  return false;
 }
 
 export function isImported(cx: Cx, name: string): boolean {
@@ -103,6 +116,7 @@ export function newVarSym(
 ): VarSym {
   const id = cx.nextId;
   cx.nextId += 1;
+  if (cx.closureAssigned.has("" + declPos)) cx.sharedKeys.set("" + id, true);
   return {
     id: id,
     name: name,
@@ -115,6 +129,8 @@ export function newVarSym(
     alias: undefined,
     keyName: undefined,
     global: false,
+    cell: false,
+    forHead: false,
   };
 }
 

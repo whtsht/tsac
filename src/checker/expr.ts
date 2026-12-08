@@ -134,8 +134,8 @@ export function checkBinding(
   }
   // The C function of an arrow function in the top-level code reads top-level variables as globals
   if (sym.isTopLevel && (cx.func !== undefined || cx.closures.length > 0)) {
-    // A const cannot be assigned, so calls cannot change its value; a let would need the narrowing
-    // of the top-level code to be discarded at calls, which tsc does not do
+    // A const cannot be assigned, so calls cannot change its value. A let would need the narrowing of
+    // the top-level code to be discarded at the calls that can run the function, which tsc does not do.
     if (!sym.isConst && cx.func !== undefined) {
       report(cx, pos, "referencing top-level 'let' variables from functions is not supported yet");
       return errorResult();

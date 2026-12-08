@@ -74,8 +74,15 @@ export interface VarSym {
   // For a `const` whose initializer has a number literal type: the literal as a property name. tsc
   // (getAccessedPropertyName) identifies `a[x]` with `a[0]` when x is such a constant with value 0.
   keyName: string | undefined;
-  // A top-level const read by a function (see TProgram.globals)
+  // A top-level variable that a function or an arrow function references (see TProgram.globals)
   global: boolean;
+  // A variable that is assigned after its declaration and that an arrow function captures. It is stored
+  // in a heap cell, which the function that declares it and the function values read and write; the cell
+  // is allocated each time the declaration runs, as JavaScript creates a new binding each time.
+  cell: boolean;
+  // A `let` variable declared in the head of a `for` statement. JavaScript gives each iteration a copy of
+  // it, which tsac does not create yet.
+  forHead: boolean;
 }
 
 export interface FuncSym {
@@ -92,7 +99,8 @@ export interface FuncSym {
   vslot: { index: number; root: FuncSym } | undefined;
   // For the function of an arrow function: the variables of its body that hold the captured values.
   // The values are stored after the function pointer in the function value, which the C function takes
-  // as its first parameter, and are copied into these variables when the function starts.
+  // as its first parameter, and are copied into these variables when the function starts. A cell
+  // variable is listed itself, and the function value holds its cell.
   env: VarSym[] | undefined;
 }
 
@@ -197,7 +205,8 @@ export type TExpr =
   // the receiver's class: fn or a method that overrides it.
   | { k: "method"; fn: FuncSym; args: TExpr[] }
   // An arrow function: a new function value whose C function is fn, with the body body, and whose
-  // captured values are caps, in the order of fn.env
+  // captured values are caps, in the order of fn.env. For a cell variable of fn.env, the function value
+  // holds the cell of the variable that caps reads.
   | { k: "closure"; fn: FuncSym; caps: TExpr[]; body: TStmt[] }
   // A call of the function value f with the parameter types and the return type of type; f is evaluated
   // before the arguments
@@ -308,8 +317,8 @@ export interface TFunc {
 export interface TProgram {
   funcs: TFunc[];
   main: TStmt[];
-  // Top-level variables read by functions; they are C globals, and their declarations in main
-  // assign them
+  // Top-level variables that functions and arrow functions reference; they are C globals, and their
+  // declarations in main assign them
   globals: VarSym[];
 }
 

@@ -33,6 +33,7 @@ import {
   TIntrinsic,
   TProgram,
   TStmt,
+  VarSym,
 } from "./tir.ts";
 
 interface EmitState {
@@ -327,10 +328,29 @@ function fieldAddr(st: EmitState, obj: string, layout: Layout | undefined, name:
     fieldName(name) + " : " + lookup + ")";
 }
 
+// The C lvalue of a variable. The C variable of a cell variable points to its cell.
+function varRef(sym: VarSym): string {
+  return sym.cell ? "(*" + sym.cname + ")" : sym.cname;
+}
+
+// The C type of a variable that holds the value of sym, or the pointer to its cell
+function varCType(sym: VarSym): string {
+  return cType(repOfType(sym.declared)) + (sym.cell ? "*" : "");
+}
+
+// A C statement that declares sym with the value init, allocating its cell for a cell variable
+function declare(sym: VarSym, init: string): string {
+  if (sym.global) return sym.cname + " = " + init + ";";
+  const rep = repOfType(sym.declared);
+  if (!sym.cell) return cType(rep) + " " + sym.cname + " = " + init + ";";
+  return varCType(sym) + " " + sym.cname + " = tsac_cell_new(sizeof(" + cType(rep) + "), " +
+    (hasPointers(rep) ? "true" : "false") + "); *" + sym.cname + " = " + init + ";";
+}
+
 // An assignment target as a C lvalue. For a property, `pre` declares temporaries that evaluate the
 // object and compute the property's address; it must run before the assigned value is evaluated.
 function lvalue(st: EmitState, lv: LValue): { pre: string; ref: string } {
-  if (lv.k === "var") return { pre: "", ref: lv.sym.cname };
+  if (lv.k === "var") return { pre: "", ref: varRef(lv.sym) };
   if (lv.k !== "prop") throw new Error("an element or a length is not a C lvalue");
   const o = temp(st);
   const p = temp(st);
@@ -552,7 +572,7 @@ function expr(st: EmitState, e: TExpr): string {
     case "null":
       return "TSAC_NULL";
     case "var":
-      return e.sym.cname;
+      return varRef(e.sym);
     case "assign": {
       const target = e.target;
       if (target.k === "elem" || target.k === "arrlen") {
@@ -895,7 +915,7 @@ function closure(st: EmitState, fn: FuncSym, caps: TExpr[], body: TStmt[]): stri
       let members = "";
       let i = 0;
       for (const v of env) {
-        members += " " + cType(repOfType(v.declared)) + " c" + i + ";";
+        members += " " + varCType(v) + " c" + i + ";";
         i += 1;
       }
       st.layoutDecls.push("typedef struct { TsFunc base;" + members + " } " + envStruct(fn) + ";");
@@ -904,16 +924,17 @@ function closure(st: EmitState, fn: FuncSym, caps: TExpr[], body: TStmt[]): stri
   if (env.length === 0) return "(&tsac_fn_" + fn.cname + ")";
   let pointers = false;
   for (const v of env) {
-    if (hasPointers(repOfType(v.declared))) pointers = true;
+    if (v.cell || hasPointers(repOfType(v.declared))) pointers = true;
   }
   const t = temp(st);
   const struct = envStruct(fn);
   let code = "({ " + struct + "* " + t + " = (" + struct + "*)tsac_func_new(sizeof(" + struct +
     "), (void (*)(void))" + fn.cname + ", " + (pointers ? "true" : "false") + "); ";
-  let i = 0;
-  for (const c of caps) {
-    code += t + "->c" + i + " = " + expr(st, c) + "; ";
-    i += 1;
+  for (let i = 0; i < caps.length; i++) {
+    const v = env[i];
+    const c = caps[i];
+    if (v === undefined || c === undefined) break;
+    code += t + "->c" + i + " = " + (v.cell && c.k === "var" ? c.sym.cname : expr(st, c)) + "; ";
   }
   return code + "&" + t + "->base; })";
 }
@@ -931,8 +952,7 @@ function block(st: EmitState, body: TStmt[]): void {
 function stmt(st: EmitState, s: TStmt): void {
   switch (s.k) {
     case "decl":
-      if (s.sym.global) line(st, s.sym.cname + " = " + expr(st, s.init) + ";");
-      else line(st, cType(repOfType(s.sym.declared)) + " " + s.sym.cname + " = " + expr(st, s.init) + ";");
+      line(st, declare(s.sym, expr(st, s.init)));
       return;
     case "expr":
       line(st, "(void)" + expr(st, s.e) + ";");
@@ -973,7 +993,7 @@ function stmt(st: EmitState, s: TStmt): void {
       line(st, "TsArray* " + arr + " = " + expr(st, s.iter) + ";");
       line(st, "for (uint32_t " + index + " = 0; " + index + " < " + arr + "->len; " + index + "++) {");
       st.indent += 1;
-      line(st, cType(elem) + " " + s.sym.cname + " = " + elemRead(arr, elem, index) + ";");
+      line(st, declare(s.sym, elemRead(arr, elem, index)));
       for (const b of s.body) stmt(st, b);
       st.indent -= 1;
       line(st, "}");
@@ -992,15 +1012,12 @@ function stmt(st: EmitState, s: TStmt): void {
       const key = s.key;
       if (key !== undefined) {
         const rep = repOfType(key.declared);
-        line(
-          st,
-          cType(rep) + " " + key.cname + " = " + entry + "->key." + (rep === "str" ? "str" : "num") + ";",
-        );
+        line(st, declare(key, entry + "->key." + (rep === "str" ? "str" : "num")));
       }
       const value = s.value;
       if (value !== undefined) {
         const rep = repOfType(value.declared);
-        line(st, cType(rep) + " " + value.cname + " = " + entryValue(entry, rep) + ";");
+        line(st, declare(value, entryValue(entry, rep)));
       }
       for (const b of s.body) stmt(st, b);
       st.indent -= 1;
@@ -1103,11 +1120,23 @@ function zeroValue(rep: Rep): string {
   return "NULL";
 }
 
+// The C parameter that passes the value of p; the value of a cell variable is stored in its cell
+function paramName(p: VarSym): string {
+  return p.cell ? "arg_" + p.cname : p.cname;
+}
+
+// Declares the cells of the parameters of fn that are cell variables
+function paramCells(st: EmitState, fn: FuncSym): void {
+  for (const p of fn.params) {
+    if (p.cell) line(st, declare(p, paramName(p)));
+  }
+}
+
 function signature(fn: FuncSym): string {
   const params: string[] = [];
   // The C function of an arrow function takes the function value, which holds the captured values
   if (fn.env !== undefined) params.push("TsFunc* self");
-  for (const p of fn.params) params.push(cType(repOfType(p.declared)) + " " + p.cname);
+  for (const p of fn.params) params.push(cType(repOfType(p.declared)) + " " + paramName(p));
   // A method takes the parameters of the method that added its vtable slot
   const slot = fn.vslot;
   if (slot !== undefined) {
@@ -1139,8 +1168,14 @@ export function emitC(prog: TProgram): string {
   for (const f of prog.funcs) {
     line(st, "");
     line(st, signature(f.sym) + " {");
-    if (f.intrinsic !== undefined) intrinsicBody(st, f.sym, f.intrinsic);
-    else block(st, f.body);
+    if (f.intrinsic !== undefined) {
+      intrinsicBody(st, f.sym, f.intrinsic);
+    } else {
+      st.indent += 1;
+      paramCells(st, f.sym);
+      st.indent -= 1;
+      block(st, f.body);
+    }
     line(st, "}");
   }
   line(st, "");
@@ -1157,12 +1192,10 @@ export function emitC(prog: TProgram): string {
     st.indent += 1;
     let i = 0;
     for (const v of a.fn.env ?? []) {
-      line(
-        st,
-        cType(repOfType(v.declared)) + " " + v.cname + " = ((" + envStruct(a.fn) + "*)self)->c" + i + ";",
-      );
+      line(st, varCType(v) + " " + v.cname + " = ((" + envStruct(a.fn) + "*)self)->c" + i + ";");
       i += 1;
     }
+    paramCells(st, a.fn);
     st.indent -= 1;
     block(st, a.body);
     line(st, "}");

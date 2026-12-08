@@ -110,6 +110,10 @@ typedef struct TsFunc {
 // has_pointers tells whether a captured value is a pointer that the garbage collector must scan.
 TsFunc *tsac_func_new(size_t size, void (*fn)(void), bool has_pointers);
 
+// Allocates the cell of a variable that function values share with the function that declares it.
+// has_pointers tells whether the variable holds a pointer that the garbage collector must scan.
+void *tsac_cell_new(size_t size, bool has_pointers);
+
 // Value of a type whose members have different representations (a union such as
 // `number | undefined`). The tag tells which payload member is valid; for TSAC_TAG_UNDEFINED none is.
 typedef struct TsValue {

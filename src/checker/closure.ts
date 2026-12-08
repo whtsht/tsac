@@ -1,11 +1,16 @@
 // Arrow functions: their checking, the capture of variables, and calls of function values.
 //
-// An arrow function becomes a C function and a function value that holds the captured values. A
-// variable is captured by copying its value when the function value is created, which gives the
-// JavaScript result only for a variable whose value does not change afterwards: a const, or a parameter
-// or let variable that is never assigned after its declaration. Capturing other variables is rejected.
-// The copy has the type that the variable has where the function value is created, so the narrowings
-// there apply in the body. Top-level variables are not copied; the body reads the C globals.
+// An arrow function becomes a C function and a function value that holds the captured values. A variable
+// whose value does not change after its declaration (a const, or a parameter or let variable that is never
+// assigned after it) is captured by copying its value when the function value is created. The copy has
+// the type that the variable has there, so the narrowings there apply in the body. Another variable is
+// stored in a cell (VarSym.cell), and the function value holds the cell. The narrowings where the
+// function value is created need not hold when it is called, so the body starts with the declared type of
+// such a variable. Top-level variables are not captured; the body reads the C globals, starting with their
+// declared types.
+//
+// A call can run an arrow function that assigns variables declared outside of it, so the narrowings of
+// these variables are discarded at calls (see invalidateAll).
 
 import { Expr, TypeNode } from "../ast.ts";
 import { FnMember, FuncSym, repOfType, TExpr, TStmt, VarSym } from "../tir.ts";
@@ -197,15 +202,26 @@ export function checkArrow(
 }
 
 // The binding b of a variable found by lookup after it left the scopes of the innermost `crossed` arrow
-// functions. A variable that can be captured is copied into each of these functions, from the outermost
-// one in; the copy is added to the scope of the function's parameters, where later lookups find it. Other
-// variables keep their binding, and checkBinding or writableVar reports the reference.
+// functions. A variable that can be captured is captured by each of these functions, from the outermost
+// one in; the variable that holds the captured value is added to the scope of the function's parameters,
+// where later lookups find it. Other variables keep their binding, and checkBinding or writableVar reports
+// the reference.
 export function captureVar(cx: Cx, b: Binding & { k: "var" }, crossed: number): Binding {
   let sym = b.sym;
-  if (sym.isTopLevel || !sym.ready || !isConstantSym(cx, sym)) return b;
+  if (sym.isTopLevel || !sym.ready) return b;
+  const constant = isConstantSym(cx, sym);
+  if (!constant && sym.forHead) return b;
+  if (!constant) sym.cell = true;
   for (let i = cx.closures.length - crossed; i < cx.closures.length; i++) {
     const c = cx.closures[i];
-    if (c !== undefined) sym = captureInto(cx, c, sym);
+    if (c === undefined) continue;
+    if (constant) {
+      sym = captureInto(cx, c, sym);
+    } else {
+      c.caps.push(sym);
+      c.values.push({ k: "var", sym: sym });
+      c.scope.names.set(sym.name, { k: "var", sym: sym });
+    }
   }
   return { k: "var", sym: sym };
 }
@@ -235,8 +251,9 @@ function captureInto(cx: Cx, c: ClosureCtx, sym: VarSym): VarSym {
   return copy;
 }
 
-// The message for a reference from an arrow function to a variable that captureVar does not capture, or
-// undefined when the variable is not declared outside of an arrow function around the reference
+// The message for a reference from an arrow function to a variable declared outside of it that tsac does
+// not support, or undefined when the reference is supported or the variable is not declared outside of an
+// arrow function around the reference
 export function uncapturedMessage(cx: Cx, sym: VarSym, crossed: number, text: string): string | undefined {
   if (crossed === 0) return undefined;
   // The body is checked where the function is created, so a variable whose declaration runs later is not
@@ -244,13 +261,12 @@ export function uncapturedMessage(cx: Cx, sym: VarSym, crossed: number, text: st
   if (!sym.ready) {
     return "an arrow function cannot reference '" + text + "' before its declaration has run (not supported)";
   }
-  if (sym.isTopLevel) {
-    if (isConstantSym(cx, sym)) return undefined;
-    return "arrow functions cannot reference top-level variables that are assigned after their " +
-      "declaration yet ('" + text + "')";
+  if (sym.forHead && !isConstantSym(cx, sym)) {
+    return "arrow functions cannot capture the 'let' variable of a 'for' statement that is assigned after " +
+      "its declaration ('" + text + "'); JavaScript copies it for each iteration, which tsac does not " +
+      "support yet";
   }
-  return "arrow functions cannot capture variables that are assigned after their declaration yet ('" + text +
-    "')";
+  return undefined;
 }
 
 // tsc's message for a call of a value whose type is a function type and undefined or null

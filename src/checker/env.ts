@@ -187,12 +187,13 @@ function isChangedByCalls(key: string): boolean {
   return key.includes(".") || key.includes("[");
 }
 
-// A call to a user-defined function can write any property of any object and remove elements of any
-// array
+// A call to a user-defined function can write any property of any object, remove elements of any
+// array, and run an arrow function that assigns variables it does not declare. tsc keeps the narrowings
+// of these variables, although the call can change their values.
 export function invalidateAll(cx: Cx, env: Env): void {
   cx.invalidations += 1;
   for (const k of env.vars.keys()) {
-    if (isChangedByCalls(k)) env.vars.delete(k);
+    if (isChangedByCalls(k) || cx.sharedKeys.has(k)) env.vars.delete(k);
   }
 }
 

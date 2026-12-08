@@ -95,8 +95,13 @@ export interface Cx {
   // Return type of the current function; undefined means void
   ret: Type | undefined;
   nextId: number;
-  // Declaration positions (VarSym.declPos) of variables that are assigned after their declaration
+  // Declaration positions (VarSym.declPos) of variables that are assigned after their declaration, and of
+  // those among them that an arrow function assigns where it does not declare them
   assigned: Map<string, boolean>;
+  closureAssigned: Map<string, boolean>;
+  // The keys in Env.vars of the variables whose declaration positions are in closureAssigned. A call can
+  // run such an arrow function, so their narrowings are discarded at calls (see invalidateAll).
+  sharedKeys: Map<string, boolean>;
   // Object types whose properties are not resolved yet (see resolveType)
   pending: PendingObj[];
   nextObjId: number;

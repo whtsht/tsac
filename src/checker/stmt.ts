@@ -232,6 +232,8 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
       if (init !== undefined) {
         if (init.kind === "VarDecl") {
           predeclare(cx, scope, [init], false);
+          const b = scope.names.get(init.name);
+          if (b !== undefined && b.k === "var" && init.decl === "let") b.sym.forHead = true;
           cur = checkVarDecl(cx, init, cur, initOut);
         } else {
           initOut.push({ k: "expr", e: checkExpr(cx, init, cur, true).e });

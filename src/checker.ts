@@ -17,7 +17,8 @@
 // tsc also narrows through a `const` whose initializer is a condition (`const c = x === 1; if (c)`
 // narrows x), but only references it considers constant: `const` variables, and parameters and `let`
 // variables that are never assigned. Whether a variable is assigned anywhere is known only after the
-// whole program is seen, so the checker runs twice: the first pass collects assigned variables.
+// whole program is seen, so the checker runs twice: the first pass collects assigned variables, and the
+// variables that arrow functions assign, whose narrowings calls discard.
 //
 // The modules of a program are checked together. The top-level code of the modules runs in the order in
 // which JavaScript evaluates them (see evaluationOrder), which depends on the import declarations that
@@ -129,8 +130,9 @@ export function check(modules: Module[], diags: Diag[]): TProgram {
     all.push(row);
   }
   const assigned = new Map<string, boolean>();
+  const closureAssigned = new Map<string, boolean>();
   const allOrder = evaluationOrder(modules, all);
-  const first = checkProgram(modules, allOrder, allOrder.length, [], assigned, 1).scopes;
+  const first = checkProgram(modules, allOrder, allOrder.length, [], assigned, closureAssigned, 1).scopes;
   // TypeScript and Deno remove an import declaration none of whose names is referenced as a value, so
   // that it does not cause the module to be evaluated. A declaration without names is kept.
   const kept: boolean[][] = [];
@@ -156,7 +158,7 @@ export function check(modules: Module[], diags: Diag[]): TProgram {
   for (const i of allOrder) {
     if (!seen.has(i)) order.push(i);
   }
-  return checkProgram(modules, order, evaluated, diags, assigned, 0).prog;
+  return checkProgram(modules, order, evaluated, diags, assigned, closureAssigned, 0).prog;
 }
 
 function enter(cx: Cx, scope: ModuleScope): void {
@@ -178,6 +180,7 @@ function checkProgram(
   evaluated: number,
   diags: Diag[],
   assigned: Map<string, boolean>,
+  closureAssigned: Map<string, boolean>,
   dry: number,
 ): PassResult {
   const scopes: ModuleScope[] = [];
@@ -209,6 +212,8 @@ function checkProgram(
     ret: undefined,
     nextId: 0,
     assigned: assigned,
+    closureAssigned: closureAssigned,
+    sharedKeys: new Map(),
     pending: [],
     nextObjId: 0,
     arrayDepth: 0,

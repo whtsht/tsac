@@ -39,6 +39,7 @@ import {
   varType,
 } from "./env.ts";
 import { checkBinding, checkExpr, checkObjectOf } from "./expr.ts";
+import { uncapturedMessage } from "./closure.ts";
 import { checkThisPropRead, classOf, findMethod, isThis, markAssigned } from "./class.ts";
 import { closuresCrossed, isImported, lookup, namespaceMember } from "./names.ts";
 import { layoutOf } from "./resolve.ts";
@@ -48,6 +49,7 @@ export function writableVar(cx: Cx, target: Expr): VarSym | undefined {
     report(cx, target.pos, "invalid assignment target");
     return undefined;
   }
+  const crossed = closuresCrossed(cx, target.name);
   const b = lookup(cx, target.name);
   if (b === undefined) {
     report(cx, target.pos, "Cannot find name '" + target.name + "'.");
@@ -70,12 +72,9 @@ export function writableVar(cx: Cx, target: Expr): VarSym | undefined {
     return undefined;
   }
   const sym = b.sym;
-  if (closuresCrossed(cx, target.name) > 0) {
-    report(
-      cx,
-      target.pos,
-      "assigning to a variable declared outside of the arrow function is not supported yet",
-    );
+  const message = uncapturedMessage(cx, sym, crossed, target.name);
+  if (message !== undefined) {
+    report(cx, target.pos, message);
     return undefined;
   }
   if (!sym.ready) {
@@ -91,6 +90,9 @@ export function writableVar(cx: Cx, target: Expr): VarSym | undefined {
     return undefined;
   }
   cx.assigned.set("" + sym.declPos, true);
+  if (crossed > 0) cx.closureAssigned.set("" + sym.declPos, true);
+  // The C function of an arrow function in the top-level code writes top-level variables as globals
+  if (sym.isTopLevel && cx.closures.length > 0) sym.global = true;
   return sym;
 }
 

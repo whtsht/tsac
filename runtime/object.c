@@ -1,4 +1,4 @@
-// tsac runtime: objects and function values
+// tsac runtime: objects, function values and the cells of shared variables
 #include "internal.h"
 
 TsObject *tsac_obj_new(size_t size, const TsShape *shape, bool has_pointers) {
@@ -19,3 +19,5 @@ TsFunc *tsac_func_new(size_t size, void (*fn)(void), bool has_pointers) {
   f->fn = fn;
   return f;
 }
+
+void *tsac_cell_new(size_t size, bool has_pointers) { return tsac_gc_alloc(size, has_pointers); }

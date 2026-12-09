@@ -136,7 +136,8 @@ export function typeParamScope(ps: TypeParamInfo[]): Map<string, Type> {
 // Reports the generic interfaces and type aliases among the top-level statements
 export function rejectGenerics(cx: Cx, stmts: Stmt[]): void {
   for (const s of stmts) {
-    if (s.kind === "TypeDecl") rejectTypeParams(cx, s.typeParams);
+    // A generic interface or object type is instantiated as a generic class is
+    if (s.kind === "TypeDecl" && s.type.kind !== "TObject") rejectTypeParams(cx, s.typeParams);
   }
 }
 
@@ -178,7 +179,7 @@ function resolveEntry(cx: Cx, entry: TypeEntry): void {
   const node = entry.decl.type;
   if (node.kind === "TObject") {
     let name = entry.decl.name;
-    if (entry.isClass && entry.decl.typeParams.length > 0) {
+    if (entry.decl.typeParams.length > 0) {
       entry.params = declareTypeParams(cx, entry.decl.typeParams, new Map());
       const names: string[] = [];
       for (const p of entry.params) names.push(p.name);
@@ -326,7 +327,7 @@ function classInstanceType(cx: Cx, entry: TypeEntry, own: ObjType, args: Type[],
     props: [],
     ready: false,
     aliases: [],
-    nominal: true,
+    nominal: entry.isClass,
     base: undefined,
     typeArgs: args,
     generic: own,

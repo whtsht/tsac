@@ -1,4 +1,4 @@
-// error: classes cannot be used as values (only 'new A(...)' and calls of static methods
+// error: static methods can only be called ('A.m(...)')
 class A {
   static m(): number {
     return 1;

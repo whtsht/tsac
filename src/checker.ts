@@ -430,6 +430,10 @@ function checkProgram(
   for (const scope of scopes) {
     for (const [name, b] of scope.top.names) {
       if (b.k === "var" && b.sym.global && !scope.imports.has(name)) globals.push(b.sym);
+      if (b.k !== "class" || scope.imports.has(name)) continue;
+      for (const p of b.cls.staticProps.values()) {
+        if (p.global) globals.push(p);
+      }
     }
   }
   return {
@@ -522,11 +526,14 @@ function checkTopLevelCalls(cx: Cx): void {
     const v = readBeforeDeclaration(cx, c);
     if (v === undefined) continue;
     reported.set(c.pos, true);
+    // A static property (named `C.name`) that is not initialized yet does not exist, so it reads undefined
+    const effect = v.name.includes(".") ? "reads undefined" : "throws a ReferenceError";
     report(
       cx,
       c.pos,
-      "'" + c.callee.name + "' can read '" + v.name + "' before its declaration has run (JavaScript throws " +
-        "a ReferenceError); tsac requires the declaration to run before the call",
+      "'" + c.callee.name + "' can read '" + v.name + "' before its declaration has run (JavaScript " +
+        effect +
+        "); tsac requires the declaration to run before the call",
     );
   }
 }

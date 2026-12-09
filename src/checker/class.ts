@@ -43,6 +43,7 @@ import {
   unparen,
 } from "./context.ts";
 import { invalidateCall } from "./env.ts";
+import { checkBinding } from "./expr.ts";
 import { isImported, lookup, namespaceMember, newVarSym } from "./names.ts";
 import {
   declareTypeParams,
@@ -206,6 +207,7 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
     init: ctor !== undefined ? ctor : base === undefined ? undefined : base.init,
     methods: methods,
     statics: g.statics,
+    staticProps: g.staticProps,
     desc: desc,
     sym: g.sym,
     escape: undefined,
@@ -427,6 +429,16 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
     checkOverrideModifier(cx, c, f, base, hidden !== undefined);
     if (hidden !== undefined) checkOverride(cx, fn, hidden, 0, f.pos);
   }
+  const staticProps = new Map<string, VarSym>();
+  for (const p of c.staticProps) {
+    if (statics.has(p.name) || staticProps.has(p.name)) {
+      report(cx, p.pos, "Duplicate identifier '" + p.name + "'.");
+      continue;
+    }
+    const sym = newVarSym(cx, c.name + "." + p.name, true, true, p.pos);
+    sym.cname = "v_" + c.name + "_" + p.name + "_" + sym.id;
+    staticProps.set(p.name, sym);
+  }
   const layout = newLayout(obj, "class " + c.name + " #" + obj.id + " ");
   const desc: ClassDesc = {
     name: c.name,
@@ -448,6 +460,7 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
     init: ctor !== undefined ? ctor : base === undefined ? undefined : base.init,
     methods: methods,
     statics: statics,
+    staticProps: staticProps,
     desc: desc,
     sym: newVarSym(cx, c.name, true, true, c.pos),
     escape: undefined,
@@ -945,6 +958,36 @@ export function classNamed(cx: Cx, e: Expr): ClassSym | undefined {
   const ns = namespaceMember(cx, e);
   const b = ns.binding;
   return b !== undefined && b.k === "class" ? b.cls : undefined;
+}
+
+// `C.name`, a read of a static property of class cls, written as `C` or `ns.C`. A static property is
+// inherited, and tsac does not support assigning it.
+export function checkStaticRead(cx: Cx, e: Expr & { kind: "Member" }, cls: ClassSym, env: Env): Checked {
+  let c: ClassSym | undefined = cls;
+  let sym: VarSym | undefined = undefined;
+  while (c !== undefined && sym === undefined) {
+    sym = c.staticProps.get(e.name);
+    c = c.base;
+  }
+  const owner = e.object;
+  const text = owner.kind === "Ident" ? owner.name : cls.name;
+  const imported = owner.kind !== "Ident" || isImported(cx, owner.name);
+  if (sym === undefined) {
+    report(
+      cx,
+      e.pos,
+      findStatic(cls, e.name) !== undefined
+        ? "static methods can only be called ('" + text + "." + e.name + "(...)')"
+        : "Property '" + e.name + "' does not exist on type 'typeof " + cls.name + "'.",
+    );
+    return errorResult();
+  }
+  if (!checkClassRead(cx, cls, text, imported, e.pos)) return errorResult();
+  if (!sym.ready && !imported) {
+    report(cx, e.pos, "Property '" + e.name + "' is used before its initialization.");
+    return errorResult();
+  }
+  return checkBinding(cx, { k: "var", sym: sym }, text + "." + e.name, imported, e.pos, env);
 }
 
 // `C.name(args)`, a call of a static method of class cls, written as `C` or `ns.C`

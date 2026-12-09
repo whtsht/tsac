@@ -193,7 +193,16 @@ export interface ClassDecl {
   ctor: Constructor | undefined;
   methods: Method[];
   statics: Method[];
+  staticProps: StaticProp[];
   exported: boolean;
+  pos: number;
+}
+
+// `static name: type = init;`, where the type annotation may be omitted
+export interface StaticProp {
+  name: string;
+  type: TypeNode | undefined;
+  init: Expr;
   pos: number;
 }
 

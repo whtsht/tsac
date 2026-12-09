@@ -156,6 +156,7 @@ export function predeclare(cx: Cx, scope: Scope, stmts: Stmt[], isTopLevel: bool
       const b = scope.names.get(s.name);
       if (b !== undefined && b.k === "class" && b.cls.decl === s) {
         cx.topOrder.set(b.cls.sym.id, cx.topOrder.size);
+        for (const p of b.cls.staticProps.values()) cx.topOrder.set(p.id, cx.topOrder.size);
       }
       continue;
     }

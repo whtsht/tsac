@@ -139,6 +139,12 @@ function st(s: Stmt): string {
               m.body,
             )
           ),
+        )
+        .concat(
+          s.staticProps.map((sp) =>
+            "(static " + sp.name + (sp.type === undefined ? "" : ":" + ty(sp.type)) + " = " + ex(sp.init) +
+            ")"
+          ),
         );
       const base = s.base === undefined ? "" : " extends " + s.base.name + tyArgs(s.base.args);
       return "(" + (s.exported ? "export " : "") + "class " + s.name + tyParams(s.typeParams) + base +
@@ -438,6 +444,10 @@ Deno.test("class declarations", () => {
   assertEquals(
     p("class A { static m(): number { return 1; } static override n(): void {} static(): void {} }"),
     "(class A (static ():void ) (static m ():number (return 1)) (static override n ():void ))",
+  );
+  assertEquals(
+    p("class A { static x = 1; static y: number | null = A.x; }"),
+    "(class A (static x = 1) (static y:(number|null) = (. A x)))",
   );
 });
 

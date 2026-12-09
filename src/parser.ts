@@ -20,6 +20,7 @@ import {
   Program,
   PropInit,
   PropSig,
+  StaticProp,
   Stmt,
   SwitchClause,
   TypeDecl,
@@ -1152,6 +1153,7 @@ function parseClass(st: ParseState): ClassDecl {
   const fields: ClassField[] = [];
   const methods: Method[] = [];
   const statics: Method[] = [];
+  const staticProps: StaticProp[] = [];
   let ctor: Constructor | undefined = undefined;
   st.inClass = true;
   while (!st.failed && !isPunct(st, "}")) {
@@ -1216,9 +1218,21 @@ function parseClass(st: ParseState): ClassDecl {
       else methods.push(method);
       continue;
     }
-    if (isStatic) {
-      err(st, m.pos, "static properties are not supported yet");
-      break;
+    if (isStatic && !isOverride) {
+      if (isDeclare) err(st, t.pos, "'declare' static properties are not supported");
+      let type: TypeNode | undefined = undefined;
+      if (!st.failed && isPunct(st, ":")) {
+        st.i += 1;
+        type = parseType(st);
+      }
+      if (!st.failed && !isPunct(st, "=")) {
+        err(st, cur(st).pos, "a static property needs an initializer");
+      }
+      expectPunct(st, "=");
+      const init = parseAssign(st);
+      expectSemicolon(st);
+      staticProps.push({ name: m.text, type: type, init: init, pos: m.pos });
+      continue;
     }
     if (isOverride) {
       err(st, m.pos, "'override' is only supported on methods");
@@ -1257,6 +1271,7 @@ function parseClass(st: ParseState): ClassDecl {
     ctor: ctor,
     methods: methods,
     statics: statics,
+    staticProps: staticProps,
     exported: false,
     pos: pos,
   };

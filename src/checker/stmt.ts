@@ -1,6 +1,6 @@
 // Statements: declarations, blocks, loops and switch statements.
 
-import { Expr, Stmt, VarDecl } from "../ast.ts";
+import { Expr, StaticProp, Stmt, VarDecl } from "../ast.ts";
 import { numberToString } from "../sys.ts";
 import { hasSideEffect, repOfType, TExpr, TStmt, VarSym } from "../tir.ts";
 import {
@@ -119,6 +119,29 @@ function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
   return env;
 }
 
+// The initializer of a static property, which runs after the class declaration and the initializers of
+// the static properties before it. As in tsc, a static property without a type annotation has the
+// widened type of its initializer.
+function checkStaticProp(cx: Cx, p: StaticProp, sym: VarSym, env: Env, out: TStmt[]): void {
+  const annotated = p.type === undefined ? undefined : resolveType(cx, p.type);
+  const init = checkValue(cx, p.init, env, annotated);
+  const declared = annotated !== undefined ? annotated : widen(init.ty);
+  if (!assignable(init.ty, declared)) {
+    report(
+      cx,
+      p.init.pos,
+      "Type '" + typeToString(init.ty) + "' is not assignable to type '" + typeToString(declared) + "'." +
+        invarianceNote(init.ty, declared),
+    );
+  }
+  sym.declared = declared;
+  sym.ready = true;
+  const order = cx.topOrder.get(sym.id);
+  if (order !== undefined) cx.topDone = order + 1;
+  setVar(env, sym, assignmentReduced(declared, init.ty));
+  out.push({ k: "decl", sym: sym, init: coerceTo(init, declared) });
+}
+
 // `let x: T;`. As in tsc, x holds undefined when T includes undefined. Otherwise x may be read only where
 // it is definitely assigned (tsc reports other reads as used before being assigned).
 function checkUninitDecl(cx: Cx, sym: VarSym, declared: Type, env: Env, out: TStmt[]): Env {
@@ -228,6 +251,10 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
         b.cls.sym.ready = true;
         const order = cx.topOrder.get(b.cls.sym.id);
         if (order !== undefined) cx.topDone = order + 1;
+        for (const p of s.staticProps) {
+          const sym = b.cls.staticProps.get(p.name);
+          if (sym !== undefined) checkStaticProp(cx, p, sym, env, out);
+        }
       }
       return env;
     }

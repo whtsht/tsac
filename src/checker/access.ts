@@ -41,7 +41,15 @@ import {
 } from "./env.ts";
 import { checkBinding, checkExpr, checkObjectOf, usedBeforeAssigned } from "./expr.ts";
 import { uncapturedMessage } from "./closure.ts";
-import { checkThisPropRead, classOf, findMethod, isThis, markAssigned } from "./class.ts";
+import {
+  checkStaticRead,
+  checkThisPropRead,
+  classNamed,
+  classOf,
+  findMethod,
+  isThis,
+  markAssigned,
+} from "./class.ts";
 import { closuresCrossed, isImported, lookup, namespaceMember } from "./names.ts";
 import { layoutOf } from "./resolve.ts";
 
@@ -115,6 +123,10 @@ interface Target {
 export function checkTarget(cx: Cx, target: Expr, env: Env, reads: boolean): Target | undefined {
   if (target.kind === "Index") return elementTarget(cx, target, env);
   if (target.kind === "Member") {
+    if (classNamed(cx, target.object) !== undefined) {
+      report(cx, target.pos, "assigning a static property is not supported yet");
+      return undefined;
+    }
     const obj = checkObjectOf(cx, target.object, env);
     if (failed(obj)) return undefined;
     if (obj.rep === "arr" && target.name === "length") {
@@ -326,6 +338,8 @@ export function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env): Che
     if (b === undefined || nsName.kind !== "Ident") return errorResult();
     return checkBinding(cx, b, nsName.name + "." + e.name, true, e.pos, env);
   }
+  const cls = classNamed(cx, e.object);
+  if (cls !== undefined) return checkStaticRead(cx, e, cls, env);
   const obj = checkObjectOf(cx, e.object, env);
   if (failed(obj)) return errorResult();
   return memberOf(cx, e, obj, env);

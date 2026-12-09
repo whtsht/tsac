@@ -32,6 +32,8 @@ export interface ClassSym {
   init: FuncSym | undefined;
   methods: Map<string, FuncSym>;
   statics: Map<string, FuncSym>;
+  // The static properties, which are top-level constants initialized where the class is declared
+  staticProps: Map<string, VarSym>;
   desc: ClassDesc;
   sym: VarSym;
   escape: number | undefined;

@@ -4,6 +4,7 @@ import { ClassDecl, PropSig, Stmt, TypeDecl, TypeNode, TypeParam } from "../ast.
 import { Layout, Rep, repOfType } from "../tir.ts";
 import {
   arrayOf,
+  assignable,
   assignableCovariant,
   BOOLEAN,
   boolLit,
@@ -27,6 +28,7 @@ import {
   UNKNOWN,
 } from "../types.ts";
 import { Cx, NEVER, PendingObj, report, TypeEntry } from "./context.ts";
+import { classSymOf } from "./class.ts";
 import { declares } from "./names.ts";
 
 // Names that tsc does not allow as interface or type alias names
@@ -81,6 +83,8 @@ export function registerTypes(cx: Cx, stmts: Stmt[]): void {
       base: stmt.kind === "ClassDecl" ? stmt.base : undefined,
       mod: cx.mod,
       type: undefined,
+      params: [],
+      instances: new Map(),
       resolving: false,
       depth: 0,
     });
@@ -91,15 +95,18 @@ export const GENERICS_UNSUPPORTED = "generics are not supported yet";
 
 // Creates the type parameters of a generic declaration and puts them in scope (Cx.typeParams), where the
 // caller resolves the types of the declaration. A constraint may refer to the parameters.
-export function declareTypeParams(cx: Cx, ps: TypeParam[]): TypeParamInfo[] {
+export function declareTypeParams(cx: Cx, ps: TypeParam[], outer: Map<string, Type>): TypeParamInfo[] {
   const out: TypeParamInfo[] = [];
   const nodes: TypeParam[] = [];
+  const own = new Map<string, boolean>();
   const scope = new Map<string, Type>();
+  for (const [name, t] of outer) scope.set(name, t);
   for (const p of ps) {
-    if (scope.has(p.name)) {
+    if (own.has(p.name)) {
       report(cx, p.pos, "Duplicate identifier '" + p.name + "'.");
       continue;
     }
+    own.set(p.name, true);
     const info: TypeParamInfo = { name: p.name, id: cx.nextId, constraint: undefined };
     cx.nextId += 1;
     out.push(info);
@@ -120,19 +127,15 @@ export function declareTypeParams(cx: Cx, ps: TypeParam[]): TypeParamInfo[] {
 // The scope of the type parameters ps, for the check of the body of their declaration
 export function typeParamScope(ps: TypeParamInfo[]): Map<string, Type> {
   const scope = new Map<string, Type>();
+  // The parameters of a method follow those of its class and hide those with the same names
   for (const p of ps) scope.set(p.name, [{ k: "param", param: p }]);
   return scope;
 }
 
-// Reports the generic declarations among the top-level statements
+// Reports the generic interfaces and type aliases among the top-level statements
 export function rejectGenerics(cx: Cx, stmts: Stmt[]): void {
   for (const s of stmts) {
     if (s.kind === "TypeDecl") rejectTypeParams(cx, s.typeParams);
-    if (s.kind !== "ClassDecl") continue;
-    rejectTypeParams(cx, s.typeParams);
-    if (s.base !== undefined && s.base.args !== undefined) report(cx, s.base.pos, GENERICS_UNSUPPORTED);
-    for (const m of s.methods) rejectTypeParams(cx, m.typeParams);
-    for (const m of s.statics) rejectTypeParams(cx, m.typeParams);
   }
 }
 
@@ -168,13 +171,23 @@ export function resolveTypes(cx: Cx): void {
 // The names in a declaration refer to the declarations of its module
 function resolveEntry(cx: Cx, entry: TypeEntry): void {
   const saved = cx.mod;
+  const savedParams = cx.typeParams;
   cx.mod = entry.mod;
+  cx.typeParams = new Map();
   const node = entry.decl.type;
   if (node.kind === "TObject") {
-    const obj = newObjType(cx, entry.decl.name, node, entry.isClass);
+    let name = entry.decl.name;
+    if (entry.isClass && entry.decl.typeParams.length > 0) {
+      entry.params = declareTypeParams(cx, entry.decl.typeParams, new Map());
+      const names: string[] = [];
+      for (const p of entry.params) names.push(p.name);
+      name += "<" + names.join(", ") + ">";
+    }
+    const obj = newObjType(cx, name, node, entry.isClass);
     entry.type = [{ k: "obj", obj: obj }];
     if (entry.base !== undefined) obj.base = resolveBase(cx, obj, entry.base);
     cx.mod = saved;
+    cx.typeParams = savedParams;
     return;
   }
   entry.resolving = true;
@@ -189,11 +202,16 @@ function resolveEntry(cx: Cx, entry: TypeEntry): void {
     }
   }
   cx.mod = saved;
+  cx.typeParams = savedParams;
 }
 
 // The instance type of the base class of the class whose instance type is obj. The type of the class
 // is created before its base class is resolved, so a cycle of base classes ends at the class.
-function resolveBase(cx: Cx, obj: ObjType, base: { name: string; pos: number }): ObjType | undefined {
+function resolveBase(
+  cx: Cx,
+  obj: ObjType,
+  base: { name: string; args: TypeNode[] | undefined; pos: number },
+): ObjType | undefined {
   const entry = cx.mod.types.get(base.name);
   if (entry === undefined) {
     report(cx, base.pos, "Cannot find name '" + base.name + "'.");
@@ -210,8 +228,7 @@ function resolveBase(cx: Cx, obj: ObjType, base: { name: string; pos: number }):
     return undefined;
   }
   if (entry.type === undefined) resolveEntry(cx, entry);
-  const t = entry.type;
-  if (t === undefined) return undefined;
+  const t = typeArgsApplied(cx, entry, base.name, base.args, base.pos);
   const m = t[0];
   if (m === undefined || m.k !== "obj") return undefined;
   if (derivesFrom(m.obj, obj)) {
@@ -235,19 +252,160 @@ function newObjType(
     aliases: [],
     nominal: nominal,
     base: undefined,
+    typeArgs: [],
+    generic: undefined,
   };
   cx.nextObjId += 1;
-  cx.pending.push({ obj: obj, node: node, mod: cx.mod });
+  cx.pending.push({ obj: obj, node: node, mod: cx.mod, params: cx.typeParams });
   return obj;
+}
+
+// The type that the reference `name<args>` (args undefined without type arguments) to the resolved
+// entry denotes
+function typeArgsApplied(
+  cx: Cx,
+  entry: TypeEntry,
+  name: string,
+  args: TypeNode[] | undefined,
+  pos: number,
+): Type {
+  const t = entry.type === undefined ? NUMBER : entry.type;
+  const own = t[0];
+  if (entry.params.length === 0) {
+    if (args !== undefined) report(cx, pos, "Type '" + name + "' is not generic.");
+    return t;
+  }
+  if (own === undefined || own.k !== "obj") return t;
+  if (args === undefined || args.length !== entry.params.length) {
+    report(
+      cx,
+      pos,
+      "Generic type '" + own.obj.name + "' requires " + entry.params.length + " type argument(s).",
+    );
+    return t;
+  }
+  const types: Type[] = [];
+  for (const a of args) types.push(resolveTypeNode(cx, a));
+  return classInstanceType(cx, entry, own.obj, types, pos);
+}
+
+// The instance type of the generic class of entry, whose own instance type is own, with type arguments
+// args. Each instance type is created once; its properties are those the class declares with its type
+// parameters standing for args, and its base class is an instance type in the same way.
+function classInstanceType(cx: Cx, entry: TypeEntry, own: ObjType, args: Type[], pos: number): Type {
+  let isOwn = true;
+  let mentions = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    const p = entry.params[i];
+    if (a === undefined || p === undefined) continue;
+    const m = a[0];
+    if (a.length !== 1 || m === undefined || m.k !== "param" || m.param !== p) isOwn = false;
+    if (mentionsParam(a)) mentions = true;
+  }
+  if (isOwn) return [{ k: "obj", obj: own }];
+  if (!mentions) {
+    report(cx, pos, "type arguments without type parameters are not supported yet");
+    return [{ k: "obj", obj: own }];
+  }
+  const keys: string[] = [];
+  for (const a of args) keys.push(typeKey(a));
+  const key = keys.join(",");
+  const known = entry.instances.get(key);
+  if (known !== undefined) return [{ k: "obj", obj: known }];
+  const names: string[] = [];
+  for (const a of args) names.push(typeToString(a));
+  const obj: ObjType = {
+    id: cx.nextObjId,
+    name: entry.decl.name + "<" + names.join(", ") + ">",
+    props: [],
+    ready: false,
+    aliases: [],
+    nominal: true,
+    base: undefined,
+    typeArgs: args,
+    generic: own,
+  };
+  cx.nextObjId += 1;
+  entry.instances.set(key, obj);
+  const bindings = new Map<string, Type>();
+  for (let i = 0; i < entry.params.length; i++) {
+    const p = entry.params[i];
+    const a = args[i];
+    if (p !== undefined && a !== undefined) bindings.set(p.name, a);
+  }
+  const node = entry.decl.type;
+  if (node.kind === "TObject") cx.pending.push({ obj: obj, node: node, mod: entry.mod, params: bindings });
+  const saved = cx.mod;
+  const savedParams = cx.typeParams;
+  cx.mod = entry.mod;
+  cx.typeParams = bindings;
+  for (let i = 0; i < entry.decl.typeParams.length; i++) {
+    const tp = entry.decl.typeParams[i];
+    const a = args[i];
+    const c = tp === undefined ? undefined : tp.constraint;
+    if (c === undefined || a === undefined) continue;
+    const ct = resolveTypeNode(cx, c);
+    if (!assignable(a, ct)) {
+      report(
+        cx,
+        pos,
+        "Type '" + typeToString(a) + "' does not satisfy the constraint '" + typeToString(ct) + "'.",
+      );
+    }
+  }
+  if (entry.base !== undefined) obj.base = resolveBase(cx, obj, entry.base);
+  cx.mod = saved;
+  cx.typeParams = savedParams;
+  return [{ k: "obj", obj: obj }];
+}
+
+function mentionsParam(t: Type): boolean {
+  for (const m of t) {
+    if (m.k === "param") return true;
+    if (m.k === "arr" && mentionsParam(m.elem)) return true;
+    if (m.k === "map" && (mentionsParam(m.key) || mentionsParam(m.value))) return true;
+    if (m.k === "fn") {
+      if (m.ret !== undefined && mentionsParam(m.ret)) return true;
+      for (const p of m.params) {
+        if (mentionsParam(p.type)) return true;
+      }
+    }
+    if (m.k === "obj") {
+      for (const a of m.obj.typeArgs) {
+        if (mentionsParam(a)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+// A key that tells types apart within one pass: type parameters and object types by their ids
+function typeKey(t: Type): string {
+  const parts: string[] = [];
+  for (const m of t) {
+    if (m.k === "param") parts.push("P" + m.param.id);
+    else if (m.k === "obj") parts.push("O" + m.obj.id);
+    else if (m.k === "arr") parts.push("A(" + typeKey(m.elem) + ")");
+    else if (m.k === "map") parts.push("M(" + typeKey(m.key) + "," + typeKey(m.value) + ")");
+    else if (m.k === "fn") {
+      const ps: string[] = [];
+      for (const p of m.params) ps.push(typeKey(p.type));
+      parts.push("F(" + ps.join(",") + ")" + (m.ret === undefined ? "V" : typeKey(m.ret)));
+    } else parts.push(typeToString([m]));
+  }
+  return parts.join("|");
 }
 
 function resolvePending(cx: Cx): void {
   const saved = cx.mod;
+  const savedParams = cx.typeParams;
   // Resolving properties can add object types to the list
   for (let i = 0; i < cx.pending.length; i++) {
     const p = cx.pending[i];
     if (p === undefined) break;
     cx.mod = p.mod;
+    cx.typeParams = p.params;
     const names: string[] = [];
     for (const sig of p.node.props) {
       if (names.includes(sig.name)) {
@@ -270,6 +428,7 @@ function resolvePending(cx: Cx): void {
   const done = new Map<number, boolean>();
   for (const p of cx.pending) inheritProps(cx, p, done);
   cx.mod = saved;
+  cx.typeParams = savedParams;
   cx.pending = [];
 }
 
@@ -349,12 +508,15 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
     return [{ k: "fn", params: params, ret: ret }];
   }
   if (t.kind === "TRef") {
-    if (t.args !== undefined) report(cx, t.pos, GENERICS_UNSUPPORTED);
     let entry: TypeEntry | undefined = undefined;
     if (t.qualifier === undefined) {
       const param = cx.typeParams.get(t.name);
       if (param !== undefined) return param;
       entry = cx.mod.types.get(t.name);
+      if (entry === undefined && t.name === "Array" && t.args !== undefined) {
+        report(cx, t.pos, "'Array<T>' is not supported; write the array type as 'T[]'");
+        return NUMBER;
+      }
       if (entry === undefined) {
         report(cx, t.pos, "Cannot find name '" + t.name + "'.");
         return NUMBER;
@@ -372,7 +534,7 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
         return NUMBER;
       }
     }
-    if (entry.type !== undefined) return entry.type;
+    if (entry.type !== undefined) return typeArgsApplied(cx, entry, t.name, t.args, t.pos);
     if (entry.resolving) {
       // tsc resolves array element types lazily, so it accepts `type A = A[] | undefined`
       if (cx.arrayDepth > entry.depth) {
@@ -388,7 +550,7 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
       return NUMBER;
     }
     resolveEntry(cx, entry);
-    return entry.type === undefined ? NUMBER : entry.type;
+    return typeArgsApplied(cx, entry, t.name, t.args, t.pos);
   }
   if (t.kind === "TPrim") {
     if (t.name === "number") return NUMBER;
@@ -510,7 +672,7 @@ function earlyPropType(cx: Cx, o: ObjType, name: string): Type | undefined {
 // a class have a layout of their own (see declareClass), so that the shape of an object tells its class.
 export function layoutOf(cx: Cx, o: ObjType): Layout {
   if (o.nominal) {
-    const cls = cx.classes.get(o.id);
+    const cls = classSymOf(cx, o);
     if (cls === undefined) throw new Error("class '" + o.name + "' has no layout before its declaration");
     return cls.desc.layout;
   }

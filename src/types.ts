@@ -95,6 +95,10 @@ export interface ObjType {
   aliases: TypeAlias[];
   nominal: boolean;
   base: ObjType | undefined;
+  // For the instance type of a generic class with type arguments other than its own type parameters:
+  // the type arguments and the instance type of the generic class; empty and undefined otherwise
+  typeArgs: Type[];
+  generic: ObjType | undefined;
 }
 
 // Whether s is t or the instance type of a class derived from t

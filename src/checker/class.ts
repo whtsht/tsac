@@ -20,11 +20,18 @@
 import { ClassDecl, Expr, Method, Param, Stmt, TypeNode } from "../ast.ts";
 import { ClassDesc, FuncSym, repOfType, TExpr, VarSym } from "../tir.ts";
 import { findProp, ObjType, Type, typeEquals, UNDEFINED, union } from "../types.ts";
-import { acceptsUndefined, checkCallArgs, notEvaluatedMessage, recordCall, recordRead } from "./call.ts";
+import {
+  acceptsUndefined,
+  checkCallArgs,
+  GENERIC_CALL,
+  notEvaluatedMessage,
+  recordCall,
+  recordRead,
+} from "./call.ts";
 import { Checked, ClassSym, Cx, Env, errorResult, NEVER, report, Scope, unparen } from "./context.ts";
 import { invalidateCall } from "./env.ts";
 import { isImported, lookup, namespaceMember, newVarSym } from "./names.ts";
-import { layoutOf, newLayout, resolveType } from "./resolve.ts";
+import { declareTypeParams, layoutOf, newLayout, resolveType, typeParamScope } from "./resolve.ts";
 
 // A function with the given parameters; for a method or a constructor, self is the instance type, the
 // type of the first parameter `this`
@@ -88,7 +95,71 @@ function instanceType(cx: Cx, c: ClassDecl): ObjType | undefined {
 export function baseDeclared(cx: Cx, c: ClassDecl): boolean {
   const o = instanceType(cx, c);
   if (o === undefined || o.base === undefined) return true;
-  return cx.classes.has(o.base.id);
+  return classSymOf(cx, o.base) !== undefined;
+}
+
+// The class whose instance type is o. The class of an instance type of a generic class is created when
+// it is first needed, once the generic class is declared.
+export function classSymOf(cx: Cx, o: ObjType): ClassSym | undefined {
+  const known = cx.classes.get(o.id);
+  if (known !== undefined) return known;
+  const g = o.generic === undefined ? undefined : cx.classes.get(o.generic.id);
+  if (g === undefined) return undefined;
+  return declareInstance(cx, g, o);
+}
+
+// The class of the instance type obj of the generic class g: the methods and the constructor of g with
+// their types resolved with the type parameters of g standing for the type arguments of obj. Its
+// functions share the C names of those of g, whose bodies are checked for every type argument.
+function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
+  const savedMod = cx.mod;
+  const savedParams = cx.typeParams;
+  cx.mod = g.mod;
+  const bindings = new Map<string, Type>();
+  for (let i = 0; i < g.typeParams.length; i++) {
+    const p = g.typeParams[i];
+    const a = obj.typeArgs[i];
+    if (p !== undefined && a !== undefined) bindings.set(p.name, a);
+  }
+  cx.typeParams = bindings;
+  const self: Type = [{ k: "obj", obj: obj }];
+  const base = obj.base === undefined ? undefined : classSymOf(cx, obj.base);
+  const methods = new Map<string, FuncSym>();
+  for (const f of g.decl.methods) {
+    const gf = g.methods.get(f.name);
+    if (gf === undefined) continue;
+    const own = declareTypeParams(cx, f.typeParams, bindings);
+    const fn = newFuncSym(cx, gf.name, f.params, f.ret, gf.cname, self, f.pos);
+    cx.typeParams = bindings;
+    fn.typeParams = own;
+    fn.vslot = gf.vslot;
+    methods.set(f.name, fn);
+  }
+  const decl = g.decl.ctor;
+  const gc = g.ctor;
+  const ctor = decl === undefined || gc === undefined
+    ? undefined
+    : newFuncSym(cx, gc.name, decl.params, undefined, gc.cname, self, decl.pos);
+  const cls: ClassSym = {
+    name: g.name,
+    obj: obj,
+    decl: g.decl,
+    base: base,
+    ctor: ctor,
+    init: ctor !== undefined ? ctor : base === undefined ? undefined : base.init,
+    methods: methods,
+    statics: g.statics,
+    desc: g.desc,
+    sym: g.sym,
+    escape: undefined,
+    typeParams: [],
+    mod: g.mod,
+    generic: g,
+  };
+  cx.classes.set(obj.id, cls);
+  cx.mod = savedMod;
+  cx.typeParams = savedParams;
+  return cls;
 }
 
 // Declares the class c of the current module after its type and its base class are resolved; cname
@@ -99,9 +170,13 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
     return;
   }
   const obj = instanceType(cx, c);
-  if (obj === undefined) return;
+  const entry = cx.mod.types.get(c.name);
+  if (obj === undefined || entry === undefined) return;
+  const classParams = entry.params;
+  const classScope = typeParamScope(classParams);
+  cx.typeParams = classScope;
   const self: Type = [{ k: "obj", obj: obj }];
-  const base = obj.base === undefined ? undefined : cx.classes.get(obj.base.id);
+  const base = obj.base === undefined ? undefined : classSymOf(cx, obj.base);
   // The base class is not declared when its module comes later in an import cycle, or when its
   // declaration has an error that is reported
   const b = c.base;
@@ -126,7 +201,10 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
       report(cx, f.pos, "Duplicate identifier '" + f.name + "'.");
       continue;
     }
+    const own = declareTypeParams(cx, f.typeParams, classScope);
     const fn = newFuncSym(cx, c.name + "." + f.name, f.params, f.ret, cname + "_m_" + f.name, self, f.pos);
+    cx.typeParams = classScope;
+    fn.typeParams = own;
     methods.set(f.name, fn);
     const overridden = base === undefined ? undefined : findMethod(base, f.name);
     checkOverrideModifier(cx, c, f, base, overridden !== undefined);
@@ -161,6 +239,8 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
       );
       continue;
     }
+    // Static members cannot refer to the type parameters of their class
+    const own = declareTypeParams(cx, f.typeParams, new Map());
     const fn = newFuncSym(
       cx,
       c.name + "." + f.name,
@@ -170,6 +250,8 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
       undefined,
       f.pos,
     );
+    cx.typeParams = classScope;
+    fn.typeParams = own;
     statics.set(f.name, fn);
     const hidden = base === undefined ? undefined : findStatic(base, f.name);
     checkOverrideModifier(cx, c, f, base, hidden !== undefined);
@@ -199,7 +281,11 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
     desc: desc,
     sym: newVarSym(cx, c.name, true, true, c.pos),
     escape: undefined,
+    typeParams: classParams,
+    mod: cx.mod,
+    generic: undefined,
   };
+  cx.typeParams = new Map();
   cx.classes.set(obj.id, cls);
   top.names.set(c.name, { k: "class", cls: cls });
 }
@@ -289,7 +375,7 @@ export function findMethod(cls: ClassSym, name: string): FuncSym | undefined {
 export function classOf(cx: Cx, t: Type): ClassSym | undefined {
   const m = t[0];
   if (t.length !== 1 || m === undefined || m.k !== "obj" || !m.obj.nominal) return undefined;
-  return cx.classes.get(m.obj.id);
+  return classSymOf(cx, m.obj);
 }
 
 // The key in Env.vars recorded when property `name` of `this` is definitely assigned in a constructor.
@@ -368,7 +454,8 @@ export function callableBeforeInit(cx: Cx, cls: ClassSym, name: string): boolean
 function isDerived(d: ClassSym, cls: ClassSym): boolean {
   let c: ClassSym | undefined = d;
   while (c !== undefined) {
-    if (c === cls) return true;
+    // An instance of a generic class has the methods that the generic class declares
+    if (c.decl === cls.decl) return true;
     c = c.base;
   }
   return false;
@@ -549,7 +636,7 @@ function reportUnassigned(cx: Cx, name: string, pos: number): void {
 // without `declare` to undefined when super returns, which could discard a value written meanwhile.
 export function checkBaseEscape(cx: Cx, cls: ClassSym): void {
   let b = cls.base;
-  while (b !== undefined && b.escape === undefined) b = b.base;
+  while (b !== undefined && (b.generic === undefined ? b : b.generic).escape === undefined) b = b.base;
   if (b === undefined) return;
   for (const f of cls.decl.fields) {
     if (f.declare && !isRequired(cls.obj, f.name)) continue;
@@ -710,6 +797,10 @@ export function checkStaticCall(
   const text = owner.kind === "Ident" ? owner.name : cls.name;
   const imported = owner.kind !== "Ident" || isImported(cx, owner.name);
   if (!checkClassRead(cx, cls, text, imported, callee.pos)) return errorResult();
+  if (fn.typeParams.length > 0) {
+    report(cx, callee.pos, GENERIC_CALL);
+    return errorResult();
+  }
   recordCall(cx, fn, e.pos);
   const args = checkCallArgs(cx, e.args, e.pos, env, fn.params, fn.required);
   if (args === undefined) return errorResult();
@@ -722,12 +813,28 @@ export function checkStaticCall(
 }
 
 // `new C(args)`.
-export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, cls: ClassSym, env: Env): Checked {
+export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, generic: ClassSym, env: Env): Checked {
+  let cls = generic;
   if (e.typeArgs !== undefined) {
-    report(cx, e.pos, "Type '" + cls.name + "' is not generic.");
+    if (generic.typeParams.length === 0) {
+      report(cx, e.pos, "Type '" + generic.name + "' is not generic.");
+      return errorResult();
+    }
+    const ref: TypeNode = {
+      kind: "TRef",
+      name: e.callee,
+      qualifier: undefined,
+      args: e.typeArgs,
+      pos: e.pos,
+    };
+    const inst = classOf(cx, resolveType(cx, ref));
+    if (inst === undefined) return errorResult();
+    cls = inst;
+  } else if (generic.typeParams.length > 0) {
+    report(cx, e.pos, "'new' of a generic class needs type arguments (tsac does not infer them yet)");
     return errorResult();
   }
-  if (!checkClassRead(cx, cls, e.callee, isImported(cx, e.callee), e.pos)) return errorResult();
+  if (!checkClassRead(cx, generic, e.callee, isImported(cx, e.callee), e.pos)) return errorResult();
   const ctor = cls.init;
   let args: TExpr[] = [];
   if (ctor === undefined) {

@@ -161,7 +161,7 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
   }
   const fn = b.fn;
   if (fn.typeParams.length > 0) {
-    report(cx, callee.pos, "calls of generic functions are not supported yet");
+    report(cx, callee.pos, GENERIC_CALL);
     return errorResult();
   }
   recordCall(cx, fn, e.pos);
@@ -174,6 +174,8 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     rep: repOfType(fn.ret),
   };
 }
+
+export const GENERIC_CALL = "calls of generic functions are not supported yet";
 
 // Records a call of fn for the check of top-level calls (checkTopLevelCalls)
 export function recordCall(cx: Cx, fn: FuncSym, pos: number): void {
@@ -260,6 +262,10 @@ function checkClassMethodCall(
   if (fn === undefined) {
     if (findProp(cls.obj, callee.name) !== undefined) return checkPropCall(cx, e, callee, obj, env);
     report(cx, callee.pos, "Property '" + callee.name + "' does not exist on type '" + cls.name + "'.");
+    return errorResult();
+  }
+  if (fn.typeParams.length > 0) {
+    report(cx, callee.pos, GENERIC_CALL);
     return errorResult();
   }
   recordCall(cx, fn, e.pos);

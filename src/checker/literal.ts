@@ -134,6 +134,8 @@ export function checkObjectLit(
     id: cx.nextObjId,
     name: undefined,
     props: [],
+    typeArgs: [],
+    generic: undefined,
     ready: true,
     aliases: [],
     nominal: false,

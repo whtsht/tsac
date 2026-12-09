@@ -30,6 +30,7 @@ import { ClassDecl, FuncDecl, Stmt } from "./ast.ts";
 import { Diag } from "./diag.ts";
 import { evaluationOrder, Module } from "./modules.ts";
 import { FuncSym, TFunc, TProgram, TStmt, VarSym } from "./tir.ts";
+import { TypeParamInfo } from "./types.ts";
 import { Cx, ModuleScope, report, Scope, TopCall, Writes } from "./checker/context.ts";
 import { addWrites, newEnv, sameWrites, summarizeWrites } from "./checker/env.ts";
 import { declares, declaresAny, predeclare } from "./checker/names.ts";
@@ -58,7 +59,7 @@ function declareFunction(cx: Cx, top: Scope, f: FuncDecl, cname: string): void {
     report(cx, f.pos, "Duplicate identifier '" + f.name + "'.");
     return;
   }
-  const typeParams = declareTypeParams(cx, f.typeParams);
+  const typeParams = declareTypeParams(cx, f.typeParams, new Map());
   const fn = newFuncSym(cx, f.name, f.params, f.ret, cname, undefined, f.pos);
   cx.typeParams = new Map();
   fn.typeParams = typeParams;
@@ -72,7 +73,7 @@ function checkFunctionBody(cx: Cx, top: Scope, f: FuncDecl, dir: string): TFunc 
   const fn = b.fn;
   const keys = f.intrinsic;
   if (keys !== undefined) return { sym: fn, body: [], intrinsic: checkIntrinsic(cx, f, keys, fn, dir) };
-  return checkBody(cx, top, fn, f.body, f.pos);
+  return checkBody(cx, top, fn, f.body, f.pos, []);
 }
 
 // The constructor and the methods of class c
@@ -83,30 +84,44 @@ function checkClassBodies(cx: Cx, top: Scope, c: ClassDecl, funcs: TFunc[]): voi
   checkBaseEscape(cx, cls);
   const ctor = c.ctor;
   const init = cls.ctor;
+  // The functions of a generic class and generic methods are checked once for all their type arguments;
+  // their instances are emitted instead
+  const out: TFunc[] = [];
   if (ctor === undefined || init === undefined) checkNoCtor(cx, cls);
   else {
     cx.ctor = cls;
-    funcs.push(checkBody(cx, top, init, ctor.body, ctor.pos));
+    out.push(checkBody(cx, top, init, ctor.body, ctor.pos, cls.typeParams));
     cx.ctor = undefined;
   }
   for (const m of c.methods) {
     const fn = cls.methods.get(m.name);
-    if (fn !== undefined) funcs.push(checkBody(cx, top, fn, m.body, m.pos));
+    if (fn !== undefined) out.push(checkBody(cx, top, fn, m.body, m.pos, cls.typeParams));
   }
   for (const m of c.statics) {
     const fn = cls.statics.get(m.name);
-    if (fn !== undefined) funcs.push(checkBody(cx, top, fn, m.body, m.pos));
+    if (fn !== undefined) out.push(checkBody(cx, top, fn, m.body, m.pos, []));
+  }
+  for (const f of out) {
+    if (cls.typeParams.length === 0 && f.sym.typeParams.length === 0) funcs.push(f);
   }
 }
 
-// The body of a function, a method or a constructor (when cx.ctor is set)
-function checkBody(cx: Cx, top: Scope, fn: FuncSym, stmts: Stmt[], pos: number): TFunc {
+// The body of a function, a method or a constructor (when cx.ctor is set); outer are the type parameters
+// of the class of a method or a constructor
+function checkBody(
+  cx: Cx,
+  top: Scope,
+  fn: FuncSym,
+  stmts: Stmt[],
+  pos: number,
+  outer: TypeParamInfo[],
+): TFunc {
   const scope: Scope = { names: new Map(), parent: top };
   for (const p of fn.params) scope.names.set(p.name, { k: "var", sym: p });
   cx.scope = scope;
   cx.func = fn.cname;
   cx.ret = fn.ret;
-  cx.typeParams = typeParamScope(fn.typeParams);
+  cx.typeParams = typeParamScope(outer.concat(fn.typeParams));
   predeclare(cx, scope, stmts, false);
   const body: TStmt[] = [];
   let env = newEnv();

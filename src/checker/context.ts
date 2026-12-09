@@ -4,7 +4,7 @@
 import { ClassDecl, Expr, Stmt, TypeDecl, TypeNode } from "../ast.ts";
 import { Diag } from "../diag.ts";
 import { ClassDesc, FuncSym, Rep, repOfType, TExpr, VarSym } from "../tir.ts";
-import { hasMember, isNumberType, Narrowing, ObjType, Type, typeToString } from "../types.ts";
+import { hasMember, isNumberType, Narrowing, ObjType, Type, TypeParamInfo, typeToString } from "../types.ts";
 
 // A namespace import (`import * as ns`) binds ns to the module whose top-level statements are body
 // and whose scope is mod; from is the module specifier, for diagnostics
@@ -35,6 +35,12 @@ export interface ClassSym {
   desc: ClassDesc;
   sym: VarSym;
   escape: number | undefined;
+  // The type parameters of a generic class; empty for other classes. mod is the declaring module.
+  typeParams: TypeParamInfo[];
+  mod: ModuleScope;
+  // For an instance of a generic class with type arguments other than its own type parameters: the
+  // generic class, which holds the declaration, the statics and the facts its body check finds
+  generic: ClassSym | undefined;
 }
 
 // A scope; the scope without a parent is the top-level scope of a module, which also holds the
@@ -161,20 +167,26 @@ export interface TypeEntry {
   decl: TypeDecl;
   isClass: boolean;
   // For a class declared with `extends`: the name of its base class
-  base: { name: string; pos: number } | undefined;
+  base: { name: string; args: TypeNode[] | undefined; pos: number } | undefined;
   // The module that declares the type, whose names the declaration refers to
   mod: ModuleScope;
   // undefined until resolved
   type: Type | undefined;
+  // For a generic class: its type parameters, set when it is resolved, and its instance types by the key
+  // of their type arguments (see classInstanceType)
+  params: TypeParamInfo[];
+  instances: Map<string, ObjType>;
   resolving: boolean;
   // Cx.arrayDepth when the resolution started
   depth: number;
 }
 
+// params are the type parameters in scope where the properties are declared (Cx.typeParams)
 export interface PendingObj {
   obj: ObjType;
   node: TypeNode & { kind: "TObject" };
   mod: ModuleScope;
+  params: Map<string, Type>;
 }
 
 // A call in the top-level code; done is Cx.topDone at the call

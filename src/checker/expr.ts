@@ -42,7 +42,7 @@ import {
   requireNumber,
   unparen,
 } from "./context.ts";
-import { varType } from "./env.ts";
+import { isDefinitelyAssigned, varType } from "./env.ts";
 import { checkArrayLit, checkObjectLit } from "./literal.ts";
 import { checkNew } from "./map.ts";
 import { closuresCrossed, isImported, lookup } from "./names.ts";
@@ -143,6 +143,10 @@ export function checkBinding(
     sym.global = true;
     recordRead(cx, sym);
   }
+  if (!isDefinitelyAssigned(env, sym)) {
+    report(cx, pos, usedBeforeAssigned(text));
+    return errorResult();
+  }
   const ty = varType(env, sym);
   if (ty.length === 0 && sym.declared.length > 0) {
     report(cx, pos, neverMessage("'" + text + "'"));
@@ -154,6 +158,10 @@ export function checkBinding(
     return { e: { k: "unbox", rep: rep, e: { k: "var", sym: sym } }, ty: ty, rep: rep };
   }
   return { e: { k: "var", sym: sym }, ty: ty, rep: declRep };
+}
+
+export function usedBeforeAssigned(name: string): string {
+  return "Variable '" + name + "' is used before being assigned.";
 }
 
 function toStr(cx: Cx, r: Checked, pos: number): TExpr {

@@ -385,7 +385,7 @@ function stmtsUseThis(stmts: Stmt[]): boolean {
 function stmtUsesThis(s: Stmt): boolean {
   switch (s.kind) {
     case "VarDecl":
-      return exprUsesThis(s.init);
+      return s.init !== undefined && exprUsesThis(s.init);
     case "FuncDecl":
     case "ClassDecl":
       return true;

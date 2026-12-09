@@ -885,13 +885,19 @@ function parseVarDecl(st: ParseState): VarDecl {
     st.i += 1;
     type = parseType(st);
   }
-  let init: Expr = { kind: "Num", value: 0, pos: kw.pos };
+  let init: Expr | undefined = undefined;
   if (!st.failed) {
     if (isPunct(st, "=")) {
       st.i += 1;
       init = parseAssign(st);
-    } else {
-      err(st, cur(st).pos, "variable declarations without an initializer are not supported");
+    } else if (decl === "const") {
+      err(st, cur(st).pos, "'const' declarations must be initialized.");
+    } else if (type === undefined) {
+      err(
+        st,
+        cur(st).pos,
+        "a 'let' variable without an initializer needs a type annotation (tsc gives it an evolving type)",
+      );
     }
   }
   if (!st.failed && isPunct(st, ",")) {

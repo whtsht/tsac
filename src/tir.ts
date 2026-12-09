@@ -83,6 +83,9 @@ export interface VarSym {
   // A `let` variable declared in the head of a `for` statement. JavaScript gives each iteration a copy of
   // it, which tsac does not create yet.
   forHead: boolean;
+  // A `let` variable declared without an initializer whose type does not include undefined. It may be read
+  // only where it is definitely assigned (see assignedKey).
+  uninit: boolean;
 }
 
 export interface FuncSym {
@@ -266,7 +269,9 @@ export function mapFnRep(fn: MapFn): Rep {
 }
 
 export type TStmt =
-  | { k: "decl"; sym: VarSym; init: TExpr }
+  // init is undefined for a variable declared without an initializer whose type does not include
+  // undefined; the variable is not read before it is assigned (VarSym.uninit)
+  | { k: "decl"; sym: VarSym; init: TExpr | undefined }
   | { k: "expr"; e: TExpr }
   | { k: "if"; cond: TExpr; then: TStmt[]; els: TStmt[] }
   | { k: "while"; cond: TExpr; body: TStmt[] }

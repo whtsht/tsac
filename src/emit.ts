@@ -952,7 +952,10 @@ function block(st: EmitState, body: TStmt[]): void {
 function stmt(st: EmitState, s: TStmt): void {
   switch (s.k) {
     case "decl":
-      line(st, declare(s.sym, expr(st, s.init)));
+      line(
+        st,
+        declare(s.sym, s.init === undefined ? zeroValue(repOfType(s.sym.declared)) : expr(st, s.init)),
+      );
       return;
     case "expr":
       line(st, "(void)" + expr(st, s.e) + ";");
@@ -1112,7 +1115,8 @@ function intrinsicBody(st: EmitState, fn: FuncSym, code: TIntrinsic): void {
   st.indent -= 1;
 }
 
-// A C value of the representation, passed for a parameter that the called function ignores
+// A C value of the representation, passed for a parameter that the called function ignores and stored in
+// a variable declared without an initializer, which is not read before it is assigned
 function zeroValue(rep: Rep): string {
   if (rep === "f64") return "0";
   if (rep === "bool") return "false";

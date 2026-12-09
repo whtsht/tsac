@@ -38,7 +38,7 @@ import {
   report,
   Scope,
 } from "./context.ts";
-import { invalidateAll, newEnv, varType } from "./env.ts";
+import { assignedKeys, invalidateAll, newEnv, varType } from "./env.ts";
 import { checkExpr, checkValue } from "./expr.ts";
 import { checkThis } from "./class.ts";
 import { isConstantSym, newVarSym, predeclare } from "./names.ts";
@@ -155,7 +155,9 @@ export function checkArrow(
   cx.loops = [];
   cx.ctor = undefined;
   const body: TStmt[] = [];
+  // A variable that is definitely assigned where the function is created stays assigned when it is called
   let inner = newEnv();
+  assignedKeys(env, inner);
   const stmts = e.body;
   const value = e.expr;
   if (stmts !== undefined) {
@@ -209,7 +211,7 @@ export function checkArrow(
 export function captureVar(cx: Cx, b: Binding & { k: "var" }, crossed: number): Binding {
   let sym = b.sym;
   if (sym.isTopLevel || !sym.ready) return b;
-  const constant = isConstantSym(cx, sym);
+  const constant = isCopied(cx, sym);
   if (!constant && sym.forHead) return b;
   if (!constant) sym.cell = true;
   for (let i = cx.closures.length - crossed; i < cx.closures.length; i++) {
@@ -224,6 +226,12 @@ export function captureVar(cx: Cx, b: Binding & { k: "var" }, crossed: number): 
     }
   }
   return { k: "var", sym: sym };
+}
+
+// Whether an arrow function captures sym by copying its value. A variable declared without an initializer
+// is shared instead, so that the body sees whether it is assigned (see checkArrow).
+function isCopied(cx: Cx, sym: VarSym): boolean {
+  return isConstantSym(cx, sym) && !sym.uninit;
 }
 
 function captureInto(cx: Cx, c: ClosureCtx, sym: VarSym): VarSym {
@@ -261,7 +269,7 @@ export function uncapturedMessage(cx: Cx, sym: VarSym, crossed: number, text: st
   if (!sym.ready) {
     return "an arrow function cannot reference '" + text + "' before its declaration has run (not supported)";
   }
-  if (sym.forHead && !isConstantSym(cx, sym)) {
+  if (sym.forHead && !isCopied(cx, sym)) {
     return "arrow functions cannot capture the 'let' variable of a 'for' statement that is assigned after " +
       "its declaration ('" + text + "'); JavaScript copies it for each iteration, which tsac does not " +
       "support yet";

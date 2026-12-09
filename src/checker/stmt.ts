@@ -36,7 +36,7 @@ import {
   Scope,
   unparen,
 } from "./context.ts";
-import { cloneEnv, deadEnv, envEquals, joinEnvs, narrowIn, narrowRef, setVar } from "./env.ts";
+import { assignedKey, cloneEnv, deadEnv, envEquals, joinEnvs, narrowIn, narrowRef, setVar } from "./env.ts";
 import { checkExpr, checkValue } from "./expr.ts";
 import { lookup, newVarSym, predeclare } from "./names.ts";
 import { invarianceNote, resolveType } from "./resolve.ts";
@@ -68,13 +68,18 @@ function checkBody(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
 function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
   const b = cx.scope.names.get(s.name);
   const annotated = s.type === undefined ? undefined : resolveType(cx, s.type);
-  const init0 = unparen(s.init);
+  const value = s.init;
+  if (value === undefined) {
+    if (b === undefined || b.k !== "var" || annotated === undefined) return env;
+    return checkUninitDecl(cx, b.sym, annotated, env, out);
+  }
+  const init0 = unparen(value);
   // tsc does not inline `??` through aliases, and its right operand needs a contextual type
   const c = s.decl === "const" && annotated === undefined && !(init0.kind === "Binary" && init0.op === "??")
-    ? condValue(cx, s.init, env)
+    ? condValue(cx, value, env)
     : undefined;
   const init: Checked = c === undefined
-    ? checkValue(cx, s.init, env, annotated)
+    ? checkValue(cx, value, env, annotated)
     : { e: c.e, ty: c.ty, rep: c.rep };
   let alias: Narrowing | undefined = undefined;
   if (c !== undefined && c.n.k !== "none") alias = c.n;
@@ -91,16 +96,16 @@ function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
     if (!assignable(init.ty, declared)) {
       report(
         cx,
-        s.init.pos,
+        value.pos,
         "Type '" + typeToString(init.ty) + "' is not assignable to type '" + typeToString(declared) + "'." +
           invarianceNote(init.ty, declared),
       );
     }
   } else {
-    if (s.decl === "let" && unparen(s.init).kind === "Ident" && typeEquals(init.ty, UNDEFINED)) {
+    if (s.decl === "let" && init0.kind === "Ident" && typeEquals(init.ty, UNDEFINED)) {
       report(
         cx,
-        s.init.pos,
+        value.pos,
         "a 'let' variable initialized with undefined needs a type annotation (tsc gives it an evolving type)",
       );
     }
@@ -111,6 +116,29 @@ function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
   if (order !== undefined) cx.topDone = order + 1;
   setVar(env, sym, assignmentReduced(declared, init.ty));
   out.push({ k: "decl", sym: sym, init: coerceTo(init, declared) });
+  return env;
+}
+
+// `let x: T;`. As in tsc, x holds undefined when T includes undefined. Otherwise x may be read only where
+// it is definitely assigned (tsc reports other reads as used before being assigned).
+function checkUninitDecl(cx: Cx, sym: VarSym, declared: Type, env: Env, out: TStmt[]): Env {
+  sym.declared = declared;
+  sym.ready = true;
+  const order = cx.topOrder.get(sym.id);
+  if (order !== undefined) cx.topDone = order + 1;
+  if (acceptsUndefined(declared)) {
+    setVar(env, sym, assignmentReduced(declared, UNDEFINED));
+    out.push({
+      k: "decl",
+      sym: sym,
+      init: coerceTo({ e: { k: "undef" }, ty: UNDEFINED, rep: "val" }, declared),
+    });
+    return env;
+  }
+  sym.uninit = true;
+  // Each run of the declaration, as in each iteration of a loop, creates an unassigned variable
+  if (!env.dead) env.vars.delete(assignedKey(sym));
+  out.push({ k: "decl", sym: sym, init: undefined });
   return env;
 }
 

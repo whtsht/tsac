@@ -22,7 +22,7 @@ import {
   UNDEFINED,
   union,
 } from "../types.ts";
-import { ALIAS_LEVELS, Cx, Env, NO_NARROWING } from "./context.ts";
+import { ALIAS_LEVELS, Cx, Env, NEVER, NO_NARROWING } from "./context.ts";
 import { isConstantName, lookup } from "./names.ts";
 
 export function newEnv(): Env {
@@ -136,6 +136,25 @@ export function setKey(env: Env, key: string, t: Type): void {
 
 export function setVar(env: Env, sym: VarSym, t: Type): void {
   setKey(env, varKey(sym), t);
+  if (sym.uninit && !env.dead) env.vars.set(assignedKey(sym), NEVER);
+}
+
+// The key in Env.vars recorded where a variable declared without an initializer (VarSym.uninit) is
+// definitely assigned. A variable is never unassigned again, so calls do not discard the key.
+export function assignedKey(sym: VarSym): string {
+  return "=" + sym.id;
+}
+
+export function isDefinitelyAssigned(env: Env, sym: VarSym): boolean {
+  return !sym.uninit || env.dead || env.vars.has(assignedKey(sym));
+}
+
+// The keys of env that record definitely assigned variables, copied into the environment where the body
+// of an arrow function created at env starts
+export function assignedKeys(env: Env, into: Env): void {
+  for (const [k, t] of env.vars) {
+    if (k.charAt(0) === "=") into.vars.set(k, t);
+  }
 }
 
 // Narrows a reference by `how` when `valid`. A narrowing that is not valid need not describe the value,

@@ -30,6 +30,7 @@ import {
 import {
   invalidateElements,
   invalidateProperty,
+  isDefinitelyAssigned,
   narrowRef,
   onlyArrayElem,
   Ref,
@@ -38,7 +39,7 @@ import {
   setVar,
   varType,
 } from "./env.ts";
-import { checkBinding, checkExpr, checkObjectOf } from "./expr.ts";
+import { checkBinding, checkExpr, checkObjectOf, usedBeforeAssigned } from "./expr.ts";
 import { uncapturedMessage } from "./closure.ts";
 import { checkThisPropRead, classOf, findMethod, isThis, markAssigned } from "./class.ts";
 import { closuresCrossed, isImported, lookup, namespaceMember } from "./names.ts";
@@ -171,6 +172,10 @@ export function checkTarget(cx: Cx, target: Expr, env: Env, reads: boolean): Tar
   }
   const sym = writableVar(cx, target);
   if (sym === undefined) return undefined;
+  if (reads && !isDefinitelyAssigned(env, sym)) {
+    report(cx, target.pos, usedBeforeAssigned(sym.name));
+    return undefined;
+  }
   return {
     lv: { k: "var", sym: sym },
     declared: sym.declared,

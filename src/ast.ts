@@ -106,7 +106,8 @@ export interface VarDecl {
   decl: "let" | "const";
   name: string;
   type: TypeNode | undefined;
-  init: Expr;
+  // undefined for a `let` declaration with a type annotation and without an initializer
+  init: Expr | undefined;
   // Whether the declaration has the `export` modifier (only at the top level of a module)
   exported: boolean;
   pos: number;

@@ -131,6 +131,7 @@ export function newVarSym(
     global: false,
     cell: false,
     forHead: false,
+    uninit: false,
   };
 }
 

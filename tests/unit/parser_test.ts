@@ -69,7 +69,7 @@ function st(s: Stmt): string {
   switch (s.kind) {
     case "VarDecl":
       return "(" + (s.exported ? "export " : "") + s.decl + " " + s.name + (s.type ? ":" + ty(s.type) : "") +
-        " " + ex(s.init) + ")";
+        " " + (s.init === undefined ? "_" : ex(s.init)) + ")";
     case "FuncDecl":
       return "(" + (s.exported ? "export " : "") + "function " + s.name + " (" +
         s.params.map((p) => p.name + (p.optional ? "?" : "") + ":" + ty(p.type)).join(" ") + "):" +

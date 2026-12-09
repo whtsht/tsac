@@ -43,7 +43,7 @@ import {
   newFuncSym,
   superCallOf,
 } from "./checker/class.ts";
-import { registerTypes, resolveTypes } from "./checker/resolve.ts";
+import { registerTypes, rejectGenerics, resolveTypes } from "./checker/resolve.ts";
 import { checkIntrinsic } from "./checker/intrinsics.ts";
 import { checkFunctionEnd, checkStmt } from "./checker/stmt.ts";
 
@@ -291,6 +291,7 @@ function checkProgram(
     if (m === undefined || scope === undefined) continue;
     enter(cx, scope);
     registerTypes(cx, m.prog.body);
+    rejectGenerics(cx, m.prog.body);
   }
   for (const i of order) importNames(cx, modules, scopes, i);
   for (const i of order) {

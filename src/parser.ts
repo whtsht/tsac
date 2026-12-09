@@ -24,6 +24,7 @@ import {
   SwitchClause,
   TypeDecl,
   TypeNode,
+  TypeParam,
   VarDecl,
 } from "./ast.ts";
 import { Diag } from "./diag.ts";
@@ -276,8 +277,8 @@ function parsePrimaryType(st: ParseState): TypeNode {
         qualifier = n;
         name = bindingName(st);
       }
-      if (!st.failed && isPunct(st, "<")) err(st, cur(st).pos, "generics are not supported");
-      return { kind: "TRef", name: name, qualifier: qualifier, pos: t.pos };
+      const args = !st.failed && isPunct(st, "<") ? parseTypeArgs(st) : undefined;
+      return { kind: "TRef", name: name, qualifier: qualifier, args: args, pos: t.pos };
     }
   }
   err(st, t.pos, "unsupported type: " + describe(t));
@@ -294,6 +295,27 @@ function parseTypeArgs(st: ParseState): TypeNode[] {
   }
   expectTypeArgsEnd(st);
   return args;
+}
+
+// `<T, U extends C>` after the name of a generic declaration; empty without `<`
+function parseTypeParams(st: ParseState): TypeParam[] {
+  const out: TypeParam[] = [];
+  if (st.failed || !isPunct(st, "<")) return out;
+  st.i += 1;
+  while (!st.failed) {
+    const pos = cur(st).pos;
+    const name = bindingName(st);
+    let constraint: TypeNode | undefined = undefined;
+    if (!st.failed && isKeyword(st, "extends")) {
+      st.i += 1;
+      constraint = parseType(st);
+    }
+    out.push({ name: name, constraint: constraint, pos: pos });
+    if (st.failed || !isPunct(st, ",")) break;
+    st.i += 1;
+  }
+  expectTypeArgsEnd(st);
+  return out;
 }
 
 // Consumes the `>` that ends type arguments. The lexer reads `>>`, `>=` and the like as one token
@@ -999,7 +1021,7 @@ function parseFunction(st: ParseState): FuncDecl {
   st.i += 1;
   if (isPunct(st, "*")) err(st, cur(st).pos, "generator functions are not supported");
   const name = bindingName(st);
-  if (!st.failed && isPunct(st, "<")) err(st, cur(st).pos, "generics are not supported");
+  const typeParams = parseTypeParams(st);
   const params = parseParams(st);
   if (!st.failed && !isPunct(st, ":")) {
     err(st, cur(st).pos, "function '" + name + "' needs a return type annotation");
@@ -1017,6 +1039,7 @@ function parseFunction(st: ParseState): FuncDecl {
     return {
       kind: "FuncDecl",
       name: name,
+      typeParams: typeParams,
       params: params,
       ret: ret,
       body: [],
@@ -1028,6 +1051,7 @@ function parseFunction(st: ParseState): FuncDecl {
   return {
     kind: "FuncDecl",
     name: name,
+    typeParams: typeParams,
     params: params,
     ret: ret,
     body: parseFunctionBody(st),
@@ -1107,8 +1131,8 @@ function parseClass(st: ParseState): ClassDecl {
   const pos = cur(st).pos;
   st.i += 1;
   const name = bindingName(st);
-  if (!st.failed && isPunct(st, "<")) err(st, cur(st).pos, "generic classes are not supported yet");
-  let base: { name: string; pos: number } | undefined = undefined;
+  const typeParams = parseTypeParams(st);
+  let base: { name: string; args: TypeNode[] | undefined; pos: number } | undefined = undefined;
   if (!st.failed && isKeyword(st, "extends")) {
     st.i += 1;
     const b = cur(st);
@@ -1116,9 +1140,9 @@ function parseClass(st: ParseState): ClassDecl {
       err(st, b.pos, "only a class name is supported after 'extends'");
     } else {
       st.i += 1;
-      base = { name: b.text, pos: b.pos };
-      if (isPunct(st, "<")) err(st, cur(st).pos, "generic base classes are not supported yet");
-      else if (isPunct(st, ".") || isPunct(st, "(")) {
+      const args = isPunct(st, "<") ? parseTypeArgs(st) : undefined;
+      base = { name: b.text, args: args, pos: b.pos };
+      if (!st.failed && (isPunct(st, ".") || isPunct(st, "("))) {
         err(st, cur(st).pos, "only a class name is supported after 'extends'");
       }
     }
@@ -1158,10 +1182,11 @@ function parseClass(st: ParseState): ClassDecl {
     if (isDeclare) st.i += 1;
     const m = cur(st);
     st.i += 1;
-    if (!isDeclare && isPunct(st, "<")) {
+    if (!isDeclare && m.text === "constructor" && isPunct(st, "<")) {
       err(st, cur(st).pos, "generic methods are not supported yet");
       break;
     }
+    const methodTypeParams: TypeParam[] = isDeclare ? [] : parseTypeParams(st);
     if (!isDeclare && isPunct(st, "(")) {
       const params = parseParams(st);
       if (m.text === "constructor" && !isStatic) {
@@ -1180,6 +1205,7 @@ function parseClass(st: ParseState): ClassDecl {
       const ret = parseType(st);
       const method: Method = {
         name: m.text,
+        typeParams: methodTypeParams,
         params: params,
         ret: ret,
         body: parseFunctionBody(st),
@@ -1225,6 +1251,7 @@ function parseClass(st: ParseState): ClassDecl {
   return {
     kind: "ClassDecl",
     name: name,
+    typeParams: typeParams,
     base: base,
     fields: fields,
     ctor: ctor,
@@ -1535,7 +1562,7 @@ function parseTypeDecl(st: ParseState): TypeDecl {
   st.i += 1;
   const namePos = cur(st).pos;
   const name = bindingName(st);
-  if (!st.failed && isPunct(st, "<")) err(st, cur(st).pos, "generics are not supported");
+  const typeParams = parseTypeParams(st);
   let type: TypeNode = { kind: "TPrim", name: "unknown", pos: namePos };
   if (isInterface) {
     if (!st.failed && isKeyword(st, "extends")) {
@@ -1552,6 +1579,7 @@ function parseTypeDecl(st: ParseState): TypeDecl {
     kind: "TypeDecl",
     isInterface: isInterface,
     name: name,
+    typeParams: typeParams,
     type: type,
     exported: false,
     pos: namePos,

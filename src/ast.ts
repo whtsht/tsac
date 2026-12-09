@@ -13,7 +13,8 @@ export type TypeNode =
   | { kind: "TIntersect"; left: TypeNode; right: TypeNode; pos: number }
   // A reference to an interface or a type alias
   // qualifier is the namespace import of `ns.T`, undefined for a plain name
-  | { kind: "TRef"; name: string; qualifier: string | undefined; pos: number }
+  // args are the type arguments of `T<A, B>`, undefined without them
+  | { kind: "TRef"; name: string; qualifier: string | undefined; args: TypeNode[] | undefined; pos: number }
   | { kind: "TObject"; props: PropSig[]; pos: number }
   // A function type `(x: T) => R`
   | { kind: "TFunc"; params: Param[]; ret: TypeNode; pos: number }
@@ -21,6 +22,13 @@ export type TypeNode =
   | { kind: "TStr"; value: string; pos: number }
   | { kind: "TNum"; value: number; pos: number }
   | { kind: "TBool"; value: boolean; pos: number };
+
+// A type parameter `T` or `T extends C` of a generic declaration
+export interface TypeParam {
+  name: string;
+  constraint: TypeNode | undefined;
+  pos: number;
+}
 
 // A property of an object type literal or an interface. A method signature `m(x: T): R` is a property
 // whose type is the function type `(x: T) => R`; method records that form for diagnostics.
@@ -125,6 +133,7 @@ export interface Param {
 export interface FuncDecl {
   kind: "FuncDecl";
   name: string;
+  typeParams: TypeParam[];
   params: Param[];
   ret: TypeNode;
   body: Stmt[];
@@ -140,6 +149,7 @@ export interface TypeDecl {
   kind: "TypeDecl";
   isInterface: boolean;
   name: string;
+  typeParams: TypeParam[];
   type: TypeNode;
   exported: boolean;
   pos: number;
@@ -158,6 +168,7 @@ export interface ClassField {
 
 export interface Method {
   name: string;
+  typeParams: TypeParam[];
   params: Param[];
   ret: TypeNode;
   body: Stmt[];
@@ -176,7 +187,8 @@ export interface Constructor {
 export interface ClassDecl {
   kind: "ClassDecl";
   name: string;
-  base: { name: string; pos: number } | undefined;
+  typeParams: TypeParam[];
+  base: { name: string; args: TypeNode[] | undefined; pos: number } | undefined;
   fields: ClassField[];
   ctor: Constructor | undefined;
   methods: Method[];

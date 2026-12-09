@@ -1,13 +1,22 @@
 import { assertEquals } from "@std/assert";
 import { parse } from "../../src/parser.ts";
-import { Expr, Param, Stmt, TypeNode } from "../../src/ast.ts";
+import { Expr, Param, Stmt, TypeNode, TypeParam } from "../../src/ast.ts";
 import { Diag } from "../../src/diag.ts";
+
+function tyArgs(args: TypeNode[] | undefined): string {
+  return args === undefined ? "" : "<" + args.map(ty).join(",") + ">";
+}
+
+function tyParams(ps: TypeParam[]): string {
+  if (ps.length === 0) return "";
+  return "<" + ps.map((p) => p.name + (p.constraint ? " extends " + ty(p.constraint) : "")).join(",") + ">";
+}
 
 // Converts the syntax tree to an S-expression string for comparison
 function ty(t: TypeNode): string {
   if (t.kind === "TPrim") return t.name;
   if (t.kind === "TArray") return ty(t.elem) + "[]";
-  if (t.kind === "TRef") return (t.qualifier ? t.qualifier + "." : "") + t.name;
+  if (t.kind === "TRef") return (t.qualifier ? t.qualifier + "." : "") + t.name + tyArgs(t.args);
   if (t.kind === "TObject") return "{" + t.props.map((p) => p.name + ":" + ty(p.type)).join(" ") + "}";
   if (t.kind === "TStr") return JSON.stringify(t.value);
   if (t.kind === "TNum" || t.kind === "TBool") return String(t.value);
@@ -71,7 +80,7 @@ function st(s: Stmt): string {
       return "(" + (s.exported ? "export " : "") + s.decl + " " + s.name + (s.type ? ":" + ty(s.type) : "") +
         " " + (s.init === undefined ? "_" : ex(s.init)) + ")";
     case "FuncDecl":
-      return "(" + (s.exported ? "export " : "") + "function " + s.name + " (" +
+      return "(" + (s.exported ? "export " : "") + "function " + s.name + tyParams(s.typeParams) + " (" +
         s.params.map((p) => p.name + (p.optional ? "?" : "") + ":" + ty(p.type)).join(" ") + "):" +
         ty(s.ret) + " " + s.body.map(st).join(" ") + ")";
     case "ExprStmt":
@@ -101,6 +110,7 @@ function st(s: Stmt): string {
       return "{" + s.body.map(st).join(" ") + "}";
     case "TypeDecl":
       return "(" + (s.exported ? "export " : "") + (s.isInterface ? "interface" : "type") + " " + s.name +
+        tyParams(s.typeParams) +
         " " + ty(s.type) + ")";
     case "ClassDecl": {
       const fn = (name: string, params: Param[], ret: string, body: Stmt[]) =>
@@ -112,16 +122,26 @@ function st(s: Stmt): string {
         .concat(s.ctor === undefined ? [] : [fn("constructor", s.ctor.params, "", s.ctor.body)])
         .concat(
           s.methods.map((m) =>
-            fn((m.override ? "override " : "") + m.name, m.params, ":" + ty(m.ret), m.body)
+            fn(
+              (m.override ? "override " : "") + m.name + tyParams(m.typeParams),
+              m.params,
+              ":" + ty(m.ret),
+              m.body,
+            )
           ),
         )
         .concat(
           s.statics.map((m) =>
-            fn("static " + (m.override ? "override " : "") + m.name, m.params, ":" + ty(m.ret), m.body)
+            fn(
+              "static " + (m.override ? "override " : "") + m.name + tyParams(m.typeParams),
+              m.params,
+              ":" + ty(m.ret),
+              m.body,
+            )
           ),
         );
-      const base = s.base === undefined ? "" : " extends " + s.base.name;
-      return "(" + (s.exported ? "export " : "") + "class " + s.name + base +
+      const base = s.base === undefined ? "" : " extends " + s.base.name + tyArgs(s.base.args);
+      return "(" + (s.exported ? "export " : "") + "class " + s.name + tyParams(s.typeParams) + base +
         members.map((m) => " " + m).join("") +
         ")";
     }
@@ -246,13 +266,11 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "a && b ?? c;",
       "x?.y;",
       "x!;",
-      "class A extends B<T> {}",
       "class A extends b.B {}",
       "class A { override x: number; }",
       "class A { override static m(): void {} }",
       "class A { m(): void { super.m(); } }",
       "super();",
-      "class A<T> {}",
       "class A { static x: number; }",
       "class A { private x: number; }",
       "class A { get x(): number { return 1; } }",
@@ -304,8 +322,6 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "type T = { f() };",
       "type T = { a: number b: number };",
       "interface A extends B { a: number }",
-      "interface A<T> { a: T }",
-      "type T = A<number>;",
       "type T = never;",
       "type T = number",
       "function f(): void { type T = number; }",
@@ -348,7 +364,6 @@ Deno.test("Map types, new expressions and destructuring of Map entries", () => {
 Deno.test("type syntax", () => {
   assertEquals(p("let a: (number | undefined)[][] = b;"), "(let a:(number|undefined)[][] b)");
   assertEquals(p("let a: null = b;"), "(let a:null b)");
-  assertEquals(rejects("let a: Array<number> = b;"), true);
   assertEquals(p('type K = "a" | 1 | -2 | true;'), '(type K ("a"|1|-2|true))');
   assertEquals(
     p('type K = A | B & { k: "x" } & C[];'),
@@ -424,6 +439,18 @@ Deno.test("class declarations", () => {
     p("class A { static m(): number { return 1; } static override n(): void {} static(): void {} }"),
     "(class A (static ():void ) (static m ():number (return 1)) (static override n ():void ))",
   );
+});
+
+Deno.test("type parameters and type arguments", () => {
+  assertEquals(
+    p("class D<K extends C<K>, V> extends B<K, V[]> { m<R>(x: R): D<K, ns.M<R>> {} static w<E>(): void {} }"),
+    "(class D<K extends C<K>,V> extends B<K,V[]> (m<R> (x:R):D<K,ns.M<R>> ) (static w<E> ():void ))",
+  );
+  assertEquals(p("function f<T>(x: T): T | null { return x; }"), "(function f<T> (x:T):(T|null) (return x))");
+  assertEquals(p("interface I<T> { a: T }"), "(interface I<T> {a:T})");
+  assertEquals(p("type P<A, B> = Map<A, B>;"), "(type P<A,B> Map<A,B>)");
+  assertEquals(rejects("class A { constructor<T>() {} }"), true);
+  assertEquals(rejects("function f<T = number>(): void {}"), true);
 });
 
 Deno.test("positions are offset by the base of the file", () => {

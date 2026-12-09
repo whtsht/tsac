@@ -1,6 +1,6 @@
 // Interfaces, type aliases and the resolution of type annotations.
 
-import { ClassDecl, PropSig, Stmt, TypeDecl, TypeNode } from "../ast.ts";
+import { ClassDecl, PropSig, Stmt, TypeDecl, TypeNode, TypeParam } from "../ast.ts";
 import { Layout, Rep, repOfType } from "../tir.ts";
 import {
   arrayOf,
@@ -86,6 +86,25 @@ export function registerTypes(cx: Cx, stmts: Stmt[]): void {
   }
 }
 
+export const GENERICS_UNSUPPORTED = "generics are not supported yet";
+
+// Reports the generic declarations among the top-level statements
+export function rejectGenerics(cx: Cx, stmts: Stmt[]): void {
+  for (const s of stmts) {
+    if (s.kind === "FuncDecl" || s.kind === "TypeDecl") rejectTypeParams(cx, s.typeParams);
+    if (s.kind !== "ClassDecl") continue;
+    rejectTypeParams(cx, s.typeParams);
+    if (s.base !== undefined && s.base.args !== undefined) report(cx, s.base.pos, GENERICS_UNSUPPORTED);
+    for (const m of s.methods) rejectTypeParams(cx, m.typeParams);
+    for (const m of s.statics) rejectTypeParams(cx, m.typeParams);
+  }
+}
+
+function rejectTypeParams(cx: Cx, ps: TypeParam[]): void {
+  const p = ps[0];
+  if (p !== undefined) report(cx, p.pos, GENERICS_UNSUPPORTED);
+}
+
 function classTypeDecl(c: ClassDecl): TypeDecl {
   const props: PropSig[] = [];
   for (const f of c.fields) props.push({ name: f.name, type: f.type, method: false, pos: f.pos });
@@ -93,6 +112,7 @@ function classTypeDecl(c: ClassDecl): TypeDecl {
     kind: "TypeDecl",
     isInterface: true,
     name: c.name,
+    typeParams: c.typeParams,
     type: { kind: "TObject", props: props, pos: c.pos },
     exported: c.exported,
     pos: c.pos,
@@ -293,6 +313,7 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
     return [{ k: "fn", params: params, ret: ret }];
   }
   if (t.kind === "TRef") {
+    if (t.args !== undefined) report(cx, t.pos, GENERICS_UNSUPPORTED);
     let entry: TypeEntry | undefined = undefined;
     if (t.qualifier === undefined) {
       entry = cx.mod.types.get(t.name);

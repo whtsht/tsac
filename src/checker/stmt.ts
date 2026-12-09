@@ -281,9 +281,17 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
       const ret = cx.ret;
       const returned = s.value;
       if (ret === undefined) {
+        // As in tsc, a void function may return the result of a void call
         if (returned !== undefined) {
-          const r = checkExpr(cx, returned, env, false);
-          report(cx, returned.pos, "Type '" + typeToString(r.ty) + "' is not assignable to type 'void'.");
+          const r = checkExpr(cx, returned, env, true);
+          if (r.rep === "void") out.push({ k: "expr", e: r.e });
+          else if (!failed(r)) {
+            report(
+              cx,
+              returned.pos,
+              "Type '" + typeToString(r.ty) + "' is not assignable to type 'void'.",
+            );
+          }
         }
       } else if (returned === undefined) {
         if (acceptsUndefined(ret)) {

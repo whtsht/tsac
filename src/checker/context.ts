@@ -128,6 +128,8 @@ export interface Cx {
   // The class whose constructor is being checked. Until every property is assigned, `this` is only used
   // to read and write properties (see checkThis).
   ctor: ClassSym | undefined;
+  // The entries of the generic classes by the ids of their own instance types
+  genericClasses: Map<number, TypeEntry>;
   // The type parameters in scope by name, while the types of a generic declaration are resolved and
   // while its body is checked
   typeParams: Map<string, Type>;

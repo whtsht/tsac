@@ -23,7 +23,8 @@ import { findProp, ObjType, Type, typeEquals, UNDEFINED, union } from "../types.
 import {
   acceptsUndefined,
   checkCallArgs,
-  GENERIC_CALL,
+  checkGenericCall,
+  inferCall,
   notEvaluatedMessage,
   recordCall,
   recordRead,
@@ -31,7 +32,14 @@ import {
 import { Checked, ClassSym, Cx, Env, errorResult, NEVER, report, Scope, unparen } from "./context.ts";
 import { invalidateCall } from "./env.ts";
 import { isImported, lookup, namespaceMember, newVarSym } from "./names.ts";
-import { declareTypeParams, layoutOf, newLayout, resolveType, typeParamScope } from "./resolve.ts";
+import {
+  declareTypeParams,
+  layoutOf,
+  newLayout,
+  resolveType,
+  substitute,
+  typeParamScope,
+} from "./resolve.ts";
 
 // A function with the given parameters; for a method or a constructor, self is the instance type, the
 // type of the first parameter `this`
@@ -797,10 +805,7 @@ export function checkStaticCall(
   const text = owner.kind === "Ident" ? owner.name : cls.name;
   const imported = owner.kind !== "Ident" || isImported(cx, owner.name);
   if (!checkClassRead(cx, cls, text, imported, callee.pos)) return errorResult();
-  if (fn.typeParams.length > 0) {
-    report(cx, callee.pos, GENERIC_CALL);
-    return errorResult();
-  }
+  if (fn.typeParams.length > 0) return checkGenericCall(cx, fn, e, env, undefined);
   recordCall(cx, fn, e.pos);
   const args = checkCallArgs(cx, e.args, e.pos, env, fn.params, fn.required);
   if (args === undefined) return errorResult();
@@ -830,14 +835,29 @@ export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, generic: ClassS
     const inst = classOf(cx, resolveType(cx, ref));
     if (inst === undefined) return errorResult();
     cls = inst;
-  } else if (generic.typeParams.length > 0) {
-    report(cx, e.pos, "'new' of a generic class needs type arguments (tsac does not infer them yet)");
-    return errorResult();
   }
   if (!checkClassRead(cx, generic, e.callee, isImported(cx, e.callee), e.pos)) return errorResult();
-  const ctor = cls.init;
   let args: TExpr[] = [];
-  if (ctor === undefined) {
+  let inferred = false;
+  const gi = generic.init;
+  if (e.typeArgs === undefined && generic.typeParams.length > 0 && gi !== undefined) {
+    // The type arguments are inferred from the arguments of the constructor that `new` runs
+    const r = inferCall(cx, generic.typeParams, e.args, e.pos, env, gi.params.slice(1), gi.required - 1);
+    if (r === undefined) return errorResult();
+    const inst = classOf(cx, substitute(cx, [{ k: "obj", obj: generic.obj }], r.map, e.pos));
+    if (inst === undefined) return errorResult();
+    cls = inst;
+    args = r.args;
+    inferred = true;
+  } else if (e.typeArgs === undefined && generic.typeParams.length > 0) {
+    report(cx, e.pos, "the type arguments of '" + generic.name + "' cannot be inferred without arguments");
+    return errorResult();
+  }
+  const ctor = cls.init;
+  if (inferred && ctor !== undefined) {
+    recordCall(cx, ctor, e.pos);
+    invalidateCall(cx, env, ctor);
+  } else if (ctor === undefined) {
     if (e.args.length > 0) {
       report(cx, e.pos, "Expected 0 arguments, but got " + e.args.length + ".");
       return errorResult();

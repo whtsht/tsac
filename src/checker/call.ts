@@ -13,10 +13,13 @@ import {
   FnParam,
   hasMember,
   isNumberType,
+  Member,
   NUMBER,
+  ObjType,
   STRING,
   Type,
   typeEquals,
+  TypeParamInfo,
   typeToString,
   UNDEFINED,
   union,
@@ -46,6 +49,7 @@ import {
 import { checkExpr, checkObjectOf, checkValue } from "./expr.ts";
 import { checkMapMethod } from "./map.ts";
 import { holesAllowed, memberOf, withConstraints } from "./access.ts";
+import { CONCRETE_TYPE_ARGS, mentionsParam, substitute } from "./resolve.ts";
 import {
   callableBeforeInit,
   checkStaticCall,
@@ -160,10 +164,7 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     return errorResult();
   }
   const fn = b.fn;
-  if (fn.typeParams.length > 0) {
-    report(cx, callee.pos, GENERIC_CALL);
-    return errorResult();
-  }
+  if (fn.typeParams.length > 0) return checkGenericCall(cx, fn, e, env, undefined);
   recordCall(cx, fn, e.pos);
   const args = checkCallArgs(cx, e.args, e.pos, env, fn.params, fn.required);
   if (args === undefined) return errorResult();
@@ -175,7 +176,183 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
   };
 }
 
-export const GENERIC_CALL = "calls of generic functions are not supported yet";
+// The arguments of a call of a generic function, whose type parameters typeParams are inferred from
+// the arguments, and the inferred type arguments by the ids of the type parameters. As tsc does, the
+// arguments other than arrow functions are checked first, and the arrow functions against the parameter
+// types with the inferred type arguments.
+export function inferCall(
+  cx: Cx,
+  typeParams: TypeParamInfo[],
+  argExprs: Expr[],
+  pos: number,
+  env: Env,
+  params: VarSym[],
+  required: number,
+): { args: TExpr[]; map: Map<number, Type> } | undefined {
+  if (argExprs.length < required || argExprs.length > params.length) {
+    const n = params.length;
+    const expected = required === n ? "" + n : required + "-" + n;
+    report(cx, pos, "Expected " + expected + " arguments, but got " + argExprs.length + ".");
+    return undefined;
+  }
+  const checked: (Checked | undefined)[] = [];
+  for (let i = 0; i < argExprs.length; i++) {
+    const a = argExprs[i];
+    const p = params[i];
+    if (a === undefined || p === undefined) break;
+    checked.push(contextSensitive(a) ? undefined : checkValue(cx, a, env, p.declared));
+  }
+  const map = new Map<number, Type>();
+  const names = new Map<number, string>();
+  for (const tp of typeParams) names.set(tp.id, tp.name);
+  for (let i = 0; i < checked.length; i++) {
+    const c = checked[i];
+    const p = params[i];
+    if (c === undefined || p === undefined || failed(c)) continue;
+    if (!inferFrom(cx, p.declared, c.ty, names, map, pos)) return undefined;
+  }
+  for (const tp of typeParams) {
+    const t = map.get(tp.id);
+    if (t === undefined) {
+      report(
+        cx,
+        pos,
+        "the type argument for '" + tp.name + "' cannot be inferred from the arguments (tsc infers " +
+          "'unknown'); tsac requires it to appear in the type of an argument other than an arrow function with unannotated parameters",
+      );
+      return undefined;
+    }
+    if (!mentionsParam(t)) {
+      report(cx, pos, CONCRETE_TYPE_ARGS);
+      return undefined;
+    }
+    const c = tp.constraint;
+    if (c === undefined) continue;
+    const ct = substitute(cx, c, map, pos);
+    if (!assignable(t, ct)) {
+      report(
+        cx,
+        pos,
+        "Type '" + typeToString(t) + "' does not satisfy the constraint '" + typeToString(ct) + "'.",
+      );
+      return undefined;
+    }
+  }
+  const args: TExpr[] = [];
+  for (let i = 0; i < params.length; i++) {
+    const p = params[i];
+    if (p === undefined) break;
+    const pt = substitute(cx, p.declared, map, pos);
+    const a = argExprs[i];
+    if (a === undefined) {
+      args.push(coerceTo({ e: { k: "undef" }, ty: UNDEFINED, rep: "val" }, pt));
+      continue;
+    }
+    const c = checked[i];
+    args.push(argTo(cx, a.pos, c === undefined ? checkValue(cx, a, env, pt) : c, pt));
+  }
+  return { args: args, map: map };
+}
+
+// An arrow function with a parameter without a type annotation, whose parameter types come from the
+// parameter type it is passed for (tsc's isContextSensitive)
+function contextSensitive(e: Expr): boolean {
+  if (e.kind !== "Arrow") return false;
+  for (const p of e.params) {
+    if (p.type === undefined) return true;
+  }
+  return false;
+}
+
+// Adds to map the type arguments for the type parameters in names that the parameter type pt receives
+// from the argument type at; false after reporting conflicting candidates
+function inferFrom(
+  cx: Cx,
+  pt: Type,
+  at: Type,
+  names: Map<number, string>,
+  map: Map<number, Type>,
+  pos: number,
+): boolean {
+  let bare: (Member & { k: "param" }) | undefined = undefined;
+  const rest: Member[] = [];
+  for (const m of pt) {
+    if (m.k === "param" && names.has(m.param.id) && bare === undefined) bare = m;
+    else rest.push(m);
+  }
+  if (bare !== undefined) {
+    // The members of the argument that the other members of the parameter type do not accept
+    const left: Member[] = [];
+    for (const m of at) {
+      if (!assignable([m], rest)) left.push(m);
+    }
+    if (left.length === 0) return true;
+    const t = widen(left);
+    const known = map.get(bare.param.id);
+    if (known === undefined) {
+      map.set(bare.param.id, t);
+      return true;
+    }
+    if (typeEquals(known, t)) return true;
+    report(
+      cx,
+      pos,
+      "the type argument for '" + bare.param.name + "' is inferred as both '" + typeToString(known) +
+        "' and '" + typeToString(t) + "' (tsac does not infer a common type)",
+    );
+    return false;
+  }
+  for (const x of pt) {
+    for (const y of at) {
+      if (x.k === "arr" && y.k === "arr" && !inferFrom(cx, x.elem, y.elem, names, map, pos)) return false;
+      if (x.k === "fn" && y.k === "fn" && x.params.length === y.params.length) {
+        for (let i = 0; i < x.params.length; i++) {
+          const p = x.params[i];
+          const q = y.params[i];
+          if (p !== undefined && q !== undefined && !inferFrom(cx, p.type, q.type, names, map, pos)) {
+            return false;
+          }
+        }
+        if (x.ret !== undefined && y.ret !== undefined && !inferFrom(cx, x.ret, y.ret, names, map, pos)) {
+          return false;
+        }
+      }
+      if (x.k !== "obj" || y.k !== "obj" || x.obj.typeArgs.length === 0) continue;
+      const generic = x.obj.generic === undefined ? x.obj : x.obj.generic;
+      // The argument may be an instance of a class derived from the generic class
+      let o: ObjType | undefined = y.obj;
+      while (o !== undefined && (o.generic === undefined ? o : o.generic) !== generic) o = o.base;
+      if (o === undefined) continue;
+      for (let i = 0; i < x.obj.typeArgs.length; i++) {
+        const p = x.obj.typeArgs[i];
+        const q = o.typeArgs[i];
+        if (p !== undefined && q !== undefined && !inferFrom(cx, p, q, names, map, pos)) return false;
+      }
+    }
+  }
+  return true;
+}
+
+// A call of the generic function or method fn; recv is the receiver of a call of an instance method
+export function checkGenericCall(
+  cx: Cx,
+  fn: FuncSym,
+  e: Expr & { kind: "Call" },
+  env: Env,
+  recv: TExpr | undefined,
+): Checked {
+  recordCall(cx, fn, e.pos);
+  const params = recv === undefined ? fn.params : fn.params.slice(1);
+  const required = recv === undefined ? fn.required : fn.required - 1;
+  const r = inferCall(cx, fn.typeParams, e.args, e.pos, env, params, required);
+  if (r === undefined) return errorResult();
+  invalidateCall(cx, env, fn);
+  const ret = fn.ret === undefined ? undefined : substitute(cx, fn.ret, r.map, e.pos);
+  const out: TExpr = recv === undefined
+    ? { k: "call", fn: fn, args: r.args }
+    : { k: "method", fn: fn, args: [recv].concat(r.args) };
+  return { e: out, ty: ret === undefined ? NEVER : ret, rep: repOfType(ret) };
+}
 
 // Records a call of fn for the check of top-level calls (checkTopLevelCalls)
 export function recordCall(cx: Cx, fn: FuncSym, pos: number): void {
@@ -264,10 +441,7 @@ function checkClassMethodCall(
     report(cx, callee.pos, "Property '" + callee.name + "' does not exist on type '" + cls.name + "'.");
     return errorResult();
   }
-  if (fn.typeParams.length > 0) {
-    report(cx, callee.pos, GENERIC_CALL);
-    return errorResult();
-  }
+  if (fn.typeParams.length > 0) return checkGenericCall(cx, fn, e, env, obj.e);
   recordCall(cx, fn, e.pos);
   const args = checkCallArgs(cx, e.args, e.pos, env, fn.params.slice(1), fn.required - 1);
   if (args === undefined) return errorResult();

@@ -310,6 +310,7 @@ function checkProgram(
     classes: new Map(),
     ctor: undefined,
     typeParams: new Map(),
+    genericClasses: new Map(),
     closures: [],
     arrows: 0,
   };

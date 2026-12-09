@@ -1,4 +1,4 @@
-// error: calls of generic functions are not supported yet
+// error: type arguments without type parameters are not supported yet
 function id<T>(x: T): T {
   return x;
 }

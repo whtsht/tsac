@@ -12,6 +12,7 @@ import {
   findProp,
   FnParam,
   mapOf,
+  Member,
   NULL,
   NUMBER,
   numLit,
@@ -185,6 +186,10 @@ function resolveEntry(cx: Cx, entry: TypeEntry): void {
     }
     const obj = newObjType(cx, name, node, entry.isClass);
     entry.type = [{ k: "obj", obj: obj }];
+    if (entry.params.length > 0) {
+      cx.genericClasses.set(obj.id, entry);
+      for (const p of entry.params) obj.typeArgs.push([{ k: "param", param: p }]);
+    }
     if (entry.base !== undefined) obj.base = resolveBase(cx, obj, entry.base);
     cx.mod = saved;
     cx.typeParams = savedParams;
@@ -305,7 +310,7 @@ function classInstanceType(cx: Cx, entry: TypeEntry, own: ObjType, args: Type[],
   }
   if (isOwn) return [{ k: "obj", obj: own }];
   if (!mentions) {
-    report(cx, pos, "type arguments without type parameters are not supported yet");
+    report(cx, pos, CONCRETE_TYPE_ARGS);
     return [{ k: "obj", obj: own }];
   }
   const keys: string[] = [];
@@ -360,7 +365,52 @@ function classInstanceType(cx: Cx, entry: TypeEntry, own: ObjType, args: Type[],
   return [{ k: "obj", obj: obj }];
 }
 
-function mentionsParam(t: Type): boolean {
+export const CONCRETE_TYPE_ARGS = "type arguments without type parameters are not supported yet";
+
+// t with the type parameters in map (by id) replaced by their types. An instance type of a generic class
+// is replaced by the instance type with the replaced type arguments.
+export function substitute(cx: Cx, t: Type, map: Map<number, Type>, pos: number): Type {
+  const out = substType(cx, t, map, pos);
+  resolvePending(cx);
+  return out;
+}
+
+function substType(cx: Cx, t: Type, map: Map<number, Type>, pos: number): Type {
+  let out: Type = NEVER;
+  for (const m of t) out = union(out, substMember(cx, m, map, pos));
+  return out;
+}
+
+function substMember(cx: Cx, m: Member, map: Map<number, Type>, pos: number): Type {
+  if (m.k === "param") {
+    const r = map.get(m.param.id);
+    return r === undefined ? [m] : r;
+  }
+  if (m.k === "arr") return [{ k: "arr", elem: substType(cx, m.elem, map, pos) }];
+  if (m.k === "map") {
+    return [{ k: "map", key: substType(cx, m.key, map, pos), value: substType(cx, m.value, map, pos) }];
+  }
+  if (m.k === "fn") {
+    const params: FnParam[] = [];
+    for (const p of m.params) params.push({ name: p.name, type: substType(cx, p.type, map, pos) });
+    return [{
+      k: "fn",
+      params: params,
+      ret: m.ret === undefined ? undefined : substType(cx, m.ret, map, pos),
+    }];
+  }
+  if (m.k === "obj" && m.obj.typeArgs.length > 0) {
+    const own = m.obj.generic === undefined ? m.obj : m.obj.generic;
+    const entry = cx.genericClasses.get(own.id);
+    if (entry === undefined) return [m];
+    const args: Type[] = [];
+    for (const a of m.obj.typeArgs) args.push(substType(cx, a, map, pos));
+    return classInstanceType(cx, entry, own, args, pos);
+  }
+  return [m];
+}
+
+export function mentionsParam(t: Type): boolean {
   for (const m of t) {
     if (m.k === "param") return true;
     if (m.k === "arr" && mentionsParam(m.elem)) return true;

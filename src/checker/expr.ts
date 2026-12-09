@@ -419,6 +419,8 @@ function covered(m: Member, t: Type): boolean {
       if (m.k === "obj" && x.k === "obj" && derivesFrom(m.obj, x.obj)) return true;
     } else if (m.k === "arr" || x.k === "arr") {
       if (m.k === "arr" && x.k === "arr" && typeEquals(m.elem, x.elem)) return true;
+    } else if (m.k === "fn" || x.k === "fn") {
+      if (m.k === "fn" && x.k === "fn" && typeEquals([m], [x])) return true;
     } else if (m.k === x.k) {
       return true;
     }
@@ -447,8 +449,8 @@ function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
     report(cx, pos, "'as' with object types other than classes, or with Map types, is not supported yet");
     return rejected;
   }
-  if (mentionsFn(r.ty) || mentionsFn(target)) {
-    report(cx, pos, "'as' with function types is not supported yet");
+  if (fnInArrays(r.ty) || fnInArrays(target)) {
+    report(cx, pos, "'as' with arrays of function types is not supported yet");
     return rejected;
   }
   const source = widen(r.ty);
@@ -456,6 +458,7 @@ function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
   let uncovered = false;
   let uncoveredArray = false;
   let uncoveredObject = false;
+  let uncoveredFn = false;
   for (const m of source) {
     if (covered(m, target)) overlap = true;
     else {
@@ -464,7 +467,18 @@ function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
       uncovered = true;
       if (m.k === "arr" || m.k === "unknown") uncoveredArray = true;
       if (m.k === "obj" || m.k === "unknown") uncoveredObject = true;
+      if (m.k === "fn" || m.k === "unknown" || m.k === "param") uncoveredFn = true;
     }
+  }
+  if (uncoveredFn && hasMember(target, "fn")) {
+    // A function value does not record its parameter types and its return type
+    report(
+      cx,
+      pos,
+      "'as' to a function type is only supported from a type that has that function type (the run-time " +
+        "check of 'as' cannot test the parameter types and the return type of a function)",
+    );
+    return rejected;
   }
   if (!overlap) {
     if (hasMember(source, "arr") && hasMember(target, "arr")) {
@@ -575,9 +589,11 @@ function classInArrays(t: Type): boolean {
   return false;
 }
 
-function mentionsFn(t: Type): boolean {
+// Whether t has an array type whose element type has a function type. The run-time check of an array
+// compares the name of its element type, which does not determine a function type.
+function fnInArrays(t: Type): boolean {
   for (const m of t) {
-    if (m.k === "fn" || (m.k === "arr" && mentionsFn(m.elem))) return true;
+    if (m.k === "arr" && (hasMember(m.elem, "fn") || fnInArrays(m.elem))) return true;
   }
   return false;
 }

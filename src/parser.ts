@@ -340,13 +340,44 @@ function parseObjectType(st: ParseState): TypeNode {
       err(st, cur(st).pos, "optional properties are not supported yet");
       break;
     }
-    if (isPunct(st, "(") || isPunct(st, "<")) {
-      err(st, cur(st).pos, "method signatures are not supported");
+    if (isPunct(st, "<")) {
+      err(st, cur(st).pos, "generic method signatures are not supported yet");
       break;
     }
-    expectPunct(st, ":");
-    const type = parseType(st);
-    props.push({ name: t.text, type: type, pos: t.pos });
+    if (isPunct(st, "(")) {
+      if (t.text === "new") {
+        err(st, t.pos, "construct signatures are not supported");
+        break;
+      }
+      for (const p of props) {
+        if (p.name === t.text && p.method) {
+          err(st, t.pos, "overloaded method signatures are not supported");
+          break;
+        }
+      }
+      if (st.failed) break;
+      const params = parseParams(st);
+      if (!st.failed && !isPunct(st, ":")) {
+        err(
+          st,
+          t.pos,
+          "'" + t.text + "', which lacks return-type annotation, implicitly has an 'any' return type.",
+        );
+        break;
+      }
+      expectPunct(st, ":");
+      const ret = parseType(st);
+      props.push({
+        name: t.text,
+        type: { kind: "TFunc", params: params, ret: ret, pos: t.pos },
+        method: true,
+        pos: t.pos,
+      });
+    } else {
+      expectPunct(st, ":");
+      const type = parseType(st);
+      props.push({ name: t.text, type: type, method: false, pos: t.pos });
+    }
     if (isPunct(st, ";") || isPunct(st, ",")) st.i += 1;
     else if (!isPunct(st, "}")) err(st, cur(st).pos, "expected ';' or '}' but found " + describe(cur(st)));
   }

@@ -22,10 +22,12 @@ export type TypeNode =
   | { kind: "TNum"; value: number; pos: number }
   | { kind: "TBool"; value: boolean; pos: number };
 
-// A property of an object type literal or an interface
+// A property of an object type literal or an interface. A method signature `m(x: T): R` is a property
+// whose type is the function type `(x: T) => R`; method records that form for diagnostics.
 export interface PropSig {
   name: string;
   type: TypeNode;
+  method: boolean;
   pos: number;
 }
 

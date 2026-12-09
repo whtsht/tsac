@@ -45,9 +45,11 @@ export interface FnParam {
   type: Type;
 }
 
+// method: declared with a method signature (see PropSig)
 interface Prop {
   name: string;
   type: Type;
+  method: boolean;
 }
 
 // A type alias whose type is not a single object type literal, such as `type T = { k: "a" } | { k: "b" }`
@@ -845,10 +847,18 @@ function isFnType(t: Type): boolean {
 
 // A function type as tsc prints it: `(x: number, y: string) => void`
 function fnToString(m: Member & { k: "fn" }): string {
+  return "(" + paramsToString(m) + ") => " + retToString(m);
+}
+
+function paramsToString(m: Member & { k: "fn" }): string {
   const params: string[] = [];
   for (const p of m.params) params.push(p.name + ": " + typeToString(p.type));
+  return params.join(", ");
+}
+
+function retToString(m: Member & { k: "fn" }): string {
   const ret = m.ret;
-  return "(" + params.join(", ") + ") => " + (ret === undefined ? "void" : typeToString(ret));
+  return ret === undefined ? "void" : typeToString(ret);
 }
 
 // The anonymous object types whose properties are being printed. A property can refer to part of the
@@ -865,7 +875,12 @@ export function objToString(o: ObjType): string {
   }
   printing.push(o);
   let out = "{ ";
-  for (const p of o.props) out += p.name + ": " + typeToString(p.type) + "; ";
+  for (const p of o.props) {
+    const f = p.type[0];
+    if (p.method && p.type.length === 1 && f !== undefined && f.k === "fn") {
+      out += p.name + "(" + paramsToString(f) + "): " + retToString(f) + "; ";
+    } else out += p.name + ": " + typeToString(p.type) + "; ";
+  }
   printing.pop();
   return out + "}";
 }

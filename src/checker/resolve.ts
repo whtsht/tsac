@@ -88,7 +88,7 @@ export function registerTypes(cx: Cx, stmts: Stmt[]): void {
 
 function classTypeDecl(c: ClassDecl): TypeDecl {
   const props: PropSig[] = [];
-  for (const f of c.fields) props.push({ name: f.name, type: f.type, pos: f.pos });
+  for (const f of c.fields) props.push({ name: f.name, type: f.type, method: false, pos: f.pos });
   return {
     kind: "TypeDecl",
     isInterface: true,
@@ -199,7 +199,7 @@ function resolvePending(cx: Cx): void {
         continue;
       }
       names.push(sig.name);
-      p.obj.props.push({ name: sig.name, type: resolveTypeNode(cx, sig.type) });
+      p.obj.props.push({ name: sig.name, type: resolveTypeNode(cx, sig.type), method: sig.method });
     }
     if (p.node.props.length === 0 && !p.obj.nominal) {
       report(

@@ -143,7 +143,7 @@ export function checkObjectLit(
   let i = 0;
   for (const n of names) {
     const r = values[i];
-    if (r !== undefined) own.props.push({ name: n, type: widen(r.ty) });
+    if (r !== undefined) own.props.push({ name: n, type: widen(r.ty), method: false });
     i += 1;
   }
   let obj = own;

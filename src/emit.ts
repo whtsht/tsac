@@ -518,7 +518,9 @@ function arrFnName(fn: ArrFn, elem: Rep): string {
   return "tsac_arr_pop";
 }
 
-// C's floor, sqrt and fabs give the results that ECMAScript specifies. C's round, fmax and fmin differ
+// C's floor, sqrt and fabs give the results that ECMAScript specifies. ECMAScript leaves the precision of
+// sin and cos to the implementation, so their results may differ from V8's in the last bit; C's sin
+// and cos are used. C's round, fmax and fmin differ
 // from Math.round, Math.max and Math.min for halves, NaN and signed zeros, so the runtime implements
 // these three.
 function mathCall(fn: MathFn, args: string[]): string {

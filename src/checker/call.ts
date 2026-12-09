@@ -467,7 +467,7 @@ function isPrimitiveType(t: Type): boolean {
 
 function mathFunction(name: string): MathFn | undefined {
   if (name === "floor" || name === "sqrt" || name === "abs" || name === "round") return name;
-  if (name === "max" || name === "min") return name;
+  if (name === "max" || name === "min" || name === "sin" || name === "cos") return name;
   return undefined;
 }
 

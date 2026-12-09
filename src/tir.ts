@@ -223,8 +223,8 @@ export type TExpr =
   | { k: "log"; args: TExpr[] }
   | { k: "math"; fn: MathFn; args: TExpr[] };
 
-// floor, sqrt, abs and round take one argument. max and min take any number of arguments.
-export type MathFn = "floor" | "sqrt" | "abs" | "round" | "max" | "min";
+// floor, sqrt, abs, round, sin and cos take one argument. max and min take any number of arguments.
+export type MathFn = "floor" | "sqrt" | "abs" | "round" | "max" | "min" | "sin" | "cos";
 
 // String.prototype methods with the receiver as the first argument and every optional argument given
 // (slice: start, end; startsWith, includes and indexOf: search, position), String.fromCharCode with

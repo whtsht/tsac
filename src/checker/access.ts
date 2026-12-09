@@ -319,6 +319,11 @@ export function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env): Che
   }
   const obj = checkObjectOf(cx, e.object, env);
   if (failed(obj)) return errorResult();
+  return memberOf(cx, e, obj, env);
+}
+
+// obj.name when obj is the checked object of e
+export function memberOf(cx: Cx, e: Expr & { kind: "Member" }, obj: Checked, env: Env): Checked {
   const isLength = (obj.rep === "str" || obj.rep === "arr") && e.name === "length";
   if (isLength || (obj.rep === "map" && e.name === "size")) {
     const recvErr = receiverError(obj);

@@ -1,4 +1,4 @@
-// error: property 'x' of class 'A' is not a method
+// error: This expression is not callable.
 class A {
   declare x: number;
   constructor() {

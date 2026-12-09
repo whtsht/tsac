@@ -39,7 +39,7 @@ import {
 import { invalidateAll, invalidateElements, invalidateMissingElements, invalidateProperty } from "./env.ts";
 import { checkExpr, checkObjectOf, checkValue } from "./expr.ts";
 import { checkMapMethod } from "./map.ts";
-import { holesAllowed } from "./access.ts";
+import { holesAllowed, memberOf } from "./access.ts";
 import {
   callableBeforeInit,
   checkStaticCall,
@@ -223,6 +223,20 @@ export function checkCallArgs(
   return args;
 }
 
+// A call `obj.name(args)` of the function value in property name of obj. The function value is an arrow
+// function, which does not use the `this` that JavaScript passes to it.
+function checkPropCall(
+  cx: Cx,
+  e: Expr & { kind: "Call" },
+  callee: Expr & { kind: "Member" },
+  obj: Checked,
+  env: Env,
+): Checked {
+  const f = memberOf(cx, callee, obj, env);
+  if (failed(f)) return errorResult();
+  return checkFnCall(cx, f, e.args, e.pos, env);
+}
+
 // A call of method name of class cls on obj
 function checkClassMethodCall(
   cx: Cx,
@@ -234,17 +248,8 @@ function checkClassMethodCall(
 ): Checked {
   const fn = findMethod(cls, callee.name);
   if (fn === undefined) {
-    if (findProp(cls.obj, callee.name) !== undefined) {
-      report(
-        cx,
-        callee.pos,
-        "property '" + callee.name + "' of class '" + cls.name +
-          "' is not a method (calling a function value " +
-          "is not supported)",
-      );
-    } else {
-      report(cx, callee.pos, "Property '" + callee.name + "' does not exist on type '" + cls.name + "'.");
-    }
+    if (findProp(cls.obj, callee.name) !== undefined) return checkPropCall(cx, e, callee, obj, env);
+    report(cx, callee.pos, "Property '" + callee.name + "' does not exist on type '" + cls.name + "'.");
     return errorResult();
   }
   recordCall(cx, fn, e.pos);
@@ -587,6 +592,7 @@ function checkMethodCall(
   if (obj.rep === "map") return checkMapMethod(cx, e, callee, obj, env);
   const cls = classOf(cx, obj.ty);
   if (cls !== undefined) return checkClassMethodCall(cx, e, callee, obj, cls, env);
+  if (obj.rep === "obj") return checkPropCall(cx, e, callee, obj, env);
   if (obj.rep === "str") {
     const m = stringMethod(callee.name);
     if (m !== undefined) {

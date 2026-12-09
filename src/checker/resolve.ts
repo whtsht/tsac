@@ -20,6 +20,7 @@ import {
   Type,
   TypeAlias,
   typeEquals,
+  TypeParamInfo,
   typeToString,
   UNDEFINED,
   union,
@@ -88,10 +89,45 @@ export function registerTypes(cx: Cx, stmts: Stmt[]): void {
 
 export const GENERICS_UNSUPPORTED = "generics are not supported yet";
 
+// Creates the type parameters of a generic declaration and puts them in scope (Cx.typeParams), where the
+// caller resolves the types of the declaration. A constraint may refer to the parameters.
+export function declareTypeParams(cx: Cx, ps: TypeParam[]): TypeParamInfo[] {
+  const out: TypeParamInfo[] = [];
+  const nodes: TypeParam[] = [];
+  const scope = new Map<string, Type>();
+  for (const p of ps) {
+    if (scope.has(p.name)) {
+      report(cx, p.pos, "Duplicate identifier '" + p.name + "'.");
+      continue;
+    }
+    const info: TypeParamInfo = { name: p.name, id: cx.nextId, constraint: undefined };
+    cx.nextId += 1;
+    out.push(info);
+    nodes.push(p);
+    scope.set(p.name, [{ k: "param", param: info }]);
+  }
+  cx.typeParams = scope;
+  for (let i = 0; i < out.length; i++) {
+    const info = out[i];
+    const node = nodes[i];
+    if (info === undefined || node === undefined) continue;
+    const c = node.constraint;
+    if (c !== undefined) info.constraint = resolveType(cx, c);
+  }
+  return out;
+}
+
+// The scope of the type parameters ps, for the check of the body of their declaration
+export function typeParamScope(ps: TypeParamInfo[]): Map<string, Type> {
+  const scope = new Map<string, Type>();
+  for (const p of ps) scope.set(p.name, [{ k: "param", param: p }]);
+  return scope;
+}
+
 // Reports the generic declarations among the top-level statements
 export function rejectGenerics(cx: Cx, stmts: Stmt[]): void {
   for (const s of stmts) {
-    if (s.kind === "FuncDecl" || s.kind === "TypeDecl") rejectTypeParams(cx, s.typeParams);
+    if (s.kind === "TypeDecl") rejectTypeParams(cx, s.typeParams);
     if (s.kind !== "ClassDecl") continue;
     rejectTypeParams(cx, s.typeParams);
     if (s.base !== undefined && s.base.args !== undefined) report(cx, s.base.pos, GENERICS_UNSUPPORTED);
@@ -316,6 +352,8 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
     if (t.args !== undefined) report(cx, t.pos, GENERICS_UNSUPPORTED);
     let entry: TypeEntry | undefined = undefined;
     if (t.qualifier === undefined) {
+      const param = cx.typeParams.get(t.name);
+      if (param !== undefined) return param;
       entry = cx.mod.types.get(t.name);
       if (entry === undefined) {
         report(cx, t.pos, "Cannot find name '" + t.name + "'.");

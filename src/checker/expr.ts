@@ -413,7 +413,9 @@ function memberTag(m: Member): number {
 function covered(m: Member, t: Type): boolean {
   for (const x of t) {
     if (x.k === "unknown") return true;
-    if (m.k === "obj" || x.k === "obj") {
+    if (m.k === "param" || x.k === "param") {
+      if (m.k === "param" && x.k === "param" && m.param.id === x.param.id) return true;
+    } else if (m.k === "obj" || x.k === "obj") {
       if (m.k === "obj" && x.k === "obj" && derivesFrom(m.obj, x.obj)) return true;
     } else if (m.k === "arr" || x.k === "arr") {
       if (m.k === "arr" && x.k === "arr" && typeEquals(m.elem, x.elem)) return true;

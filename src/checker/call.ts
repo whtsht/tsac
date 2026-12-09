@@ -45,7 +45,7 @@ import {
 } from "./env.ts";
 import { checkExpr, checkObjectOf, checkValue } from "./expr.ts";
 import { checkMapMethod } from "./map.ts";
-import { holesAllowed, memberOf } from "./access.ts";
+import { holesAllowed, memberOf, withConstraints } from "./access.ts";
 import {
   callableBeforeInit,
   checkStaticCall,
@@ -160,6 +160,10 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     return errorResult();
   }
   const fn = b.fn;
+  if (fn.typeParams.length > 0) {
+    report(cx, callee.pos, "calls of generic functions are not supported yet");
+    return errorResult();
+  }
   recordCall(cx, fn, e.pos);
   const args = checkCallArgs(cx, e.args, e.pos, env, fn.params, fn.required);
   if (args === undefined) return errorResult();
@@ -586,10 +590,14 @@ function checkMethodCall(
   env: Env,
 ): Checked {
   const ctor = cx.ctor;
-  const obj = ctor !== undefined && isThis(callee.object) && callableBeforeInit(cx, ctor, callee.name)
+  const given = ctor !== undefined && isThis(callee.object) && callableBeforeInit(cx, ctor, callee.name)
     ? checkObjectOf(cx, callee.object, env)
     : checkExpr(cx, callee.object, env, false);
-  if (failed(obj)) return errorResult();
+  if (failed(given)) return errorResult();
+  const obj = withConstraints(given);
+  if (hasMember(obj.ty, "param") || (obj !== given && obj.rep === "obj")) {
+    return checkPropCall(cx, e, callee, given, env);
+  }
   const recvErr = receiverError(obj);
   if (recvErr !== undefined) {
     report(cx, callee.pos, recvErr);

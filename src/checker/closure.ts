@@ -141,6 +141,7 @@ export function checkArrow(
     ret: ret,
     cname: "arrow" + n,
     vslot: undefined,
+    typeParams: [],
     env: [],
   };
   const scope: Scope = { names: new Map(), parent: cx.scope };

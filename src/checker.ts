@@ -43,7 +43,13 @@ import {
   newFuncSym,
   superCallOf,
 } from "./checker/class.ts";
-import { registerTypes, rejectGenerics, resolveTypes } from "./checker/resolve.ts";
+import {
+  declareTypeParams,
+  registerTypes,
+  rejectGenerics,
+  resolveTypes,
+  typeParamScope,
+} from "./checker/resolve.ts";
 import { checkIntrinsic } from "./checker/intrinsics.ts";
 import { checkFunctionEnd, checkStmt } from "./checker/stmt.ts";
 
@@ -52,7 +58,11 @@ function declareFunction(cx: Cx, top: Scope, f: FuncDecl, cname: string): void {
     report(cx, f.pos, "Duplicate identifier '" + f.name + "'.");
     return;
   }
-  top.names.set(f.name, { k: "func", fn: newFuncSym(cx, f.name, f.params, f.ret, cname, undefined, f.pos) });
+  const typeParams = declareTypeParams(cx, f.typeParams);
+  const fn = newFuncSym(cx, f.name, f.params, f.ret, cname, undefined, f.pos);
+  cx.typeParams = new Map();
+  fn.typeParams = typeParams;
+  top.names.set(f.name, { k: "func", fn: fn });
 }
 
 // dir is the directory of the module (Module.dir)
@@ -96,6 +106,7 @@ function checkBody(cx: Cx, top: Scope, fn: FuncSym, stmts: Stmt[], pos: number):
   cx.scope = scope;
   cx.func = fn.cname;
   cx.ret = fn.ret;
+  cx.typeParams = typeParamScope(fn.typeParams);
   predeclare(cx, scope, stmts, false);
   const body: TStmt[] = [];
   let env = newEnv();
@@ -119,6 +130,7 @@ function checkBody(cx: Cx, top: Scope, fn: FuncSym, stmts: Stmt[], pos: number):
   cx.scope = top;
   cx.func = undefined;
   cx.ret = undefined;
+  cx.typeParams = new Map();
   return { sym: fn, body: body, intrinsic: undefined };
 }
 
@@ -282,6 +294,7 @@ function checkProgram(
     summaries: summaries,
     classes: new Map(),
     ctor: undefined,
+    typeParams: new Map(),
     closures: [],
     arrows: 0,
   };
@@ -354,7 +367,8 @@ function checkProgram(
       if (s.kind === "ClassDecl") checkClassBodies(cx, scope.top, s, funcs);
       if (s.kind !== "FuncDecl") continue;
       const f = checkFunctionBody(cx, scope.top, s, m.dir);
-      if (f !== undefined) funcs.push(f);
+      // A generic function is checked once for all its type arguments; its instances are emitted instead
+      if (f !== undefined && f.sym.typeParams.length === 0) funcs.push(f);
     }
   }
   checkTopLevelCalls(cx);

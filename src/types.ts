@@ -32,9 +32,30 @@ export type Member =
   | { k: "fn"; params: FnParam[]; ret: Type | undefined }
   | { k: "null" }
   | { k: "undef" }
-  | { k: "unknown" };
+  | { k: "unknown" }
+  // A type parameter of a generic declaration, whose body is checked for every type it may stand for
+  | { k: "param"; param: TypeParamInfo };
 
-type MemberKind = "num" | "bool" | "str" | "arr" | "map" | "obj" | "fn" | "null" | "undef" | "unknown";
+type MemberKind =
+  | "num"
+  | "bool"
+  | "str"
+  | "arr"
+  | "map"
+  | "obj"
+  | "fn"
+  | "null"
+  | "undef"
+  | "unknown"
+  | "param";
+
+// id identifies the declaration of the type parameter. constraint is set after the parameter is created,
+// since it may refer to the parameter (`K extends Comparable<K>`); undefined without a constraint.
+export interface TypeParamInfo {
+  name: string;
+  id: number;
+  constraint: Type | undefined;
+}
 
 export type Type = Member[];
 
@@ -400,7 +421,8 @@ function memberOrder(m: Member): number {
   if (m.k === "fn") return 9;
   if (m.k === "null") return 10;
   if (m.k === "undef") return 11;
-  return 12;
+  if (m.k === "param") return 12;
+  return 13;
 }
 
 function memberEquals(a: Member, b: Member): boolean {
@@ -411,6 +433,7 @@ function memberEquals(a: Member, b: Member): boolean {
   if (a.k === "map" && b.k === "map") return typeEquals(a.key, b.key) && typeEquals(a.value, b.value);
   if (a.k === "obj" && b.k === "obj") return objRelated(a.obj, b.obj, "same");
   if (a.k === "fn" && b.k === "fn") return fnEquals(a, b);
+  if (a.k === "param" && b.k === "param") return a.param.id === b.param.id;
   return a.k === b.k && (a.k === "null" || a.k === "undef" || a.k === "unknown");
 }
 
@@ -453,6 +476,7 @@ function compareMembers(a: Member, b: Member): number {
     return x < y ? -1 : x > y ? 1 : 0;
   }
   if (a.k === "obj" && b.k === "obj") return a.obj.id - b.obj.id;
+  if (a.k === "param" && b.k === "param") return a.param.id - b.param.id;
   return 0;
 }
 
@@ -555,7 +579,10 @@ function memberAssignable(m: Member, t: Type): boolean {
     if (m.k === "fn" && x.k === "fn" && fnEquals(m, x)) return true;
     if (m.k === "null" && x.k === "null") return true;
     if (m.k === "undef" && x.k === "undef") return true;
+    if (m.k === "param" && x.k === "param" && m.param.id === x.param.id) return true;
   }
+  // A type parameter stands for a type assignable to its constraint
+  if (m.k === "param" && m.param.constraint !== undefined) return assignable(m.param.constraint, t);
   return false;
 }
 
@@ -574,7 +601,7 @@ export function widen(t: Type): Type {
     else if (m.k === "str") out.push({ k: "str", lit: undefined });
     else if (
       m.k === "arr" || m.k === "map" || m.k === "obj" || m.k === "fn" || m.k === "null" || m.k === "undef" ||
-      m.k === "unknown"
+      m.k === "unknown" || m.k === "param"
     ) {
       out.push(m);
     } else {
@@ -585,8 +612,22 @@ export function widen(t: Type): Type {
   return normalize(out);
 }
 
+// As in tsc, a type parameter is comparable to itself, and through its constraint to other types; an
+// unconstrained one to every type except other type parameters
 function membersComparable(a: Member, b: Member): boolean {
   if (a.k === "unknown" || b.k === "unknown") return true;
+  if (a.k === "param" || b.k === "param") {
+    if (a.k === "param" && b.k === "param") return a.param.id === b.param.id;
+    const p = a.k === "param" ? a : b;
+    const other = a.k === "param" ? b : a;
+    if (p.k !== "param") return false;
+    const c = p.param.constraint;
+    if (c === undefined) return true;
+    for (const m of c) {
+      if (membersComparable(m, other)) return true;
+    }
+    return false;
+  }
   if (a.k === "num" && b.k === "num") return a.lit === undefined || b.lit === undefined || a.lit === b.lit;
   if (a.k === "bool" && b.k === "bool") return a.lit === b.lit;
   if (a.k === "str" && b.k === "str") return a.lit === undefined || b.lit === undefined || a.lit === b.lit;
@@ -660,7 +701,7 @@ function narrowByEquality(t: Type, value: Type, assumeTrue: boolean): Type {
 
 function isTruthyMember(m: Member): boolean | undefined {
   if (m.k === "null" || m.k === "undef") return false;
-  if (m.k === "unknown") return undefined;
+  if (m.k === "unknown" || m.k === "param") return undefined;
   if (m.k === "bool") return m.lit;
   if (m.k === "str") return m.lit === undefined ? undefined : m.lit.length > 0;
   if (m.k === "arr" || m.k === "map" || m.k === "obj" || m.k === "fn") return true;
@@ -834,6 +875,9 @@ function membersToString(t: Type, aliases: string[]): string {
   // tsc writes a function type in a union with parentheses
   for (const m of t) {
     if (m.k === "fn") parts.push(t.length + aliases.length > 1 ? "(" + fnToString(m) + ")" : fnToString(m));
+  }
+  for (const m of t) {
+    if (m.k === "param") parts.push(m.param.name);
   }
   if (hasMember(t, "null")) parts.push("null");
   if (hasMember(t, "undef")) parts.push("undefined");

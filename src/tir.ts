@@ -2,7 +2,7 @@
 // Every implicit conversion is explicit in this tree. The emitter consults types only to derive the
 // representations of variables and return values.
 
-import { Member, Narrowing, Type } from "./types.ts";
+import { Member, Narrowing, Type, TypeParamInfo } from "./types.ts";
 
 export type FnMember = Member & { k: "fn" };
 
@@ -105,6 +105,8 @@ export interface FuncSym {
   // as its first parameter, and are copied into these variables when the function starts. A cell
   // variable is listed itself, and the function value holds its cell.
   env: VarSym[] | undefined;
+  // The type parameters of a generic function; empty for other functions
+  typeParams: TypeParamInfo[];
 }
 
 // The bitwise operators convert their operands to 32-bit integers with ToInt32. The shift count and

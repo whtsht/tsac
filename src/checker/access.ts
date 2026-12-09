@@ -146,7 +146,7 @@ export function checkTarget(cx: Cx, target: Expr, env: Env, reads: boolean): Tar
       report(cx, target.pos, "Cannot assign to '" + target.name + "' because it is a read-only property.");
       return undefined;
     }
-    const found = propertyOf(cx, obj, target);
+    const found = propertyOf(cx, obj, target, obj.ty);
     if (found === undefined) return undefined;
     if (!found.uniform) {
       report(
@@ -255,10 +255,15 @@ interface FoundProp {
   uniform: boolean;
 }
 
-function propertyOf(cx: Cx, obj: Checked, e: Expr & { kind: "Member" }): FoundProp | undefined {
+// shown is the type of the object before withConstraints, which diagnostics print as tsc does
+function propertyOf(cx: Cx, obj: Checked, e: Expr & { kind: "Member" }, shown: Type): FoundProp | undefined {
   const recvErr = receiverError(obj);
   if (recvErr !== undefined) {
     report(cx, e.pos, recvErr);
+    return undefined;
+  }
+  if (hasMember(obj.ty, "param")) {
+    report(cx, e.pos, "Property '" + e.name + "' does not exist on type '" + typeToString(shown) + "'.");
     return undefined;
   }
   const objs: ObjType[] = [];
@@ -280,7 +285,11 @@ function propertyOf(cx: Cx, obj: Checked, e: Expr & { kind: "Member" }): FoundPr
   for (const o of objs) {
     const p = findProp(o, e.name);
     if (p === undefined) {
-      const owner = objs.length === 1 ? objToString(o) : typeToString(obj.ty);
+      const owner = hasMember(shown, "param")
+        ? typeToString(shown)
+        : objs.length === 1
+        ? objToString(o)
+        : typeToString(obj.ty);
       report(cx, e.pos, "Property '" + e.name + "' does not exist on type '" + owner + "'.");
       return undefined;
     }
@@ -323,7 +332,19 @@ export function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env): Che
 }
 
 // obj.name when obj is the checked object of e
-export function memberOf(cx: Cx, e: Expr & { kind: "Member" }, obj: Checked, env: Env): Checked {
+// A value of a type parameter has the properties of the parameter's constraint
+export function withConstraints(obj: Checked): Checked {
+  if (!hasMember(obj.ty, "param")) return obj;
+  let ty: Type = NEVER;
+  for (const m of obj.ty) {
+    const c = m.k === "param" ? m.param.constraint : undefined;
+    ty = union(ty, c === undefined ? [m] : c);
+  }
+  return { e: obj.e, ty: ty, rep: repOfType(ty) };
+}
+
+export function memberOf(cx: Cx, e: Expr & { kind: "Member" }, given: Checked, env: Env): Checked {
+  const obj = withConstraints(given);
   const isLength = (obj.rep === "str" || obj.rep === "arr") && e.name === "length";
   if (isLength || (obj.rep === "map" && e.name === "size")) {
     const recvErr = receiverError(obj);
@@ -347,7 +368,7 @@ export function memberOf(cx: Cx, e: Expr & { kind: "Member" }, obj: Checked, env
     report(cx, e.pos, "methods cannot be used as values (not supported yet); call the method instead");
     return errorResult();
   }
-  const found = propertyOf(cx, obj, e);
+  const found = propertyOf(cx, obj, e, given.ty);
   if (found === undefined) return errorResult();
   if (cx.ctor !== undefined && isThis(e.object)) checkThisPropRead(cx, env, e.name, e.pos);
   const ref = narrowRef(cx, e, env);

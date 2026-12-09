@@ -66,6 +66,7 @@ export function newFuncSym(
     ret: out,
     cname: cname,
     vslot: undefined,
+    typeParams: [],
     env: undefined,
   };
 }

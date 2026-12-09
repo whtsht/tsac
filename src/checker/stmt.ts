@@ -232,6 +232,36 @@ function checkLoop(
   return { pass: pass, after: joinEnvs([pass.exit].concat(pass.breaks)) };
 }
 
+// `do body while (cond);`. The body runs first; continue goes to the condition, whose true branch goes
+// back to the body.
+function checkDoLoop(
+  cx: Cx,
+  entry: Env,
+  body: Stmt,
+  cond: Expr,
+): { body: TStmt[]; cond: TExpr; after: Env } {
+  let head = cloneEnv(entry);
+  let iter = 0;
+  while (true) {
+    const last = iter >= 100;
+    if (!last) cx.dry += 1;
+    const ctx: LoopCtx = { breaks: [], conts: [], isSwitch: false };
+    cx.loops.push(ctx);
+    const bodyOut: TStmt[] = [];
+    const end = checkBody(cx, body, cloneEnv(head), bodyOut);
+    cx.loops.pop();
+    const c = checkCond(cx, cond, joinEnvs([end].concat(ctx.conts)));
+    if (last) return { body: bodyOut, cond: condTest(c), after: joinEnvs([c.f].concat(ctx.breaks)) };
+    cx.dry -= 1;
+    const next = joinEnvs([entry, c.t]);
+    if (envEquals(next, head)) iter = 100;
+    else {
+      head = next;
+      iter += 1;
+    }
+  }
+}
+
 export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
   switch (s.kind) {
     case "VarDecl":
@@ -272,6 +302,11 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
       if (s.else !== undefined) envF = checkBody(cx, s.else, c.f, elseOut);
       out.push({ k: "if", cond: condTest(c), then: thenOut, els: elseOut });
       return joinEnvs([envT, envF]);
+    }
+    case "DoWhile": {
+      const l = checkDoLoop(cx, env, s.body, s.cond);
+      out.push({ k: "dowhile", body: l.body, cond: l.cond });
+      return l.after;
     }
     case "While": {
       const l = checkLoop(cx, env, s.cond, s.body, undefined, []);
@@ -626,6 +661,7 @@ function stmtHasReturn(s: Stmt): boolean {
     case "If":
       return stmtHasReturn(s.then) || (s.else !== undefined && stmtHasReturn(s.else));
     case "While":
+    case "DoWhile":
     case "For":
     case "ForOf":
       return stmtHasReturn(s.body);

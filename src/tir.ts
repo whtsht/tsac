@@ -277,6 +277,7 @@ export type TStmt =
   | { k: "expr"; e: TExpr }
   | { k: "if"; cond: TExpr; then: TStmt[]; els: TStmt[] }
   | { k: "while"; cond: TExpr; body: TStmt[] }
+  | { k: "dowhile"; body: TStmt[]; cond: TExpr }
   | { k: "for"; init: TStmt[]; cond: TExpr | undefined; update: TExpr | undefined; body: TStmt[] }
   // for (const x of iter): iter is an array expression, evaluated once; the length is read again
   // before every iteration, so elements pushed by the body are visited

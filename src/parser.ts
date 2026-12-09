@@ -1414,7 +1414,6 @@ function parseSwitch(st: ParseState): Stmt {
 
 const UNSUPPORTED_STMT_KEYWORDS: string[] = [
   "var",
-  "do",
   "try",
   "import",
   "export",
@@ -1502,6 +1501,18 @@ function parseStatement(st: ParseState, topLevel: boolean): Stmt {
       expectPunct(st, ")");
       const body = parseLoopBody(st);
       return { kind: "While", cond: cond, body: body, pos: t.pos };
+    }
+    if (k === "do") {
+      st.i += 1;
+      const body = parseLoopBody(st);
+      if (!st.failed && !isKeyword(st, "while")) err(st, cur(st).pos, "'while' expected.");
+      st.i += 1;
+      expectPunct(st, "(");
+      const cond = parseExpr(st);
+      expectPunct(st, ")");
+      // ECMAScript inserts the semicolon after a do statement wherever it is missing
+      if (!st.failed && isPunct(st, ";")) st.i += 1;
+      return { kind: "DoWhile", body: body, cond: cond, pos: t.pos };
     }
     if (k === "for") {
       return parseFor(st);

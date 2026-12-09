@@ -89,6 +89,8 @@ function st(s: Stmt): string {
       return "(if " + ex(s.cond) + " " + st(s.then) + (s.else ? " " + st(s.else) : "") + ")";
     case "While":
       return "(while " + ex(s.cond) + " " + st(s.body) + ")";
+    case "DoWhile":
+      return "(do " + st(s.body) + " " + ex(s.cond) + ")";
     case "For":
       return "(for " + (s.init === undefined ? "_" : s.init.kind === "VarDecl" ? st(s.init) : ex(s.init)) +
         " " +
@@ -228,6 +230,10 @@ Deno.test("statements", () => {
     "(for (let i 0) (< i n) (+= i 1) {(continue)})\n(for _ _ _ (break))",
   );
   assertEquals(p("for (const v of xs) { while (v) break; }"), "(for-of const v xs {(while v (break))})");
+  assertEquals(
+    p("do { continue; } while (x < 1); do x += 1; while (y)"),
+    "(do {(continue)} (< x 1))\n(do (+= x 1) y)",
+  );
   assertEquals(p('throw new Error("e");'), '(throw (new Error "e"))');
   assertEquals(p("let x: T | null = null;"), "(let x:(T|null) null)");
   assertEquals(p("function f(a: number, b?: string): void {}"), "(function f (a:number b?:string):void )");

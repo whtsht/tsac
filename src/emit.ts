@@ -976,6 +976,12 @@ function stmt(st: EmitState, s: TStmt): void {
       block(st, s.body);
       line(st, "}");
       return;
+    case "dowhile":
+      // C's continue in a do statement also goes to the condition
+      line(st, "do {");
+      block(st, s.body);
+      line(st, "} while (" + expr(st, s.cond) + ");");
+      return;
     case "for": {
       line(st, "{");
       st.indent += 1;

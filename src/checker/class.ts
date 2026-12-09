@@ -672,6 +672,8 @@ function stmtUsesThis(s: Stmt): boolean {
       return exprUsesThis(s.cond) || stmtUsesThis(s.then) || (s.else !== undefined && stmtUsesThis(s.else));
     case "While":
       return exprUsesThis(s.cond) || stmtUsesThis(s.body);
+    case "DoWhile":
+      return exprUsesThis(s.cond) || stmtUsesThis(s.body);
     case "For": {
       const init = s.init;
       if (init !== undefined && (init.kind === "VarDecl" ? stmtUsesThis(init) : exprUsesThis(init))) {

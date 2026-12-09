@@ -214,6 +214,7 @@ export type Stmt =
   | { kind: "ExprStmt"; expr: Expr; pos: number }
   | { kind: "If"; cond: Expr; then: Stmt; else: Stmt | undefined; pos: number }
   | { kind: "While"; cond: Expr; body: Stmt; pos: number }
+  | { kind: "DoWhile"; body: Stmt; cond: Expr; pos: number }
   | {
     kind: "For";
     init: VarDecl | Expr | undefined;

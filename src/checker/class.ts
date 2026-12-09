@@ -7,7 +7,8 @@
 // property (one whose type does not accept undefined) must be assigned before it is read and before the
 // constructor ends. Until every required property is assigned, `this` may only be used to read and
 // write properties: a method called on it, or code that receives it, could read a property that is
-// still undefined.
+// still undefined. The exception is a call `this.m(...)` of a method that cannot read a property
+// (callableBeforeInit).
 //
 // A derived class calls the constructor of its base class with `super(...)`, which tsac accepts only as
 // a statement at the top level of the constructor, so that it runs exactly once on every path that
@@ -344,6 +345,144 @@ export function checkThisReady(cx: Cx, env: Env, pos: number): boolean {
   return false;
 }
 
+// Whether the constructor of cls may call method name on `this` before every property is assigned. The
+// method that runs must use `this` only as the object of a property assignment `this.p = value`, so that
+// it neither reads a property nor lets other code see the instance. The method that runs can be one that
+// overrides it in a class derived from cls, so a method that a derived class overrides is not accepted.
+// Assignments in the method do not count as assignments of the constructor.
+export function callableBeforeInit(cx: Cx, cls: ClassSym, name: string): boolean {
+  let owner: ClassSym | undefined = cls;
+  while (owner !== undefined && !owner.methods.has(name)) owner = owner.base;
+  if (owner === undefined) return false;
+  for (const d of cx.classes.values()) {
+    if (d !== owner && d.methods.has(name) && isDerived(d, cls)) return false;
+  }
+  for (const m of owner.decl.methods) {
+    if (m.name === name) return !stmtsUseThis(m.body);
+  }
+  return false;
+}
+
+// Whether d is cls or a class derived from it
+function isDerived(d: ClassSym, cls: ClassSym): boolean {
+  let c: ClassSym | undefined = d;
+  while (c !== undefined) {
+    if (c === cls) return true;
+    c = c.base;
+  }
+  return false;
+}
+
+// Whether `this` occurs in stmts other than as the object of a property assignment `this.p = value`. A
+// nested function or class declaration counts as a use.
+function stmtsUseThis(stmts: Stmt[]): boolean {
+  for (const s of stmts) {
+    if (stmtUsesThis(s)) return true;
+  }
+  return false;
+}
+
+function stmtUsesThis(s: Stmt): boolean {
+  switch (s.kind) {
+    case "VarDecl":
+      return exprUsesThis(s.init);
+    case "FuncDecl":
+    case "ClassDecl":
+      return true;
+    case "TypeDecl":
+    case "Break":
+    case "Continue":
+    case "Empty":
+      return false;
+    case "ExprStmt":
+      return exprUsesThis(s.expr);
+    case "If":
+      return exprUsesThis(s.cond) || stmtUsesThis(s.then) || (s.else !== undefined && stmtUsesThis(s.else));
+    case "While":
+      return exprUsesThis(s.cond) || stmtUsesThis(s.body);
+    case "For": {
+      const init = s.init;
+      if (init !== undefined && (init.kind === "VarDecl" ? stmtUsesThis(init) : exprUsesThis(init))) {
+        return true;
+      }
+      if (s.cond !== undefined && exprUsesThis(s.cond)) return true;
+      if (s.update !== undefined && exprUsesThis(s.update)) return true;
+      return stmtUsesThis(s.body);
+    }
+    case "ForOf":
+      return exprUsesThis(s.iter) || stmtUsesThis(s.body);
+    case "Return":
+      return s.value !== undefined && exprUsesThis(s.value);
+    case "Throw":
+      return exprUsesThis(s.value);
+    case "Block":
+      return stmtsUseThis(s.body);
+    case "Switch":
+      if (exprUsesThis(s.disc)) return true;
+      for (const c of s.clauses) {
+        if ((c.test !== undefined && exprUsesThis(c.test)) || stmtsUseThis(c.body)) return true;
+      }
+      return false;
+  }
+}
+
+function exprsUseThis(es: Expr[]): boolean {
+  for (const e of es) {
+    if (exprUsesThis(e)) return true;
+  }
+  return false;
+}
+
+function exprUsesThis(e: Expr): boolean {
+  switch (e.kind) {
+    case "Num":
+    case "Null":
+    case "Str":
+    case "Bool":
+      return false;
+    case "Ident":
+      return e.name === "this";
+    case "Paren":
+      return exprUsesThis(e.expr);
+    case "ArrayLit":
+      return exprsUseThis(e.elems);
+    case "ObjectLit":
+      for (const p of e.props) {
+        if (exprUsesThis(p.value)) return true;
+      }
+      return false;
+    case "Unary":
+      return exprUsesThis(e.operand);
+    case "Update":
+      return exprUsesThis(e.target);
+    case "Binary":
+      return exprUsesThis(e.left) || exprUsesThis(e.right);
+    case "Assign": {
+      const t = e.target;
+      if (e.op === "=" && t.kind === "Member" && isThis(t.object)) return exprUsesThis(e.value);
+      return exprUsesThis(t) || exprUsesThis(e.value);
+    }
+    case "Call":
+      return exprUsesThis(e.callee) || exprsUseThis(e.args);
+    case "New":
+      return exprsUseThis(e.args);
+    case "Member":
+      return exprUsesThis(e.object);
+    case "Index":
+      return exprUsesThis(e.object) || exprUsesThis(e.index);
+    case "As":
+      return exprUsesThis(e.expr);
+    case "Cond":
+      return exprUsesThis(e.cond) || exprUsesThis(e.then) || exprUsesThis(e.else);
+    case "Arrow": {
+      const body = e.body;
+      const value = e.expr;
+      if (body !== undefined && stmtsUseThis(body)) return true;
+      return value !== undefined && exprUsesThis(value);
+    }
+  }
+}
+
 // A use of `this` other than a property access in a constructor
 export function checkThis(cx: Cx, env: Env, pos: number): void {
   const c = cx.ctor;
@@ -355,8 +494,9 @@ export function checkThis(cx: Cx, env: Env, pos: number): void {
     cx,
     pos,
     "'this' cannot be used here because property '" + p + "' is not definitely assigned (until every " +
-      "property is assigned, tsac allows 'this' only in property reads and writes, so that no other code " +
-      "can read a property that is still undefined)",
+      "property is assigned, tsac allows 'this' only in property reads and writes and in calls of methods " +
+      "that use 'this' only to assign its properties and that no derived class overrides, so that no other " +
+      "code can read a property that is still undefined)",
   );
 }
 

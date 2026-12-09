@@ -37,10 +37,18 @@ import {
   requireNumber,
 } from "./context.ts";
 import { invalidateAll, invalidateElements, invalidateMissingElements, invalidateProperty } from "./env.ts";
-import { checkExpr, checkValue } from "./expr.ts";
+import { checkExpr, checkObjectOf, checkValue } from "./expr.ts";
 import { checkMapMethod } from "./map.ts";
 import { holesAllowed } from "./access.ts";
-import { checkStaticCall, classNamed, classOf, findMethod, reportMisplacedSuper } from "./class.ts";
+import {
+  callableBeforeInit,
+  checkStaticCall,
+  classNamed,
+  classOf,
+  findMethod,
+  isThis,
+  reportMisplacedSuper,
+} from "./class.ts";
 import { lookup, namespaceMember } from "./names.ts";
 import { checkFnCall, onlyFn } from "./closure.ts";
 import { invarianceNote, resolveType } from "./resolve.ts";
@@ -566,7 +574,10 @@ function checkMethodCall(
   callee: Expr & { kind: "Member" },
   env: Env,
 ): Checked {
-  const obj = checkExpr(cx, callee.object, env, false);
+  const ctor = cx.ctor;
+  const obj = ctor !== undefined && isThis(callee.object) && callableBeforeInit(cx, ctor, callee.name)
+    ? checkObjectOf(cx, callee.object, env)
+    : checkExpr(cx, callee.object, env, false);
   if (failed(obj)) return errorResult();
   const recvErr = receiverError(obj);
   if (recvErr !== undefined) {

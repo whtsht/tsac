@@ -22,7 +22,7 @@ import { ClassDesc, FuncSym, repOfType, TExpr, VarSym } from "../tir.ts";
 import { findProp, ObjType, Type, typeEquals, UNDEFINED, union } from "../types.ts";
 import { acceptsUndefined, checkCallArgs, notEvaluatedMessage, recordCall, recordRead } from "./call.ts";
 import { Checked, ClassSym, Cx, Env, errorResult, NEVER, report, Scope, unparen } from "./context.ts";
-import { invalidateAll } from "./env.ts";
+import { invalidateCall } from "./env.ts";
 import { isImported, lookup, namespaceMember, newVarSym } from "./names.ts";
 import { layoutOf, newLayout, resolveType } from "./resolve.ts";
 
@@ -604,7 +604,7 @@ export function checkSuperCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): TE
     const self = lookup(cx, "this");
     if (self === undefined || self.k !== "var") return undefined;
     recordCall(cx, init, e.pos);
-    invalidateAll(cx, env);
+    invalidateCall(cx, env, init);
     const recv: TExpr[] = [{ k: "var", sym: self.sym }];
     out = { k: "call", fn: init, args: recv.concat(args) };
   }
@@ -712,7 +712,7 @@ export function checkStaticCall(
   recordCall(cx, fn, e.pos);
   const args = checkCallArgs(cx, e.args, e.pos, env, fn.params, fn.required);
   if (args === undefined) return errorResult();
-  invalidateAll(cx, env);
+  invalidateCall(cx, env, fn);
   return {
     e: { k: "call", fn: fn, args: args },
     ty: fn.ret === undefined ? NEVER : fn.ret,
@@ -739,7 +739,7 @@ export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, cls: ClassSym, 
     if (checked === undefined) return errorResult();
     args = checked;
     recordCall(cx, ctor, e.pos);
-    invalidateAll(cx, env);
+    invalidateCall(cx, env, ctor);
   }
   return {
     e: { k: "new", layout: layoutOf(cx, cls.obj), init: ctor, args: args },

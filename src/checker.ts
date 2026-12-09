@@ -17,8 +17,10 @@
 // tsc also narrows through a `const` whose initializer is a condition (`const c = x === 1; if (c)`
 // narrows x), but only references it considers constant: `const` variables, and parameters and `let`
 // variables that are never assigned. Whether a variable is assigned anywhere is known only after the
-// whole program is seen, so the checker runs twice: the first pass collects assigned variables, and the
-// variables that arrow functions assign, whose narrowings calls discard.
+// whole program is seen, so the checker runs more than once: the first pass collects assigned variables,
+// the variables that arrow functions assign, whose narrowings calls discard, and the properties and
+// elements that each function body writes. A call discards only the narrowings that the called function
+// can change (see invalidateCall), which the later passes know from the previous ones.
 //
 // The modules of a program are checked together. The top-level code of the modules runs in the order in
 // which JavaScript evaluates them (see evaluationOrder), which depends on the import declarations that
@@ -28,8 +30,8 @@ import { ClassDecl, FuncDecl, Stmt } from "./ast.ts";
 import { Diag } from "./diag.ts";
 import { evaluationOrder, Module } from "./modules.ts";
 import { FuncSym, TFunc, TProgram, TStmt, VarSym } from "./tir.ts";
-import { Cx, ModuleScope, report, Scope, TopCall } from "./checker/context.ts";
-import { newEnv } from "./checker/env.ts";
+import { Cx, ModuleScope, report, Scope, TopCall, Writes } from "./checker/context.ts";
+import { addWrites, newEnv, sameWrites, summarizeWrites } from "./checker/env.ts";
 import { declares, declaresAny, predeclare } from "./checker/names.ts";
 import {
   baseDeclared,
@@ -132,7 +134,20 @@ export function check(modules: Module[], diags: Diag[]): TProgram {
   const assigned = new Map<string, boolean>();
   const closureAssigned = new Map<string, boolean>();
   const allOrder = evaluationOrder(modules, all);
-  const first = checkProgram(modules, allOrder, allOrder.length, [], assigned, closureAssigned, 1).scopes;
+  const writes = new Map<string, Writes>();
+  const calls = new Map<string, Map<string, boolean>>();
+  const firstPass = checkProgram(
+    modules,
+    allOrder,
+    allOrder.length,
+    [],
+    assigned,
+    closureAssigned,
+    undefined,
+    1,
+  );
+  addPass(firstPass, writes, calls);
+  const first = firstPass.scopes;
   // TypeScript and Deno remove an import declaration none of whose names is referenced as a value, so
   // that it does not cause the module to be evaluated. A declaration without names is kept.
   const kept: boolean[][] = [];
@@ -158,7 +173,21 @@ export function check(modules: Module[], diags: Diag[]): TProgram {
   for (const i of allOrder) {
     if (!seen.has(i)) order.push(i);
   }
-  return checkProgram(modules, order, evaluated, diags, assigned, closureAssigned, 0).prog;
+  // A pass uses the writes that the previous passes found, which miss those of the code that was not
+  // checked because of an error. A pass without errors checks all code, so its result stands only if it
+  // finds no other writes. Otherwise the next pass uses them; the writes only grow, so the passes end.
+  let summaries = summarizeWrites(writes, calls);
+  while (true) {
+    const found: Diag[] = [];
+    const r = checkProgram(modules, order, evaluated, found, assigned, closureAssigned, summaries, 0);
+    addPass(r, writes, calls);
+    const next = summarizeWrites(writes, calls);
+    if (found.length > 0 || sameWrites(next, summaries)) {
+      for (const d of found) diags.push(d);
+      return r.prog;
+    }
+    summaries = next;
+  }
 }
 
 function enter(cx: Cx, scope: ModuleScope): void {
@@ -166,10 +195,33 @@ function enter(cx: Cx, scope: ModuleScope): void {
   cx.scope = scope.top;
 }
 
-// scopes holds the scopes of the modules by module index
+// scopes holds the scopes of the modules by module index; writes and calls are Cx.writes and Cx.calls at
+// the end of the pass
 interface PassResult {
   prog: TProgram;
   scopes: ModuleScope[];
+  writes: Map<string, Writes>;
+  calls: Map<string, string[]>;
+}
+
+// Adds the writes and calls that a pass found to those of the previous passes
+function addPass(r: PassResult, writes: Map<string, Writes>, calls: Map<string, Map<string, boolean>>): void {
+  for (const [f, w] of r.writes) {
+    let into = writes.get(f);
+    if (into === undefined) {
+      into = { all: false, props: new Map(), elems: false, missing: false };
+      writes.set(f, into);
+    }
+    addWrites(into, w);
+  }
+  for (const [f, callees] of r.calls) {
+    let into = calls.get(f);
+    if (into === undefined) {
+      into = new Map();
+      calls.set(f, into);
+    }
+    for (const g of callees) into.set(g, true);
+  }
 }
 
 // Checks the modules in the given order; the top-level code of the first `evaluated` of them forms the
@@ -181,6 +233,7 @@ function checkProgram(
   diags: Diag[],
   assigned: Map<string, boolean>,
   closureAssigned: Map<string, boolean>,
+  summaries: Map<string, Writes> | undefined,
   dry: number,
 ): PassResult {
   const scopes: ModuleScope[] = [];
@@ -196,7 +249,14 @@ function checkProgram(
   const funcs: TFunc[] = [];
   const globals: VarSym[] = [];
   const entry = scopes[0];
-  if (entry === undefined) return { prog: { funcs: funcs, main: main, globals: globals }, scopes: scopes };
+  if (entry === undefined) {
+    return {
+      prog: { funcs: funcs, main: main, globals: globals },
+      scopes: scopes,
+      writes: new Map(),
+      calls: new Map(),
+    };
+  }
   const cx: Cx = {
     diags: diags,
     dry: dry,
@@ -218,6 +278,8 @@ function checkProgram(
     nextObjId: 0,
     arrayDepth: 0,
     invalidations: 0,
+    writes: new Map(),
+    summaries: summaries,
     classes: new Map(),
     ctor: undefined,
     closures: [],
@@ -300,7 +362,12 @@ function checkProgram(
       if (b.k === "var" && b.sym.global && !scope.imports.has(name)) globals.push(b.sym);
     }
   }
-  return { prog: { funcs: funcs, main: main, globals: globals }, scopes: scopes };
+  return {
+    prog: { funcs: funcs, main: main, globals: globals },
+    scopes: scopes,
+    writes: cx.writes,
+    calls: cx.calls,
+  };
 }
 
 // Checks the import declarations of module i, records the imported names and registers the imported

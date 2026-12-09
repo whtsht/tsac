@@ -10,7 +10,8 @@
 // declared types.
 //
 // A call can run an arrow function that assigns variables declared outside of it, so the narrowings of
-// these variables are discarded at calls (see invalidateAll).
+// these variables are discarded at the calls that can run an arrow function (see invalidateAll and
+// invalidateCall).
 
 import { Expr, TypeNode } from "../ast.ts";
 import { FnMember, FuncSym, repOfType, TExpr, TStmt, VarSym } from "../tir.ts";

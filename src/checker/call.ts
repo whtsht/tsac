@@ -36,7 +36,13 @@ import {
   report,
   requireNumber,
 } from "./context.ts";
-import { invalidateAll, invalidateElements, invalidateMissingElements, invalidateProperty } from "./env.ts";
+import {
+  invalidateAll,
+  invalidateCall,
+  invalidateElements,
+  invalidateMissingElements,
+  invalidateProperty,
+} from "./env.ts";
 import { checkExpr, checkObjectOf, checkValue } from "./expr.ts";
 import { checkMapMethod } from "./map.ts";
 import { holesAllowed, memberOf } from "./access.ts";
@@ -157,7 +163,7 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
   recordCall(cx, fn, e.pos);
   const args = checkCallArgs(cx, e.args, e.pos, env, fn.params, fn.required);
   if (args === undefined) return errorResult();
-  invalidateAll(cx, env);
+  invalidateCall(cx, env, fn);
   return {
     e: { k: "call", fn: fn, args: args },
     ty: fn.ret === undefined ? NEVER : fn.ret,
@@ -255,7 +261,7 @@ function checkClassMethodCall(
   recordCall(cx, fn, e.pos);
   const args = checkCallArgs(cx, e.args, e.pos, env, fn.params.slice(1), fn.required - 1);
   if (args === undefined) return errorResult();
-  invalidateAll(cx, env);
+  invalidateCall(cx, env, fn);
   return {
     e: { k: "method", fn: fn, args: [obj.e].concat(args) },
     ty: fn.ret === undefined ? NEVER : fn.ret,

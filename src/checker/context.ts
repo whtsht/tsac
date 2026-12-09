@@ -60,8 +60,8 @@ export interface Env {
   dead: boolean;
   // Narrowed types of references (keys: see Ref); a missing entry means the declared type. Unlike
   // tsc's, the narrowings of references below a property are discarded where they may change: at calls
-  // to user-defined functions (all property and element references) and at writes to a property (all
-  // references through a property of that name, which may be the same object).
+  // (the references that the called function can change, see invalidateCall) and at writes to a property
+  // (all references through a property of that name, which may be the same object).
   vars: Map<string, Type>;
 }
 
@@ -100,7 +100,8 @@ export interface Cx {
   assigned: Map<string, boolean>;
   closureAssigned: Map<string, boolean>;
   // The keys in Env.vars of the variables whose declaration positions are in closureAssigned. A call can
-  // run such an arrow function, so their narrowings are discarded at calls (see invalidateAll).
+  // run such an arrow function, so their narrowings are discarded at the calls that can run an arrow
+  // function (see invalidateAll and invalidateCall).
   sharedKeys: Map<string, boolean>;
   // Object types whose properties are not resolved yet (see resolveType)
   pending: PendingObj[];
@@ -109,6 +110,13 @@ export interface Cx {
   arrayDepth: number;
   // Number of invalidations of narrowings (see invalidateAll) checked so far
   invalidations: number;
+  // The writes of each function body checked in this pass, by C name (FuncSym.cname), not including
+  // those of the functions it calls. The writes of an arrow function's body are counted in the function
+  // that contains it.
+  writes: Map<string, Writes>;
+  // The writes of each function including those of the functions it can call, computed from the
+  // previous passes (see summarizeWrites); undefined in the first pass, where a call can write anything
+  summaries: Map<string, Writes> | undefined;
   // Classes by the id of their instance types
   classes: Map<number, ClassSym>;
   // The class whose constructor is being checked. Until every property is assigned, `this` is only used
@@ -118,6 +126,17 @@ export interface Cx {
   closures: ClosureCtx[];
   // Number of arrow functions checked so far, which numbers their C functions
   arrows: number;
+}
+
+// The narrowed references that running a function can change. A function that calls a function value
+// (all) can run any arrow function. Properties are named rather than identified by object, since another
+// reference may name the same object. elems means that it can write or remove an element of some array,
+// and missing that it can append one, which changes only element references that may be missing.
+export interface Writes {
+  all: boolean;
+  props: Map<string, boolean>;
+  elems: boolean;
+  missing: boolean;
 }
 
 // An arrow function whose body is being checked. scope holds its parameters; a reference from the body to

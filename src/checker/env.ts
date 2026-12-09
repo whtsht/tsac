@@ -3,7 +3,7 @@
 
 import { Expr } from "../ast.ts";
 import { numberToString } from "../sys.ts";
-import { repOfType, VarSym } from "../tir.ts";
+import { FuncSym, repOfType, VarSym } from "../tir.ts";
 import {
   applyNarrow,
   assignable,
@@ -22,7 +22,7 @@ import {
   UNDEFINED,
   union,
 } from "../types.ts";
-import { ALIAS_LEVELS, Cx, Env, NEVER, NO_NARROWING } from "./context.ts";
+import { ALIAS_LEVELS, Cx, Env, NEVER, NO_NARROWING, Writes } from "./context.ts";
 import { isConstantName, lookup } from "./names.ts";
 
 export function newEnv(): Env {
@@ -206,19 +206,63 @@ function isChangedByCalls(key: string): boolean {
   return key.includes(".") || key.includes("[");
 }
 
-// A call to a user-defined function can write any property of any object, remove elements of any
-// array, and run an arrow function that assigns variables it does not declare. tsc keeps the narrowings
-// of these variables, although the call can change their values.
+// The writes recorded for the function whose body is being checked; undefined in the top-level code,
+// whose writes no call runs
+function currentWrites(cx: Cx): Writes | undefined {
+  const f = cx.func;
+  if (f === undefined) return undefined;
+  const w = cx.writes.get(f);
+  if (w !== undefined) return w;
+  const created: Writes = { all: false, props: new Map(), elems: false, missing: false };
+  cx.writes.set(f, created);
+  return created;
+}
+
+// A call of a function value can write any property of any object, remove elements of any array, and
+// run an arrow function that assigns variables it does not declare. tsc keeps the narrowings of these
+// variables, although the call can change their values.
 export function invalidateAll(cx: Cx, env: Env): void {
   cx.invalidations += 1;
+  const w = currentWrites(cx);
+  if (w !== undefined) w.all = true;
+  dropAll(cx, env);
+}
+
+function dropAll(cx: Cx, env: Env): void {
   for (const k of env.vars.keys()) {
     if (isChangedByCalls(k) || cx.sharedKeys.has(k)) env.vars.delete(k);
   }
 }
 
+// A call of the user-defined function fn: the narrowings that its writes and those of the functions it
+// can call may change are discarded. In the first pass, where the writes are not known, all of them are.
+export function invalidateCall(cx: Cx, env: Env, fn: FuncSym): void {
+  cx.invalidations += 1;
+  const summaries = cx.summaries;
+  if (summaries === undefined) {
+    dropAll(cx, env);
+    return;
+  }
+  const w = summaries.get(fn.cname);
+  if (w === undefined) return;
+  if (w.all) {
+    dropAll(cx, env);
+    return;
+  }
+  for (const name of w.props.keys()) dropProperty(env, name);
+  if (w.elems) dropElements(env);
+  else if (w.missing) dropMissingElements(env);
+}
+
 // pop removes the last element of some array: every element reference may name that element
 export function invalidateElements(cx: Cx, env: Env): void {
   cx.invalidations += 1;
+  const w = currentWrites(cx);
+  if (w !== undefined) w.elems = true;
+  dropElements(env);
+}
+
+function dropElements(env: Env): void {
   for (const k of env.vars.keys()) {
     if (k.includes("[")) env.vars.delete(k);
   }
@@ -229,6 +273,12 @@ export function invalidateElements(cx: Cx, env: Env): void {
 // exist, which push does not change.
 export function invalidateMissingElements(cx: Cx, env: Env): void {
   cx.invalidations += 1;
+  const w = currentWrites(cx);
+  if (w !== undefined) w.missing = true;
+  dropMissingElements(env);
+}
+
+function dropMissingElements(env: Env): void {
   for (const [k, t] of env.vars) {
     if (k.charAt(k.length - 1) === "]" && (hasMember(t, "undef") || hasMember(t, "unknown"))) {
       env.vars.delete(k);
@@ -237,10 +287,17 @@ export function invalidateMissingElements(cx: Cx, env: Env): void {
 }
 
 // A write to the property `name` of some object: every reference through a property of that name may
-// reach the same object. Keys join property names with "." and element names with "["; property names
-// are identifiers, so the name ends where the next access starts.
+// reach the same object.
 export function invalidateProperty(cx: Cx, env: Env, name: string): void {
   cx.invalidations += 1;
+  const w = currentWrites(cx);
+  if (w !== undefined) w.props.set(name, true);
+  dropProperty(env, name);
+}
+
+// Keys join property names with "." and element names with "["; property names are identifiers, so the
+// name ends where the next access starts.
+function dropProperty(env: Env, name: string): void {
   const part = "." + name;
   for (const k of env.vars.keys()) {
     let at = k.indexOf(part);
@@ -253,6 +310,76 @@ export function invalidateProperty(cx: Cx, env: Env, name: string): void {
       at = k.indexOf(part, at + 1);
     }
   }
+}
+
+// The writes of each function including those of the functions it can call (calls, by C name, including
+// the overriding methods that a call of a method can run), from the writes of the function bodies
+export function summarizeWrites(
+  writes: Map<string, Writes>,
+  calls: Map<string, Map<string, boolean>>,
+): Map<string, Writes> {
+  const out = new Map<string, Writes>();
+  for (const [f, w] of writes) out.set(f, copyWrites(w));
+  for (const f of calls.keys()) {
+    if (!out.has(f)) out.set(f, { all: false, props: new Map(), elems: false, missing: false });
+  }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [f, callees] of calls) {
+      const w = out.get(f);
+      if (w === undefined) continue;
+      for (const g of callees.keys()) {
+        const v = out.get(g);
+        if (v !== undefined && addWrites(w, v)) changed = true;
+      }
+    }
+  }
+  return out;
+}
+
+// Whether two results of summarizeWrites are equal, given that each function's writes in a include
+// those in b
+export function sameWrites(a: Map<string, Writes>, b: Map<string, Writes>): boolean {
+  for (const [f, w] of a) {
+    const v = b.get(f);
+    if (v === undefined) {
+      if (w.all || w.elems || w.missing || w.props.size > 0) return false;
+      continue;
+    }
+    if (w.all !== v.all || w.elems !== v.elems || w.missing !== v.missing) return false;
+    if (w.props.size !== v.props.size) return false;
+  }
+  return true;
+}
+
+function copyWrites(w: Writes): Writes {
+  const props = new Map<string, boolean>();
+  for (const name of w.props.keys()) props.set(name, true);
+  return { all: w.all, props: props, elems: w.elems, missing: w.missing };
+}
+
+// Adds the writes `from` to `into`; true if `into` changed
+export function addWrites(into: Writes, from: Writes): boolean {
+  let changed = false;
+  if (from.all && !into.all) {
+    into.all = true;
+    changed = true;
+  }
+  if (from.elems && !into.elems) {
+    into.elems = true;
+    changed = true;
+  }
+  if (from.missing && !into.missing) {
+    into.missing = true;
+    changed = true;
+  }
+  for (const name of from.props.keys()) {
+    if (into.props.has(name)) continue;
+    into.props.set(name, true);
+    changed = true;
+  }
+  return changed;
 }
 
 // The expression whose reference a condition narrows: tsc looks through parentheses and through

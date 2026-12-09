@@ -1,6 +1,5 @@
 // Calls of generic functions and methods and `new` of generic classes infer their type arguments from
-// the arguments. tsac does not create instances with concrete type arguments yet, so this program only
-// declares them.
+// the arguments. This program creates no instances, so only the generic bodies are checked.
 interface CustomHash {
   customHash(): number;
 }

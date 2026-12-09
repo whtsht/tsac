@@ -19,7 +19,7 @@
 
 import { ClassDecl, Expr, Method, Param, Stmt, TypeNode } from "../ast.ts";
 import { ClassDesc, FuncSym, repOfType, TExpr, VarSym } from "../tir.ts";
-import { findProp, ObjType, Type, typeEquals, UNDEFINED, union } from "../types.ts";
+import { findProp, ObjType, Type, typeEquals, typeToString, UNDEFINED, union } from "../types.ts";
 import {
   acceptsUndefined,
   checkCallArgs,
@@ -29,15 +29,29 @@ import {
   recordCall,
   recordRead,
 } from "./call.ts";
-import { Checked, ClassSym, Cx, Env, errorResult, NEVER, report, Scope, unparen } from "./context.ts";
+import {
+  Checked,
+  ClassSym,
+  Cx,
+  Env,
+  errorResult,
+  GenericSrc,
+  ModuleScope,
+  NEVER,
+  report,
+  Scope,
+  unparen,
+} from "./context.ts";
 import { invalidateCall } from "./env.ts";
 import { isImported, lookup, namespaceMember, newVarSym } from "./names.ts";
 import {
   declareTypeParams,
   layoutOf,
+  mentionsParam,
   newLayout,
   resolveType,
   substitute,
+  typeKey,
   typeParamScope,
 } from "./resolve.ts";
 
@@ -119,35 +133,70 @@ export function classSymOf(cx: Cx, o: ObjType): ClassSym | undefined {
 // The class of the instance type obj of the generic class g: the methods and the constructor of g with
 // their types resolved with the type parameters of g standing for the type arguments of obj. Its
 // functions share the C names of those of g, whose bodies are checked for every type argument.
+//
+// An instance whose type arguments have type parameters is used only in generic code, which is not
+// emitted, so its functions share the C names of those of g. The other instances have their own C
+// functions, whose bodies are checked with the type parameters standing for the type arguments, and
+// their own layouts and vtables.
 function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
   const savedMod = cx.mod;
   const savedParams = cx.typeParams;
   cx.mod = g.mod;
   const bindings = new Map<string, Type>();
+  let concrete = true;
   for (let i = 0; i < g.typeParams.length; i++) {
     const p = g.typeParams[i];
     const a = obj.typeArgs[i];
-    if (p !== undefined && a !== undefined) bindings.set(p.name, a);
+    if (p === undefined || a === undefined) continue;
+    bindings.set(p.name, a);
+    if (mentionsParam(a)) concrete = false;
   }
+  const prefix = concrete ? g.cname + "_" + mangle(obj.typeArgs) : g.cname;
   cx.typeParams = bindings;
   const self: Type = [{ k: "obj", obj: obj }];
   const base = obj.base === undefined ? undefined : classSymOf(cx, obj.base);
   const methods = new Map<string, FuncSym>();
+  let vtable: FuncSym[] = base === undefined ? [] : base.desc.vtable.slice();
   for (const f of g.decl.methods) {
     const gf = g.methods.get(f.name);
     if (gf === undefined) continue;
     const own = declareTypeParams(cx, f.typeParams, bindings);
-    const fn = newFuncSym(cx, gf.name, f.params, f.ret, gf.cname, self, f.pos);
+    const fn = newFuncSym(cx, gf.name, f.params, f.ret, prefix + "_m_" + f.name, self, f.pos);
     cx.typeParams = bindings;
     fn.typeParams = own;
-    fn.vslot = gf.vslot;
     methods.set(f.name, fn);
+    if (!concrete) {
+      fn.vslot = gf.vslot;
+      continue;
+    }
+    if (own.length > 0) {
+      cx.generics.set(fn.cname, genericSrc(f, bindings, g.mod, self));
+      continue;
+    }
+    const slot = gf.vslot;
+    if (slot === undefined) continue;
+    const overridden = slot.root === gf || base === undefined ? undefined : findMethod(base, f.name);
+    const root = overridden === undefined || overridden.vslot === undefined ? fn : overridden.vslot.root;
+    fn.vslot = { index: slot.index, root: root };
+    if (slot.index === vtable.length) vtable.push(fn);
+    else {
+      const next: FuncSym[] = [];
+      for (const v of vtable) next.push(next.length === slot.index ? fn : v);
+      vtable = next;
+    }
+    if (overridden !== undefined) addCall(cx, overridden.cname, fn.cname);
   }
   const decl = g.decl.ctor;
   const gc = g.ctor;
   const ctor = decl === undefined || gc === undefined
     ? undefined
-    : newFuncSym(cx, gc.name, decl.params, undefined, gc.cname, self, decl.pos);
+    : newFuncSym(cx, gc.name, decl.params, undefined, prefix + "_new", self, decl.pos);
+  let desc = g.desc;
+  if (concrete) {
+    const layout = newLayout(obj, "class " + typeToString(self) + " #" + obj.id + " ");
+    desc = { name: g.name, base: base === undefined ? undefined : base.desc, layout: layout, vtable: vtable };
+    layout.cls = desc;
+  }
   const cls: ClassSym = {
     name: g.name,
     obj: obj,
@@ -157,17 +206,123 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
     init: ctor !== undefined ? ctor : base === undefined ? undefined : base.init,
     methods: methods,
     statics: g.statics,
-    desc: g.desc,
+    desc: desc,
     sym: g.sym,
     escape: undefined,
     typeParams: [],
     mod: g.mod,
     generic: g,
+    cname: prefix,
   };
   cx.classes.set(obj.id, cls);
+  if (concrete) {
+    const name = typeToString(self);
+    if (ctor !== undefined && decl !== undefined) {
+      cx.instanceBodies.push({
+        fn: ctor,
+        body: decl.body,
+        pos: decl.pos,
+        bindings: bindings,
+        mod: g.mod,
+        ctor: cls,
+        name: name,
+      });
+    }
+    for (const f of g.decl.methods) {
+      const fn = methods.get(f.name);
+      if (fn === undefined || fn.typeParams.length > 0) continue;
+      cx.instanceBodies.push({
+        fn: fn,
+        body: f.body,
+        pos: f.pos,
+        bindings: bindings,
+        mod: g.mod,
+        ctor: undefined,
+        name: name,
+      });
+    }
+  }
   cx.mod = savedMod;
   cx.typeParams = savedParams;
   return cls;
+}
+
+// The declaration of a generic function or method, which instantiateFn instantiates
+export function genericSrc(
+  f: Method,
+  bindings: Map<string, Type>,
+  mod: ModuleScope,
+  self: Type | undefined,
+): GenericSrc {
+  return { params: f.params, ret: f.ret, body: f.body, pos: f.pos, bindings: bindings, mod: mod, self: self };
+}
+
+// The instance of the generic function or method fn for the type arguments in map (by the ids of the
+// type parameters of fn), none of which has type parameters. The body of a new instance is checked later.
+export function instantiateFn(cx: Cx, fn: FuncSym, map: Map<number, Type>): FuncSym | undefined {
+  const args: Type[] = [];
+  const keys: string[] = [];
+  for (const tp of fn.typeParams) {
+    const a = map.get(tp.id);
+    if (a === undefined) return undefined;
+    args.push(a);
+    keys.push(typeKey(a));
+  }
+  const key = fn.cname + "<" + keys.join(",") + ">";
+  const known = cx.fnInstances.get(key);
+  if (known !== undefined) return known;
+  const src = cx.generics.get(fn.cname);
+  if (src === undefined) return undefined;
+  const bindings = new Map<string, Type>(src.bindings);
+  for (let i = 0; i < fn.typeParams.length; i++) {
+    const tp = fn.typeParams[i];
+    const a = args[i];
+    if (tp !== undefined && a !== undefined) bindings.set(tp.name, a);
+  }
+  const savedMod = cx.mod;
+  const savedParams = cx.typeParams;
+  cx.mod = src.mod;
+  cx.typeParams = bindings;
+  const inst = newFuncSym(cx, fn.name, src.params, src.ret, fn.cname + "_" + mangle(args), src.self, src.pos);
+  cx.mod = savedMod;
+  cx.typeParams = savedParams;
+  cx.fnInstances.set(key, inst);
+  const names: string[] = [];
+  for (const a of args) names.push(typeToString(a));
+  cx.instanceBodies.push({
+    fn: inst,
+    body: src.body,
+    pos: src.pos,
+    bindings: bindings,
+    mod: src.mod,
+    ctor: undefined,
+    name: fn.name + "<" + names.join(", ") + ">",
+  });
+  return inst;
+}
+
+// A part of a C name that differs for type arguments with different names; characters other than
+// letters and digits are written as _ and their character codes
+// shortcut: classes of the same name in different modules give the same C names, which the C compiler
+// rejects as redefinitions; include the module of a class when a program needs both.
+function mangle(args: Type[]): string {
+  const names: string[] = [];
+  for (const a of args) names.push(typeToString(a));
+  const s = names.join(",");
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    // a-z, A-Z and 0-9
+    if ((c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57)) out += s.slice(i, i + 1);
+    else out += "_" + c + "_";
+  }
+  return out;
+}
+
+function addCall(cx: Cx, from: string, to: string): void {
+  const calls = cx.calls.get(from);
+  if (calls === undefined) cx.calls.set(from, [to]);
+  else calls.push(to);
 }
 
 // Declares the class c of the current module after its type and its base class are resolved; cname
@@ -216,6 +371,14 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
     methods.set(f.name, fn);
     const overridden = base === undefined ? undefined : findMethod(base, f.name);
     checkOverrideModifier(cx, c, f, base, overridden !== undefined);
+    // A generic method is called directly by its instances, so it has no vtable slot
+    if (own.length > 0 || (overridden !== undefined && overridden.typeParams.length > 0)) {
+      if (overridden !== undefined) {
+        report(cx, f.pos, "overriding a generic method or with a generic method is not supported yet");
+      }
+      cx.generics.set(fn.cname, genericSrc(f, classScope, cx.mod, self));
+      continue;
+    }
     const slot = overridden === undefined ? undefined : overridden.vslot;
     if (overridden === undefined || slot === undefined) {
       fn.vslot = { index: vtable.length, root: fn };
@@ -228,9 +391,7 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
     for (const g of vtable) next.push(next.length === slot.index ? fn : g);
     vtable = next;
     // A call of the overridden method can run this one (see checkTopLevelCalls)
-    const calls = cx.calls.get(overridden.cname);
-    if (calls === undefined) cx.calls.set(overridden.cname, [fn.cname]);
-    else calls.push(fn.cname);
+    addCall(cx, overridden.cname, fn.cname);
   }
   const statics = new Map<string, FuncSym>();
   for (const f of c.statics) {
@@ -261,6 +422,7 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
     cx.typeParams = classScope;
     fn.typeParams = own;
     statics.set(f.name, fn);
+    if (own.length > 0) cx.generics.set(fn.cname, genericSrc(f, new Map(), cx.mod, undefined));
     const hidden = base === undefined ? undefined : findStatic(base, f.name);
     checkOverrideModifier(cx, c, f, base, hidden !== undefined);
     if (hidden !== undefined) checkOverride(cx, fn, hidden, 0, f.pos);
@@ -292,6 +454,7 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
     typeParams: classParams,
     mod: cx.mod,
     generic: undefined,
+    cname: cname,
   };
   cx.typeParams = new Map();
   cx.classes.set(obj.id, cls);

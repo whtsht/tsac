@@ -29,7 +29,7 @@ import {
   UNKNOWN,
 } from "../types.ts";
 import { Cx, NEVER, PendingObj, report, TypeEntry } from "./context.ts";
-import { classSymOf } from "./class.ts";
+import { classSymOf, findMethod } from "./class.ts";
 import { declares } from "./names.ts";
 
 // Names that tsc does not allow as interface or type alias names
@@ -299,19 +299,19 @@ function typeArgsApplied(
 // parameters standing for args, and its base class is an instance type in the same way.
 function classInstanceType(cx: Cx, entry: TypeEntry, own: ObjType, args: Type[], pos: number): Type {
   let isOwn = true;
-  let mentions = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     const p = entry.params[i];
     if (a === undefined || p === undefined) continue;
     const m = a[0];
     if (a.length !== 1 || m === undefined || m.k !== "param" || m.param !== p) isOwn = false;
-    if (mentionsParam(a)) mentions = true;
   }
   if (isOwn) return [{ k: "obj", obj: own }];
-  if (!mentions) {
-    report(cx, pos, CONCRETE_TYPE_ARGS);
-    return [{ k: "obj", obj: own }];
+  let depth = 0;
+  for (const a of args) depth = Math.max(depth, typeDepth(a));
+  if (depth > MAX_INSTANCE_DEPTH) {
+    report(cx, pos, "Type instantiation is excessively deep and possibly infinite.");
+    return NEVER;
   }
   const keys: string[] = [];
   for (const a of args) keys.push(typeKey(a));
@@ -350,14 +350,8 @@ function classInstanceType(cx: Cx, entry: TypeEntry, own: ObjType, args: Type[],
     const a = args[i];
     const c = tp === undefined ? undefined : tp.constraint;
     if (c === undefined || a === undefined) continue;
-    const ct = resolveTypeNode(cx, c);
-    if (!assignable(a, ct)) {
-      report(
-        cx,
-        pos,
-        "Type '" + typeToString(a) + "' does not satisfy the constraint '" + typeToString(ct) + "'.",
-      );
-    }
+    // Whether a class satisfies the constraint depends on its methods, which are known once it is declared
+    cx.constraints.push({ arg: a, constraint: resolveTypeNode(cx, c), pos: pos });
   }
   if (entry.base !== undefined) obj.base = resolveBase(cx, obj, entry.base);
   cx.mod = saved;
@@ -365,7 +359,77 @@ function classInstanceType(cx: Cx, entry: TypeEntry, own: ObjType, args: Type[],
   return [{ k: "obj", obj: obj }];
 }
 
-export const CONCRETE_TYPE_ARGS = "type arguments without type parameters are not supported yet";
+export function checkConstraints(cx: Cx): void {
+  for (const c of cx.constraints) {
+    if (satisfies(cx, c.arg, c.constraint)) continue;
+    report(
+      cx,
+      c.pos,
+      "Type '" + typeToString(c.arg) + "' does not satisfy the constraint '" + typeToString(c.constraint) +
+        "'.",
+    );
+  }
+}
+
+// Whether type argument t satisfies constraint c. As in tsc, an instance of a class satisfies an object
+// type whose members it has, although tsac does not assign class instances to object types (classes are
+// compared by name). A method satisfies a method signature with the same parameter types and return type.
+export function satisfies(cx: Cx, t: Type, c: Type): boolean {
+  for (const m of t) {
+    if (assignable([m], c)) continue;
+    if (m.k !== "obj" || !m.obj.nominal) return false;
+    let found = false;
+    for (const x of c) {
+      if (x.k === "obj" && !x.obj.nominal && hasMembers(cx, m.obj, x.obj)) found = true;
+    }
+    if (!found) return false;
+  }
+  return true;
+}
+
+function hasMembers(cx: Cx, o: ObjType, shape: ObjType): boolean {
+  const cls = classSymOf(cx, o);
+  for (const p of shape.props) {
+    const own = findProp(o, p.name);
+    if (own !== undefined) {
+      if (!typeEquals(own.type, p.type)) return false;
+      continue;
+    }
+    const fn = cls === undefined ? undefined : findMethod(cls, p.name);
+    const sig = p.type[0];
+    if (fn === undefined || p.type.length !== 1 || sig === undefined || sig.k !== "fn") return false;
+    if (fn.params.length - 1 !== sig.params.length) return false;
+    for (let i = 0; i < sig.params.length; i++) {
+      const q = fn.params[i + 1];
+      const s = sig.params[i];
+      if (q === undefined || s === undefined || !typeEquals(q.declared, s.type)) return false;
+    }
+    const r = fn.ret;
+    const s = sig.ret;
+    if (r === undefined || s === undefined ? r !== s : !typeEquals(r, s)) return false;
+  }
+  return true;
+}
+
+// The nesting of type arguments beyond which instantiation stops, which ends the instantiation of
+// generic code that creates instances with ever larger type arguments
+const MAX_INSTANCE_DEPTH = 20;
+
+export function typeDepth(t: Type): number {
+  let d = 0;
+  for (const m of t) {
+    if (m.k === "arr") d = Math.max(d, 1 + typeDepth(m.elem));
+    if (m.k === "map") d = Math.max(d, 1 + typeDepth(m.key), 1 + typeDepth(m.value));
+    if (m.k === "fn") {
+      for (const p of m.params) d = Math.max(d, 1 + typeDepth(p.type));
+      if (m.ret !== undefined) d = Math.max(d, 1 + typeDepth(m.ret));
+    }
+    if (m.k === "obj") {
+      for (const a of m.obj.typeArgs) d = Math.max(d, 1 + typeDepth(a));
+    }
+  }
+  return d;
+}
 
 // t with the type parameters in map (by id) replaced by their types. An instance type of a generic class
 // is replaced by the instance type with the replaced type arguments.
@@ -431,7 +495,7 @@ export function mentionsParam(t: Type): boolean {
 }
 
 // A key that tells types apart within one pass: type parameters and object types by their ids
-function typeKey(t: Type): string {
+export function typeKey(t: Type): string {
   const parts: string[] = [];
   for (const m of t) {
     if (m.k === "param") parts.push("P" + m.param.id);

@@ -49,13 +49,14 @@ import {
 import { checkExpr, checkObjectOf, checkValue } from "./expr.ts";
 import { checkMapMethod } from "./map.ts";
 import { holesAllowed, memberOf, withConstraints } from "./access.ts";
-import { CONCRETE_TYPE_ARGS, mentionsParam, substitute } from "./resolve.ts";
+import { mentionsParam, satisfies, substitute } from "./resolve.ts";
 import {
   callableBeforeInit,
   checkStaticCall,
   classNamed,
   classOf,
   findMethod,
+  instantiateFn,
   isThis,
   reportMisplacedSuper,
 } from "./class.ts";
@@ -200,7 +201,9 @@ export function inferCall(
     const a = argExprs[i];
     const p = params[i];
     if (a === undefined || p === undefined) break;
-    checked.push(contextSensitive(a) ? undefined : checkValue(cx, a, env, p.declared));
+    // A literal is not checked against the type parameters, whose types are not known yet
+    const expected = mentionsParam(p.declared) ? undefined : p.declared;
+    checked.push(contextSensitive(a) ? undefined : checkValue(cx, a, env, expected));
   }
   const map = new Map<number, Type>();
   const names = new Map<number, string>();
@@ -222,14 +225,10 @@ export function inferCall(
       );
       return undefined;
     }
-    if (!mentionsParam(t)) {
-      report(cx, pos, CONCRETE_TYPE_ARGS);
-      return undefined;
-    }
     const c = tp.constraint;
     if (c === undefined) continue;
     const ct = substitute(cx, c, map, pos);
-    if (!assignable(t, ct)) {
+    if (!satisfies(cx, t, ct)) {
       report(
         cx,
         pos,
@@ -341,16 +340,22 @@ export function checkGenericCall(
   env: Env,
   recv: TExpr | undefined,
 ): Checked {
-  recordCall(cx, fn, e.pos);
   const params = recv === undefined ? fn.params : fn.params.slice(1);
   const required = recv === undefined ? fn.required : fn.required - 1;
   const r = inferCall(cx, fn.typeParams, e.args, e.pos, env, params, required);
   if (r === undefined) return errorResult();
-  invalidateCall(cx, env, fn);
+  let concrete = true;
+  for (const t of r.map.values()) {
+    if (mentionsParam(t)) concrete = false;
+  }
+  // In generic code, which is not emitted, the call refers to the generic function
+  const inst = concrete ? instantiateFn(cx, fn, r.map) : fn;
+  if (inst === undefined) return errorResult();
+  recordCall(cx, inst, e.pos);
+  invalidateCall(cx, env, inst);
   const ret = fn.ret === undefined ? undefined : substitute(cx, fn.ret, r.map, e.pos);
-  const out: TExpr = recv === undefined
-    ? { k: "call", fn: fn, args: r.args }
-    : { k: "method", fn: fn, args: [recv].concat(r.args) };
+  // A generic method has no vtable slot, so a call of it is direct
+  const out: TExpr = { k: "call", fn: inst, args: recv === undefined ? r.args : [recv].concat(r.args) };
   return { e: out, ty: ret === undefined ? NEVER : ret, rep: repOfType(ret) };
 }
 

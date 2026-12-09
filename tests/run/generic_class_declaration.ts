@@ -1,5 +1,5 @@
 // The bodies of generic classes are checked with their type parameters standing for every type argument.
-// tsac does not create instances with concrete type arguments yet, so this program only declares them.
+// This program creates no instances, so only the generic bodies are checked.
 interface CustomHash {
   customHash(): number;
 }

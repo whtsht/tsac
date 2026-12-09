@@ -1,7 +1,7 @@
 // State of the checker shared by its modules: the checker context, environments, results of
 // checking expressions, and diagnostics.
 
-import { ClassDecl, Expr, Stmt, TypeDecl, TypeNode } from "../ast.ts";
+import { ClassDecl, Expr, Param, Stmt, TypeDecl, TypeNode } from "../ast.ts";
 import { Diag } from "../diag.ts";
 import { ClassDesc, FuncSym, Rep, repOfType, TExpr, VarSym } from "../tir.ts";
 import { hasMember, isNumberType, Narrowing, ObjType, Type, TypeParamInfo, typeToString } from "../types.ts";
@@ -41,6 +41,33 @@ export interface ClassSym {
   // For an instance of a generic class with type arguments other than its own type parameters: the
   // generic class, which holds the declaration, the statics and the facts its body check finds
   generic: ClassSym | undefined;
+  // The prefix of the C names of its functions
+  cname: string;
+}
+
+// A generic function or method that is instantiated for type arguments without type parameters:
+// its declaration, the types of the type parameters of its class (bindings, empty for a function and a
+// static method), its module and, for a method, the instance type of its class
+export interface GenericSrc {
+  params: Param[];
+  ret: TypeNode | undefined;
+  body: Stmt[];
+  pos: number;
+  bindings: Map<string, Type>;
+  mod: ModuleScope;
+  self: Type | undefined;
+}
+
+// A body of an instance of a generic function or class that is checked with the type parameters
+// standing for the types in bindings; ctor is the class of a constructor
+export interface InstanceBody {
+  fn: FuncSym;
+  body: Stmt[];
+  pos: number;
+  bindings: Map<string, Type>;
+  mod: ModuleScope;
+  ctor: ClassSym | undefined;
+  name: string;
 }
 
 // A scope; the scope without a parent is the top-level scope of a module, which also holds the
@@ -137,6 +164,15 @@ export interface Cx {
   closures: ClosureCtx[];
   // Number of arrow functions checked so far, which numbers their C functions
   arrows: number;
+  // The generic functions and methods by C name, the instances of generic functions and methods by
+  // the C name of the generic one and the key of the type arguments, and the instance bodies to check
+  generics: Map<string, GenericSrc>;
+  fnInstances: Map<string, FuncSym>;
+  instanceBodies: InstanceBody[];
+  // The name of the instance whose body is being checked
+  instance: string | undefined;
+  // The type arguments of generic classes and the constraints they must satisfy, checked at the end
+  constraints: { arg: Type; constraint: Type; pos: number }[];
 }
 
 // The narrowed references that running a function can change. A function that calls a function value
@@ -221,7 +257,17 @@ export const NO_NARROWING: Narrowing = { k: "none" };
 export const ALIAS_LEVELS = 5;
 
 export function report(cx: Cx, pos: number, message: string): void {
-  if (cx.dry === 0) cx.diags.push({ pos: pos, message: message });
+  if (cx.dry !== 0) return;
+  const inst = cx.instance;
+  if (inst === undefined) {
+    cx.diags.push({ pos: pos, message: message });
+    return;
+  }
+  // The check of the generic body reports the errors that do not depend on the type arguments
+  for (const d of cx.diags) {
+    if (d.pos === pos) return;
+  }
+  cx.diags.push({ pos: pos, message: message + " (in the instance '" + inst + "')" });
 }
 
 export function errorResult(): Checked {

@@ -1,5 +1,5 @@
 // The body of a generic function is checked with its type parameters standing for every type argument.
-// tsac does not call generic functions yet, so this program only declares them.
+// This program does not call them, so only the generic bodies are checked.
 interface CustomHash {
   customHash(): number;
 }

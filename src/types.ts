@@ -802,14 +802,6 @@ export function canBeFalsy(t: Type): boolean {
   return false;
 }
 
-export function falsyPart(t: Type): Type {
-  return narrowByTruthiness(t, false);
-}
-
-export function truthyPart(t: Type): Type {
-  return narrowByTruthiness(t, true);
-}
-
 // Type of a variable right after an assignment (tsc's getAssignmentReducedType):
 // members of the declared type that the assigned value may inhabit.
 export function assignmentReduced(declared: Type, assigned: Type): Type {

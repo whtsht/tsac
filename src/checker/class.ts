@@ -133,8 +133,7 @@ export function classSymOf(cx: Cx, o: ObjType): ClassSym | undefined {
 }
 
 // The class of the instance type obj of the generic class g: the methods and the constructor of g with
-// their types resolved with the type parameters of g standing for the type arguments of obj. Its
-// functions share the C names of those of g, whose bodies are checked for every type argument.
+// their types resolved with the type parameters of g standing for the type arguments of obj.
 //
 // An instance whose type arguments have type parameters is used only in generic code, which is not
 // emitted, so its functions share the C names of those of g. The other instances have their own C
@@ -259,7 +258,7 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
 }
 
 // The declaration of a generic function or method, which instantiateFn instantiates
-export function genericSrc(
+function genericSrc(
   f: Method,
   bindings: Map<string, Type>,
   mod: ModuleScope,
@@ -331,7 +330,7 @@ function mangle(args: Type[]): string {
   return out;
 }
 
-function addCall(cx: Cx, from: string, to: string): void {
+export function addCall(cx: Cx, from: string, to: string): void {
   const calls = cx.calls.get(from);
   if (calls === undefined) cx.calls.set(from, [to]);
   else calls.push(to);

@@ -10,13 +10,11 @@ import {
   canBeFalsy,
   canBeTruthy,
   equalityComparable,
-  falsyPart,
   hasMember,
   narrowByTruthiness,
   Narrowing,
   NULL,
   removeNullish,
-  truthyPart,
   Type,
   typeofImplied,
   typeToString,
@@ -418,7 +416,7 @@ export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
   if (e.kind === "Binary" && e.op === "&&") {
     const a = checkCond(cx, e.left, env);
     const b = checkCond(cx, e.right, a.t);
-    const ty = canBeTruthy(a.ty) ? union(falsyPart(a.ty), b.ty) : a.ty;
+    const ty = canBeTruthy(a.ty) ? union(narrowByTruthiness(a.ty, false), b.ty) : a.ty;
     const v = logicalValue("&&", a, b, ty);
     return {
       e: v.e,
@@ -432,7 +430,7 @@ export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
   if (e.kind === "Binary" && e.op === "||") {
     const a = checkCond(cx, e.left, env);
     const b = checkCond(cx, e.right, a.f);
-    const ty = canBeFalsy(a.ty) ? union(truthyPart(a.ty), b.ty) : a.ty;
+    const ty = canBeFalsy(a.ty) ? union(narrowByTruthiness(a.ty, true), b.ty) : a.ty;
     const v = logicalValue("||", a, b, ty);
     return {
       e: v.e,
@@ -450,7 +448,6 @@ export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
   ) {
     return checkAssignCond(cx, e, env);
   }
-  const u = unparen(e);
   const r = checkExpr(cx, e, env, false);
   let t = cloneEnv(env);
   let f = cloneEnv(env);
@@ -462,7 +459,7 @@ export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
     n = refNarrowing(ref, { k: "truthy", truthy: true });
   }
   // tsc inlines the condition only through a constant reference (an imported const is not one)
-  const alias = u.kind === "Ident" && ref !== undefined && ref.constant ? ref.sym.alias : undefined;
+  const alias = e.kind === "Ident" && ref !== undefined && ref.constant ? ref.sym.alias : undefined;
   if (alias !== undefined) {
     const inlined: Narrowing = { k: "alias", n: alias };
     t = applyNarrowing(inlined, t, true, 0);

@@ -92,7 +92,7 @@ export function registerTypes(cx: Cx, stmts: Stmt[]): void {
   }
 }
 
-export const GENERICS_UNSUPPORTED = "generics are not supported yet";
+const GENERICS_UNSUPPORTED = "generics are not supported yet";
 
 // Creates the type parameters of a generic declaration and puts them in scope (Cx.typeParams), where the
 // caller resolves the types of the declaration. A constraint may refer to the parameters.
@@ -133,7 +133,7 @@ export function typeParamScope(ps: TypeParamInfo[]): Map<string, Type> {
   return scope;
 }
 
-// Reports the generic interfaces and type aliases among the top-level statements
+// Reports the generic type aliases among the top-level statements whose type is not an object type
 export function rejectGenerics(cx: Cx, stmts: Stmt[]): void {
   for (const s of stmts) {
     // A generic interface or object type is instantiated as a generic class is
@@ -418,7 +418,7 @@ function hasMembers(cx: Cx, o: ObjType, shape: ObjType): boolean {
 // generic code that creates instances with ever larger type arguments
 const MAX_INSTANCE_DEPTH = 20;
 
-export function typeDepth(t: Type): number {
+function typeDepth(t: Type): number {
   let d = 0;
   for (const m of t) {
     if (m.k === "arr") d = Math.max(d, 1 + typeDepth(m.elem));

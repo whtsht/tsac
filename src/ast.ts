@@ -11,7 +11,7 @@ export type TypeNode =
   | { kind: "TUnion"; types: TypeNode[]; pos: number }
   // `left & right`; resolveTypeNode accepts only the form that selects members of a union
   | { kind: "TIntersect"; left: TypeNode; right: TypeNode; pos: number }
-  // A reference to an interface or a type alias
+  // A reference to an interface, a type alias, a class or a type parameter
   // qualifier is the namespace import of `ns.T`, undefined for a plain name
   // args are the type arguments of `T<A, B>`, undefined without them
   | { kind: "TRef"; name: string; qualifier: string | undefined; args: TypeNode[] | undefined; pos: number }
@@ -241,7 +241,6 @@ export type ForOfBinding =
 export interface SwitchClause {
   test: Expr | undefined;
   body: Stmt[];
-  pos: number;
 }
 
 // `import { a, b } from "./m.ts";` (from is the module specifier as written)
@@ -251,7 +250,6 @@ export interface ImportDecl {
   namespace: ImportName | undefined;
   from: string;
   fromPos: number;
-  pos: number;
 }
 
 export interface ImportName {

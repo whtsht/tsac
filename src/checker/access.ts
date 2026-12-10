@@ -352,7 +352,6 @@ export function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env): Che
   return memberOf(cx, e, obj, env);
 }
 
-// obj.name when obj is the checked object of e
 // A value of a type parameter has the properties of the parameter's constraint
 export function withConstraints(obj: Checked): Checked {
   if (!hasMember(obj.ty, "param")) return obj;
@@ -364,6 +363,7 @@ export function withConstraints(obj: Checked): Checked {
   return { e: obj.e, ty: ty, rep: repOfType(ty) };
 }
 
+// obj.name when obj is the checked object of e
 export function memberOf(cx: Cx, e: Expr & { kind: "Member" }, given: Checked, env: Env): Checked {
   const obj = withConstraints(given);
   const isLength = (obj.rep === "str" || obj.rep === "arr") && e.name === "length";

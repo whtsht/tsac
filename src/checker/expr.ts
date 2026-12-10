@@ -155,7 +155,7 @@ export function checkBinding(
   }
   const declRep = repOfType(sym.declared);
   const rep = repOfType(ty);
-  if (declRep === "val" && rep !== "val" && ty.length > 0) {
+  if (declRep === "val" && rep !== "val") {
     return { e: { k: "unbox", rep: rep, e: { k: "var", sym: sym } }, ty: ty, rep: rep };
   }
   return { e: { k: "var", sym: sym }, ty: ty, rep: declRep };
@@ -193,8 +193,8 @@ function toStr(cx: Cx, r: Checked, pos: number, env: Env): TExpr {
 
 // Checks an expression whose value goes to a location of type `expected` (a declaration with a type
 // annotation, an assignment, an argument or a return value). As in tsc's contextual typing, the
-// expected type applies to array and object literals, `new Map()`, `new Array()`, the right operand of
-// `??` and the branches of `?:`.
+// expected type applies to array and object literals, `new Map()`, `new Array()`, arrow functions, the
+// right operand of `??` and the branches of `?:`.
 export function checkValue(cx: Cx, e: Expr, env: Env, expected: Type | undefined): Checked {
   const u = unparen(e);
   if (u.kind === "ArrayLit") return checkArrayLit(cx, u, env, expected);

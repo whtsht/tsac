@@ -62,7 +62,7 @@ export interface GenericSrc {
 
 // A body of an instance of a generic function or class that is checked with the type parameters
 // standing for the types in bindings; ctor is the class of a constructor
-export interface InstanceBody {
+interface InstanceBody {
   fn: FuncSym;
   body: Stmt[];
   pos: number;

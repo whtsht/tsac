@@ -329,7 +329,6 @@ function expectTypeArgsEnd(st: ParseState): void {
     const rest = t.text.slice(1);
     t.text = rest;
     t.value = rest;
-    t.num = 0;
     t.pos = t.pos + 1;
     t.nlBefore = false;
     t.marked = false;
@@ -1405,7 +1404,7 @@ function parseSwitch(st: ParseState): Stmt {
       }
       body.push(parseStatement(st, false));
     }
-    clauses.push({ test: test, body: body, pos: c.pos });
+    clauses.push({ test: test, body: body });
   }
   st.switchDepth -= 1;
   expectPunct(st, "}");
@@ -1615,7 +1614,6 @@ function parseTypeDecl(st: ParseState): TypeDecl {
 // `import { a, b } from "./m.ts";` or `import * as m from "./m.ts";`. Precondition: the current token
 // is `import`.
 function parseImport(st: ParseState): ImportDecl {
-  const pos = cur(st).pos;
   st.i += 1;
   if (isKeyword(st, "type")) err(st, cur(st).pos, "type-only imports are not supported");
   const names: ImportName[] = [];
@@ -1629,7 +1627,7 @@ function parseImport(st: ParseState): ImportDecl {
     const t = cur(st);
     const name = bindingName(st);
     namespace = { name: name, pos: t.pos };
-    return importFrom(st, names, namespace, pos);
+    return importFrom(st, names, namespace);
   }
   if (!st.failed && !isPunct(st, "{")) {
     err(st, cur(st).pos, 'only named and namespace imports are supported (import { a } from "./m.ts";)');
@@ -1646,7 +1644,7 @@ function parseImport(st: ParseState): ImportDecl {
     if (!isPunct(st, "}")) expectPunct(st, ",");
   }
   expectPunct(st, "}");
-  return importFrom(st, names, namespace, pos);
+  return importFrom(st, names, namespace);
 }
 
 // The `from "./m.ts";` part of an import declaration
@@ -1654,7 +1652,6 @@ function importFrom(
   st: ParseState,
   names: ImportName[],
   namespace: ImportName | undefined,
-  pos: number,
 ): ImportDecl {
   if (!st.failed && !isKeyword(st, "from")) {
     err(st, cur(st).pos, "expected 'from' but found " + describe(cur(st)));
@@ -1666,7 +1663,7 @@ function importFrom(
   }
   if (!st.failed) st.i += 1;
   expectSemicolon(st);
-  return { names: names, namespace: namespace, from: spec.value, fromPos: spec.pos, pos: pos };
+  return { names: names, namespace: namespace, from: spec.value, fromPos: spec.pos };
 }
 
 // `export` followed by a function, const, class, interface or type declaration. Precondition: the current

@@ -168,7 +168,7 @@ export function checkArrow(
     for (const s of stmts) inner = checkStmt(cx, s, inner, body);
     checkFunctionEnd(cx, inner, stmts, ret, e.pos, body);
     if (untyped) cx.dry -= 1;
-  } else if (value !== undefined && ret !== undefined && !inferred) {
+  } else if (value !== undefined && ret !== undefined) {
     const r = checkValue(cx, value, inner, ret);
     if (!failed(r) && !assignable(r.ty, ret)) {
       report(

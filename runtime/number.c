@@ -1,4 +1,4 @@
-// tsac runtime: conversions between numbers and strings (Number::toString and StringToNumber)
+// tsac runtime: numbers (Number::toString, StringToNumber, ToUint32, parseInt and Math)
 #include "internal.h"
 
 // ---- Number formatting ----
@@ -24,7 +24,6 @@ static int format_positive(double v, char *buf) {
     }
   }
   while (k > 1 && digits[k - 1] == '0') k--;
-  digits[k] = '\0';
   int n = exp10 + 1; // position of the decimal point relative to the digits
   int len = 0;
   if (k <= n && n <= 21) {

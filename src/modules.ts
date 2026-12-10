@@ -23,22 +23,13 @@ function dirName(path: string): string {
   return path.slice(0, i);
 }
 
-function withoutLast(items: string[]): string[] {
-  const out: string[] = [];
-  for (let i = 0; i < items.length - 1; i++) {
-    const s = items[i];
-    if (s !== undefined) out.push(s);
-  }
-  return out;
-}
-
 // Resolves spec against the directory of the file at path importer and removes the "." and ".."
 // segments, as URL resolution does (Deno identifies a module by its file URL). Two specifiers that
 // name the same file through the same directories resolve to the same path.
 export function resolveModulePath(importer: string, spec: string): string {
   const path = dirName(importer) + spec;
   const absolute = path.startsWith("/");
-  let segs: string[] = [];
+  const segs: string[] = [];
   let start = 0;
   for (let i = 0; i <= path.length; i++) {
     if (i < path.length && path.charCodeAt(i) !== 47) continue;
@@ -46,7 +37,7 @@ export function resolveModulePath(importer: string, spec: string): string {
     start = i + 1;
     if (seg === "" || seg === ".") continue;
     const last = segs[segs.length - 1];
-    if (seg === ".." && last !== undefined && last !== "..") segs = withoutLast(segs);
+    if (seg === ".." && last !== undefined && last !== "..") segs.pop();
     else if (seg !== ".." || !absolute) segs.push(seg);
   }
   return (absolute ? "/" : "") + segs.join("/");

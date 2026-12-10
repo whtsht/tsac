@@ -49,8 +49,9 @@ import {
 import { checkExpr, checkObjectOf, checkValue } from "./expr.ts";
 import { checkMapMethod } from "./map.ts";
 import { holesAllowed, memberOf, withConstraints } from "./access.ts";
-import { mentionsParam, satisfies, substitute } from "./resolve.ts";
+import { invarianceNote, mentionsParam, resolveType, satisfies, substitute } from "./resolve.ts";
 import {
+  addCall,
   callableBeforeInit,
   checkStaticCall,
   classNamed,
@@ -64,7 +65,6 @@ import {
 import { lookup, namespaceMember } from "./names.ts";
 import { checkFnCall, onlyFn } from "./closure.ts";
 import { checkCovariantCall } from "./variance.ts";
-import { invarianceNote, resolveType } from "./resolve.ts";
 
 function isBuiltinObject(cx: Cx, e: Expr, name: string): boolean {
   return e.kind === "Ident" && e.name === name && lookup(cx, name) === undefined;
@@ -181,8 +181,8 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
 
 // The arguments of a call of a generic function, whose type parameters typeParams are inferred from
 // the arguments, and the inferred type arguments by the ids of the type parameters. As tsc does, the
-// arguments other than arrow functions are checked first, and the arrow functions against the parameter
-// types with the inferred type arguments.
+// arguments other than arrow functions with unannotated parameters are checked first, and those arrow
+// functions against the parameter types with the inferred type arguments.
 export function inferCall(
   cx: Cx,
   typeParams: TypeParamInfo[],
@@ -364,11 +364,7 @@ export function checkGenericCall(
 // Records a call of fn for the check of top-level calls (checkTopLevelCalls)
 export function recordCall(cx: Cx, fn: FuncSym, pos: number): void {
   if (cx.func === undefined) cx.topCalls.push({ callee: fn, pos: pos, done: cx.topDone });
-  else {
-    const calls = cx.calls.get(cx.func);
-    if (calls === undefined) cx.calls.set(cx.func, [fn.cname]);
-    else calls.push(fn.cname);
-  }
+  else addCall(cx, cx.func, fn.cname);
 }
 
 // Records a read of the top-level binding sym in the current function for the check of top-level calls
@@ -627,7 +623,7 @@ function argTo(cx: Cx, pos: number, r: Checked, param: Type): TExpr {
   return coerceTo(r, param);
 }
 
-// Array.prototype.includes, pop, concat, slice and fill on an array with element type elem. Returns
+// Array.prototype.includes, pop, concat, slice, fill and forEach on an array with element type elem. Returns
 // undefined for other methods.
 function checkArrayMethod(
   cx: Cx,

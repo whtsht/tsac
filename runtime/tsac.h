@@ -189,10 +189,10 @@ static inline uint32_t tsac_to_uint32(double v) {
 // ToBoolean
 bool tsac_truthy(TsValue v);
 
-// Strict equality (IsStrictlyEqual): numbers by value, strings by contents, arrays, objects and maps
-// by identity
+// Strict equality (IsStrictlyEqual): numbers by value, strings by contents, arrays, objects, maps
+// and functions by identity
 bool tsac_val_eq(TsValue a, TsValue b);
-// ToString of a value that is not an array, an object or a map
+// ToString of a value that is not an array, an object, a map or a function
 TsString *tsac_str_from_val(TsValue v);
 // The typeof operator
 TsString *tsac_typeof(TsValue v);
@@ -235,6 +235,11 @@ int64_t tsac_arr_index(TsArray *a, double i);
 // tsac_arr_index for a read that the checker has proven to name an existing element; aborts with an
 // internal error when the element does not exist.
 uint32_t tsac_arr_checked_index(TsArray *a, double i);
+// Array.prototype.fill with value, start and end given. Returns a.
+TsArray *tsac_arr_fill_f64(TsArray *a, double v, double start, double end);
+TsArray *tsac_arr_fill_bool(TsArray *a, bool v, double start, double end);
+TsArray *tsac_arr_fill_ptr(TsArray *a, void *v, double start, double end);
+TsArray *tsac_arr_fill_val(TsArray *a, TsValue v, double start, double end);
 // The functions below are for arrays whose elements are TsValue.
 // a[i]: the element, the property named ToString(i), or undefined (also for a hole)
 TsValue tsac_arr_get(TsArray *a, double i);
@@ -247,11 +252,6 @@ TsArray *tsac_arr_new_holes(double len, const char *elem_type);
 // a.length = len: removes the elements at len and above or appends holes; throws a RangeError when
 // len is not an integer 0 <= len < 2^32
 void tsac_arr_set_length(TsArray *a, double len);
-// Array.prototype.fill with value, start and end given. Returns a.
-TsArray *tsac_arr_fill_f64(TsArray *a, double v, double start, double end);
-TsArray *tsac_arr_fill_bool(TsArray *a, bool v, double start, double end);
-TsArray *tsac_arr_fill_ptr(TsArray *a, void *v, double start, double end);
-TsArray *tsac_arr_fill_val(TsArray *a, TsValue v, double start, double end);
 
 // Map whose keys are all numbers or all strings, compared with SameValueZero (+0 and -0 are one key,
 // and so are all NaNs). internal.h describes the layout.
@@ -302,7 +302,7 @@ void tsac_log_sep(void);
 void tsac_log_num(double v);
 void tsac_log_bool(bool v);
 void tsac_log_str(TsString *s);
-// A value that is not an array, an object or a map
+// A value that is not an array, an object, a map or a function
 void tsac_log_val(TsValue v);
 void tsac_log_end(void);
 

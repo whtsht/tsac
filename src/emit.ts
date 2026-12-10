@@ -51,7 +51,7 @@ interface EmitState {
   // Property name -> number used in shapes
   propNames: Map<string, number>;
   // The C functions of the arrow functions whose function values the emitted code creates, with their
-  // bodies, in the order they were reached; done counts those already emitted
+  // bodies, in the order they were reached; arrowsDone counts those already emitted
   arrows: { fn: FuncSym; body: TStmt[] }[];
   arrowsDone: number;
 }

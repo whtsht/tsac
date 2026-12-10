@@ -25,8 +25,8 @@ import {
   widen,
 } from "../types.ts";
 import { afterAssign, checkIndex, checkMember, checkTarget } from "./access.ts";
-import { checkCall, notEvaluatedMessage, recordRead, rejectUnknown } from "./call.ts";
-import { checkThis, checkThisReady } from "./class.ts";
+import { checkCall, notEvaluatedMessage, recordCall, recordRead, rejectUnknown } from "./call.ts";
+import { checkThis, checkThisReady, toStringsOf } from "./class.ts";
 import { checkCoalesce, checkConditional, condAsValue } from "./cond.ts";
 import {
   Binding,
@@ -42,7 +42,7 @@ import {
   requireNumber,
   unparen,
 } from "./context.ts";
-import { isDefinitelyAssigned, varType } from "./env.ts";
+import { invalidateCall, isDefinitelyAssigned, varType } from "./env.ts";
 import { checkArrayLit, checkObjectLit } from "./literal.ts";
 import { checkNew } from "./map.ts";
 import { closuresCrossed, isImported, lookup } from "./names.ts";
@@ -160,15 +160,31 @@ export function checkBinding(
   return { e: { k: "var", sym: sym }, ty: ty, rep: declRep };
 }
 
+function onlyClasses(t: Type): boolean {
+  for (const m of t) {
+    if (m.k !== "obj" || !m.obj.nominal) return false;
+  }
+  return true;
+}
+
 export function usedBeforeAssigned(name: string): string {
   return "Variable '" + name + "' is used before being assigned.";
 }
 
-function toStr(cx: Cx, r: Checked, pos: number): TExpr {
+function toStr(cx: Cx, r: Checked, pos: number, env: Env): TExpr {
   if (r.rep === "str") return r.e;
   rejectUnknown(cx, r.ty, pos, "converting");
   if (hasMember(r.ty, "arr")) report(cx, pos, "converting an array to a string is not supported");
-  if (hasMember(r.ty, "obj")) report(cx, pos, "converting an object to a string is not supported");
+  // An instance of a class is converted by its toString method, which can run any of the toString
+  // methods of the classes derived from its class
+  if (hasMember(r.ty, "obj") && !onlyClasses(r.ty)) {
+    report(cx, pos, "converting an object to a string is only supported for instances of classes");
+  } else if (r.rep === "obj") {
+    for (const f of toStringsOf(cx, r.ty)) {
+      recordCall(cx, f, pos);
+      invalidateCall(cx, env, f);
+    }
+  }
   if (hasMember(r.ty, "map")) report(cx, pos, "converting a Map to a string is not supported");
   if (hasMember(r.ty, "fn")) report(cx, pos, "converting a function to a string is not supported");
   return { k: "tostr", e: r.e };
@@ -295,7 +311,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       if (op === "+" && (l.rep === "str" || r.rep === "str")) {
         // A string on either side makes `+` a concatenation; the other operand is converted with ToString
         return {
-          e: { k: "concat", l: toStr(cx, l, e.left.pos), r: toStr(cx, r, e.right.pos) },
+          e: { k: "concat", l: toStr(cx, l, e.left.pos, env), r: toStr(cx, r, e.right.pos, env) },
           ty: STRING,
           rep: "str",
         };
@@ -355,7 +371,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
         const v = checkExpr(cx, e.value, env, false);
         afterAssign(cx, env, tgt, assignmentReduced(tgt.declared, STRING));
         return {
-          e: { k: "append", target: tgt.lv, value: toStr(cx, v, e.value.pos) },
+          e: { k: "append", target: tgt.lv, value: toStr(cx, v, e.value.pos, env) },
           ty: STRING,
           rep: "str",
         };

@@ -34,6 +34,9 @@ export interface ClassDesc {
   base: ClassDesc | undefined;
   layout: Layout;
   vtable: FuncSym[];
+  // The toString method that the instances run when they are converted to a string; undefined for
+  // Object.prototype.toString, which gives "[object Object]"
+  toString: FuncSym | undefined;
 }
 
 interface Field {
@@ -476,10 +479,12 @@ export function hasSideEffect(e: TExpr): boolean {
     // A cast throws a TypeError when the value does not have the target type.
     case "cast":
       return true;
+    // Converting an instance of a class runs its toString method
+    case "tostr":
+      return repOf(e.e) === "obj" || hasSideEffect(e.e);
     case "neg":
     case "bitnot":
     case "not":
-    case "tostr":
     case "strlen":
     case "arrlen":
     case "isundef":

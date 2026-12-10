@@ -7,6 +7,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// An object (defined below); the string conversion and TsClass refer to it
+typedef struct TsObject TsObject;
+
 // Immutable string of UTF-16 code units. Literals are static objects; other strings are allocated
 // with the garbage collector.
 typedef struct TsString {
@@ -18,6 +21,8 @@ TsString *tsac_str_concat(TsString *a, TsString *b);
 // ToString of a number (Number::toString; -0 gives "0") and of a boolean
 TsString *tsac_str_from_num(double v);
 TsString *tsac_str_from_bool(bool v);
+// Converts an instance of a class to a string by calling the toString method of its class
+TsString *tsac_str_from_obj(TsObject *o);
 bool tsac_str_eq(TsString *a, TsString *b);
 // Compares by UTF-16 code units (IsLessThan for strings). Returns -1, 0 or 1.
 int tsac_str_compare(TsString *a, TsString *b);
@@ -70,6 +75,8 @@ typedef struct TsClass {
   const char *name;
   const struct TsClass *base;
   void (*const *vtable)(void);
+  // The toString method of the class; NULL for Object.prototype.toString
+  TsString *(*to_string)(TsObject *);
 } TsClass;
 
 // Shape of an object layout: for each property, a number naming it (assigned by the compiler) and its

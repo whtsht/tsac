@@ -276,8 +276,11 @@ function classNumber(st: EmitState, cls: ClassDesc): number {
     st.layoutDecls.push("static void (*const tsac_vtable_" + n + "[])(void) = {" + entries.join(", ") + "};");
     vtable = "tsac_vtable_" + n;
   }
+  const ts = cls.toString;
+  const toString = ts === undefined ? "NULL" : "(TsString * (*)(TsObject *))" + ts.cname;
   st.layoutDecls.push(
-    "static const TsClass tsac_class_" + n + " = {" + cString(cls.name) + ", " + base + ", " + vtable + "};",
+    "static const TsClass tsac_class_" + n + " = {" + cString(cls.name) + ", " + base + ", " + vtable + ", " +
+      toString + "};",
   );
   return n;
 }
@@ -393,6 +396,11 @@ function sequence(st: EmitState, operands: TExpr[]): { decls: string; vals: stri
     vals.push(t);
   }
   return { decls: decls, vals: vals };
+}
+
+// The instance of a class that e converts to a string, if e is such a conversion
+function objectConversion(e: TExpr): TExpr | undefined {
+  return e.k === "tostr" && repOf(e.e) === "obj" ? e.e : undefined;
 }
 
 // The C expression e preceded by the C declarations and statements decls
@@ -710,8 +718,23 @@ function expr(st: EmitState, e: TExpr): string {
       return "tsac_check_val(" + expr(st, e.e) + ", " + mask + "u, " + arrType + ", " + target + ")";
     }
     case "concat": {
-      const s = sequence(st, [e.l, e.r]);
-      return withDecls(s.decls, "tsac_str_concat(" + (s.vals[0] ?? "") + ", " + (s.vals[1] ?? "") + ")");
+      const lo = objectConversion(e.l);
+      const ro = objectConversion(e.r);
+      if (lo === undefined && ro === undefined) {
+        const s = sequence(st, [e.l, e.r]);
+        return withDecls(s.decls, "tsac_str_concat(" + (s.vals[0] ?? "") + ", " + (s.vals[1] ?? "") + ")");
+      }
+      // JavaScript evaluates both operands before it converts them, and converts the left one first
+      const s = sequence(st, [lo === undefined ? e.l : lo, ro === undefined ? e.r : ro]);
+      const a = temp(st);
+      const b = temp(st);
+      const av = s.vals[0] ?? "";
+      const bv = s.vals[1] ?? "";
+      return withDecls(
+        s.decls + "TsString* " + a + " = " + (lo === undefined ? av : "tsac_str_from_obj(" + av + ")") +
+          "; TsString* " + b + " = " + (ro === undefined ? bv : "tsac_str_from_obj(" + bv + ")") + "; ",
+        "tsac_str_concat(" + a + ", " + b + ")",
+      );
     }
     case "strlen":
     case "arrlen":

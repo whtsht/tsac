@@ -24,6 +24,14 @@ static TsString str_false = {5, {'f', 'a', 'l', 's', 'e'}};
 
 TsString *tsac_str_from_bool(bool v) { return v ? &str_true : &str_false; }
 
+static TsString str_object_default = {
+    15, {'[', 'o', 'b', 'j', 'e', 'c', 't', ' ', 'O', 'b', 'j', 'e', 'c', 't', ']'}};
+
+TsString *tsac_str_from_obj(TsObject *o) {
+  const TsClass *cls = o->shape->cls;
+  return cls != NULL && cls->to_string != NULL ? cls->to_string(o) : &str_object_default;
+}
+
 bool tsac_str_eq(TsString *a, TsString *b) {
   if (a == b) return true;
   if (a->len != b->len) return false;

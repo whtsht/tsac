@@ -59,6 +59,7 @@ import {
   instantiateFn,
   isThis,
   reportMisplacedSuper,
+  toStringsOf,
 } from "./class.ts";
 import { lookup, namespaceMember } from "./names.ts";
 import { checkFnCall, onlyFn } from "./closure.ts";
@@ -441,6 +442,18 @@ function checkClassMethodCall(
   env: Env,
 ): Checked {
   const fn = findMethod(cls, callee.name);
+  if (fn === undefined && callee.name === "toString") {
+    // Object.prototype.toString, or the toString method of a class derived from cls
+    if (e.args.length > 0) {
+      report(cx, e.pos, "Expected 0 arguments, but got " + e.args.length + ".");
+      return errorResult();
+    }
+    for (const f of toStringsOf(cx, obj.ty)) {
+      recordCall(cx, f, e.pos);
+      invalidateCall(cx, env, f);
+    }
+    return { e: { k: "tostr", e: obj.e }, ty: STRING, rep: "str" };
+  }
   if (fn === undefined) {
     if (findProp(cls.obj, callee.name) !== undefined) return checkPropCall(cx, e, callee, obj, env);
     report(cx, callee.pos, "Property '" + callee.name + "' does not exist on type '" + cls.name + "'.");

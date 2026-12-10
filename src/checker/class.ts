@@ -19,7 +19,7 @@
 
 import { ClassDecl, Expr, Method, Param, Stmt, TypeNode } from "../ast.ts";
 import { ClassDesc, FuncSym, repOfType, TExpr, VarSym } from "../tir.ts";
-import { findProp, ObjType, Type, typeEquals, typeToString, UNDEFINED, union } from "../types.ts";
+import { findProp, ObjType, STRING, Type, typeEquals, typeToString, UNDEFINED, union } from "../types.ts";
 import {
   acceptsUndefined,
   checkCallArgs,
@@ -195,7 +195,13 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
   let desc = g.desc;
   if (concrete) {
     const layout = newLayout(obj, "class " + typeToString(self) + " #" + obj.id + " ");
-    desc = { name: g.name, base: base === undefined ? undefined : base.desc, layout: layout, vtable: vtable };
+    desc = {
+      name: g.name,
+      base: base === undefined ? undefined : base.desc,
+      layout: layout,
+      vtable: vtable,
+      toString: ownToString(methods, base),
+    };
     layout.cls = desc;
   }
   const cls: ClassSym = {
@@ -372,7 +378,18 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
     fn.typeParams = own;
     methods.set(f.name, fn);
     const overridden = base === undefined ? undefined : findMethod(base, f.name);
-    checkOverrideModifier(cx, c, f, base, overridden !== undefined);
+    // Every class inherits toString from Object.prototype, so tsc requires `override` on it in a derived class
+    const isToString = f.name === "toString";
+    checkOverrideModifier(cx, c, f, base, overridden !== undefined || (isToString && base !== undefined));
+    if (isToString) checkToString(cx, fn, own.length, f.pos);
+    if (f.name === "valueOf") {
+      report(
+        cx,
+        f.pos,
+        "a method named 'valueOf' is not supported (JavaScript calls it when it converts an instance to a " +
+          "primitive value)",
+      );
+    }
     // A generic method is called directly by its instances, so it has no vtable slot
     if (own.length > 0 || (overridden !== undefined && overridden.typeParams.length > 0)) {
       if (overridden !== undefined) {
@@ -445,6 +462,7 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
     base: base === undefined ? undefined : base.desc,
     layout: layout,
     vtable: vtable,
+    toString: ownToString(methods, base),
   };
   layout.cls = desc;
   const decl = c.ctor;
@@ -472,6 +490,52 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
   cx.typeParams = new Map();
   cx.classes.set(obj.id, cls);
   top.names.set(c.name, { k: "class", cls: cls });
+}
+
+// Converting an instance to a string calls its toString method (see ClassDesc.toString), which must
+// therefore take no arguments and return a string
+function checkToString(cx: Cx, fn: FuncSym, typeParams: number, pos: number): void {
+  const r = fn.ret;
+  if (fn.params.length === 1 && typeParams === 0 && r !== undefined && typeEquals(r, STRING)) return;
+  report(
+    cx,
+    pos,
+    "method 'toString' must take no parameters and return 'string' (converting an instance to a string " +
+      "calls it)",
+  );
+}
+
+// The toString methods that converting a value of type t, whose members are instances of classes, can
+// run: those that its classes inherit and those of the classes derived from them. For an instance of a
+// generic class, these are the methods of the generic class, whose writes and reads cover those of
+// their instances.
+export function toStringsOf(cx: Cx, t: Type): FuncSym[] {
+  const found = new Map<string, FuncSym>();
+  for (const m of t) {
+    if (m.k !== "obj") continue;
+    const cls = classSymOf(cx, m.obj);
+    let b: ClassSym | undefined = cls;
+    while (b !== undefined) {
+      const f = (b.generic === undefined ? b : b.generic).methods.get("toString");
+      if (f !== undefined) found.set(f.cname, f);
+      b = b.base;
+    }
+    if (cls === undefined) continue;
+    for (const d of cx.classes.values()) {
+      const f = d.methods.get("toString");
+      if (d.generic === undefined && f !== undefined && isDerived(d, cls)) found.set(f.cname, f);
+    }
+  }
+  const out: FuncSym[] = [];
+  for (const f of found.values()) out.push(f);
+  return out;
+}
+
+// The toString method that the instances of a class with the given methods and base class run
+function ownToString(methods: Map<string, FuncSym>, base: ClassSym | undefined): FuncSym | undefined {
+  const own = methods.get("toString");
+  if (own !== undefined && own.typeParams.length === 0) return own;
+  return base === undefined ? undefined : base.desc.toString;
 }
 
 // tsc's checks of the `override` modifier with noImplicitOverride, which Deno enables

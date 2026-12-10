@@ -79,12 +79,15 @@ typedef struct TsClass {
   TsString *(*to_string)(TsObject *);
 } TsClass;
 
-// Shape of an object layout: for each property, a number naming it (assigned by the compiler) and its
-// byte offset in the object. Shapes are static. The instances of a class have a shape of their own,
-// whose cls is the class; it is NULL for other shapes.
+// Shape of an object layout: for each property, a number naming it (assigned by the compiler), its
+// byte offset in the object and, for a property of a nullable pointer representation, the tag of its
+// values other than undefined and null (0 for a property of another representation). Shapes are
+// static. The instances of a class have a shape of their own, whose cls is the class; it is NULL for
+// other shapes.
 typedef struct TsShapeField {
   uint32_t name;
   uint32_t offset;
+  uint32_t nptr_tag;
 } TsShapeField;
 
 typedef struct TsShape {
@@ -135,6 +138,7 @@ typedef struct TsValue {
     TsObject *obj;
     TsMap *map;
     TsFunc *fn;
+    void *ptr;
   } u;
 } TsValue;
 
@@ -153,6 +157,29 @@ typedef struct TsValue {
 
 #define TSAC_UNDEFINED ((TsValue){TSAC_TAG_UNDEFINED, {.num = 0}})
 #define TSAC_NULL ((TsValue){TSAC_TAG_NULL, {.num = 0}})
+
+// null in a variable of a nullable pointer representation (such as `Foo | null`), whose undefined is
+// NULL. No object is at address 1, and the garbage collector does not take it for a pointer.
+#define TSAC_NULL_PTR ((void *)1)
+// Whether a value of a nullable pointer representation is neither undefined nor null
+#define TSAC_IS_PTR(p) ((uintptr_t)(p) > (uintptr_t)TSAC_NULL_PTR)
+
+// A value of a nullable pointer representation as a tagged value; tag is the tag of its other values
+static inline TsValue tsac_box_nptr(void *p, uint32_t tag) {
+  if (p == NULL) return TSAC_UNDEFINED;
+  if (p == TSAC_NULL_PTR) return TSAC_NULL;
+  return (TsValue){tag, {.ptr = p}};
+}
+
+// A tagged value whose type has a nullable pointer representation, in that representation
+static inline void *tsac_unbox_nptr(TsValue v) {
+  if (v.tag == TSAC_TAG_UNDEFINED) return NULL;
+  if (v.tag == TSAC_TAG_NULL) return TSAC_NULL_PTR;
+  return v.u.ptr;
+}
+
+// Property `name` of o, stored as a tagged value or a nullable pointer, as a tagged value
+TsValue tsac_shape_read_val(TsObject *o, uint32_t name);
 
 static inline TsValue tsac_unhole(TsValue v) { return v.tag == TSAC_TAG_HOLE ? TSAC_UNDEFINED : v; }
 
@@ -222,6 +249,13 @@ static inline TsValue tsac_check_val(TsValue v, uint32_t tags, const char *arr_t
   return tsac_check_val_slow(v, tags, arr_type, target);
 }
 TsArray *tsac_check_arr(TsArray *a, const char *arr_type, const char *target);
+// tsac_check_val for a value p of a nullable pointer representation whose other values have tag `tag`
+void *tsac_check_nptr_slow(void *p, uint32_t tag, uint32_t tags, const char *arr_type, const char *target);
+static inline void *tsac_check_nptr(void *p, uint32_t tag, uint32_t tags, const char *arr_type,
+                                    const char *target) {
+  if (TSAC_IS_PTR(p) && ((tags >> tag) & 1u) && (tag != TSAC_TAG_ARRAY || arr_type == NULL)) return p;
+  return tsac_check_nptr_slow(p, tag, tags, arr_type, target);
+}
 // `as` to a type whose only object member is the instance type of class cls: the value must pass
 // tsac_check_val and, when it is an object, be an instance of cls or of a class derived from it
 TsValue tsac_check_instance(TsValue v, uint32_t tags, const char *arr_type, const TsClass *cls,
@@ -353,8 +387,8 @@ void tsac_log_end(void);
 // Number(text): StringToNumber (ECMAScript 7.1.4.1.1)
 double tsac_sys_number_from_string(TsString *text);
 // Deno.readTextFileSync: the contents (a byte order mark is kept), or undefined when the file cannot
-// be read
-TsValue tsac_sys_read_text_file(TsString *path);
+// be read (NULL, the undefined of the nullable representation of `string | undefined`)
+TsString *tsac_sys_read_text_file(TsString *path);
 // Deno.writeTextFileSync: creates the file with mode 0666 (minus the umask) or truncates it. Returns
 // whether the text was written.
 bool tsac_sys_write_text_file(TsString *path, TsString *text);

@@ -1,7 +1,7 @@
 // Conditions: equality, typeof comparisons, `&&`, `||`, `!` and `??`, and the narrowings they produce.
 
 import { Expr } from "../ast.ts";
-import { CmpOp, Rep, repOfType, TExpr } from "../tir.ts";
+import { baseRep, CmpOp, hasSideEffect, isNullableRep, Rep, repOfType, TExpr } from "../tir.ts";
 import {
   assignable,
   assignmentReduced,
@@ -216,12 +216,26 @@ function checkTypeofEquality(
   return { e: isEq ? test : { k: "not", e: test }, ty: BOOLEAN, rep: "bool", t: t, f: f, n: n };
 }
 
+// "undef" or "null" when r has no side effect and its type has the single member undefined or null, so
+// that its value is that constant
+function nullishConstant(r: Checked): string | undefined {
+  const m = r.ty[0];
+  if (r.ty.length !== 1 || m === undefined || hasSideEffect(r.e)) return undefined;
+  return m.k === "undef" || m.k === "null" ? m.k : undefined;
+}
+
 export function equalityExpr(op: CmpOp, l: Checked, r: Checked): TExpr {
   let test: TExpr | undefined = undefined;
-  if (r.e.k === "undef" || l.e.k === "undef") test = { k: "isundef", e: r.e.k === "undef" ? l.e : r.e };
-  else if (r.e.k === "null" || l.e.k === "null") test = { k: "isnull", e: r.e.k === "null" ? l.e : r.e };
+  const lc = nullishConstant(l);
+  const rc = nullishConstant(r);
+  if (rc === "undef" || lc === "undef") test = { k: "isundef", e: rc === "undef" ? l.e : r.e };
+  else if (rc === "null" || lc === "null") test = { k: "isnull", e: rc === "null" ? l.e : r.e };
   if (test === undefined) {
     if (l.rep === r.rep) return { k: "cmp", op: op, l: l.e, r: r.e, rep: l.rep };
+    // A pointer and a nullable pointer of the same kind are compared without conversion
+    if (baseRep(l.rep) === baseRep(r.rep) && (isNullableRep(l.rep) || isNullableRep(r.rep))) {
+      return { k: "cmp", op: op, l: l.e, r: r.e, rep: isNullableRep(l.rep) ? l.rep : r.rep };
+    }
     return { k: "cmp", op: op, l: coerce(l, "val"), r: coerce(r, "val"), rep: "val" };
   }
   return op === "===" ? test : { k: "not", e: test };

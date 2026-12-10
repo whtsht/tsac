@@ -97,6 +97,10 @@ TsObject *tsac_check_obj(TsObject *o, const TsClass *cls, const char *target) {
   cast_failed(own == NULL ? "object" : own->name, "", target);
 }
 
+void *tsac_check_nptr_slow(void *p, uint32_t tag, uint32_t tags, const char *arr_type, const char *target) {
+  return tsac_unbox_nptr(tsac_check_val_slow(tsac_box_nptr(p, tag), tags, arr_type, target));
+}
+
 TsValue tsac_check_instance(TsValue v, uint32_t tags, const char *arr_type, const TsClass *cls,
                             const char *target) {
   tsac_check_val(v, tags, arr_type, target);

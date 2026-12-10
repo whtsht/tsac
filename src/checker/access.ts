@@ -1,7 +1,7 @@
 // Property and element accesses, and assignment targets.
 
 import { Expr } from "../ast.ts";
-import { Layout, LValue, Rep, repOfType, TExpr, VarSym } from "../tir.ts";
+import { elemRepOfType, isNullableRep, Layout, LValue, Rep, repOfType, TExpr, VarSym } from "../tir.ts";
 import {
   findProp,
   hasMember,
@@ -18,6 +18,7 @@ import {
 } from "../types.ts";
 import {
   Checked,
+  coerce,
   Cx,
   Env,
   errorResult,
@@ -269,6 +270,10 @@ interface FoundProp {
   uniform: boolean;
 }
 
+function tagged(rep: Rep): boolean {
+  return rep === "val" || isNullableRep(rep);
+}
+
 function objsOf(t: Type): ObjType[] {
   const objs: ObjType[] = [];
   for (const m of t) {
@@ -313,7 +318,10 @@ function propertyOf(cx: Cx, obj: Checked, e: Expr & { kind: "Member" }, shown: T
       return undefined;
     }
     const r = repOfType(p.type);
-    if (rep !== undefined && rep !== r) {
+    // A property stored as a tagged value in some members and as a nullable pointer in others, or as
+    // nullable pointers of different kinds, is read as a tagged value
+    if (rep !== undefined && rep !== r && tagged(rep) && tagged(r)) rep = "val";
+    else if (rep !== undefined && rep !== r) {
       report(
         cx,
         e.pos,
@@ -321,8 +329,7 @@ function propertyOf(cx: Cx, obj: Checked, e: Expr & { kind: "Member" }, shown: T
           "the members have different C representations",
       );
       return undefined;
-    }
-    rep = r;
+    } else rep = r;
     if (first === undefined) first = p.type;
     else if (!typeEquals(first, p.type)) uniform = false;
     type = union(type, p.type);
@@ -402,8 +409,7 @@ export function memberOf(cx: Cx, e: Expr & { kind: "Member" }, given: Checked, e
   const declRep = found.rep;
   const read: TExpr = { k: "prop", obj: obj.e, layout: found.layout, name: e.name, rep: declRep };
   const rep = repOfType(ty);
-  if (declRep === "val" && rep !== "val") return { e: { k: "unbox", rep: rep, e: read }, ty: ty, rep: rep };
-  return { e: read, ty: ty, rep: declRep };
+  return { e: coerce({ e: read, ty: ty, rep: declRep }, rep), ty: ty, rep: rep };
 }
 
 // a[i] reads an element of type T | undefined (noUncheckedIndexedAccess), or the narrowed type of
@@ -439,7 +445,7 @@ export function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env): Check
     report(cx, e.pos, neverMessage("the element"));
     return errorResult();
   }
-  const elemRep = repOfType(elem);
+  const elemRep = elemRepOfType(elem);
   // unknown absorbs undefined, so an element of type unknown may also not exist
   if (hasMember(ty, "undef") || hasMember(ty, "unknown")) {
     return {
@@ -450,6 +456,5 @@ export function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env): Check
   }
   const read: TExpr = { k: "index", elem: elemRep, arr: obj.e, index: index.e, checked: true };
   const rep = repOfType(ty);
-  if (elemRep === "val" && rep !== "val") return { e: { k: "unbox", rep: rep, e: read }, ty: ty, rep: rep };
-  return { e: read, ty: ty, rep: elemRep };
+  return { e: coerce({ e: read, ty: ty, rep: elemRep }, rep), ty: ty, rep: rep };
 }

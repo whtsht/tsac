@@ -357,7 +357,7 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
         }
       } else if (returned === undefined) {
         if (acceptsUndefined(ret)) {
-          value = { k: "undef" };
+          value = coerceTo({ e: { k: "undef" }, ty: UNDEFINED, rep: "val" }, ret);
         } else {
           report(
             cx,
@@ -703,7 +703,7 @@ export function checkFunctionEnd(
   if (env.dead || ret === undefined) return;
   const explicit = hasReturn(stmts);
   if (typeEquals(ret, UNDEFINED) || (explicit && acceptsUndefined(ret))) {
-    body.push({ k: "return", e: { k: "undef" } });
+    body.push({ k: "return", e: coerceTo({ e: { k: "undef" }, ty: UNDEFINED, rep: "val" }, ret) });
   } else if (!explicit) {
     report(
       cx,

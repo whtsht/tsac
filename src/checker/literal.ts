@@ -1,7 +1,7 @@
 // Array and object literals.
 
 import { Expr } from "../ast.ts";
-import { repOfType, TExpr } from "../tir.ts";
+import { elemRepOfType, TExpr } from "../tir.ts";
 import {
   arrayOf,
   assignable,
@@ -18,7 +18,18 @@ import {
   union,
   widen,
 } from "../types.ts";
-import { Checked, coerceTo, Cx, Env, errorResult, failed, NEVER, report, unparen } from "./context.ts";
+import {
+  Checked,
+  coerce,
+  coerceTo,
+  Cx,
+  Env,
+  errorResult,
+  failed,
+  NEVER,
+  report,
+  unparen,
+} from "./context.ts";
 import { onlyArrayElem } from "./env.ts";
 import { checkValue } from "./expr.ts";
 import { lookup } from "./names.ts";
@@ -62,9 +73,9 @@ export function checkArrayLit(
   // As in tsc, the element type of an array literal is the widened union of the element types
   const elem: Type = ctxElem !== undefined ? ctxElem : widen(acc);
   const out: TExpr[] = [];
-  for (const x of elems) out.push(coerceTo(x, elem));
+  for (const x of elems) out.push(coerce(x, elemRepOfType(elem)));
   return {
-    e: { k: "arrlit", elem: repOfType(elem), elemType: typeToString(elem), elems: out },
+    e: { k: "arrlit", elem: elemRepOfType(elem), elemType: typeToString(elem), elems: out },
     ty: arrayOf(elem),
     rep: "arr",
   };

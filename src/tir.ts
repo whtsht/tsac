@@ -12,8 +12,27 @@ export type FnMember = Member & { k: "fn" };
 // members have different representations, such as `number | undefined`. "obj" is a pointer to an
 // object (TsObject *), whose properties are stored unboxed in the representation of their types.
 // "map" is a pointer to a map (TsMap *), whose values are stored as tagged values. "fn" is a pointer to a
-// function value (TsFunc *).
-export type Rep = "f64" | "bool" | "str" | "arr" | "obj" | "map" | "fn" | "val" | "void";
+// function value (TsFunc *). "nstr", "narr", "nobj", "nmap" and "nfn" are the representations of a
+// type whose members other than undefined and null all have representation "str", "arr", "obj", "map"
+// or "fn", together with undefined or null or both: the same pointer, with undefined as NULL and null
+// as TSAC_NULL_PTR (address 1), so that one comparison tells whether the value is a pointer. Undefined
+// is NULL because memory that the garbage collector allocates is zeroed, and a property that the
+// constructor does not assign must read as undefined.
+export type Rep =
+  | "f64"
+  | "bool"
+  | "str"
+  | "arr"
+  | "obj"
+  | "map"
+  | "fn"
+  | "nstr"
+  | "narr"
+  | "nobj"
+  | "nmap"
+  | "nfn"
+  | "val"
+  | "void";
 
 // Storage layout of objects: the properties in storage order with their representations. Every
 // object starts with a pointer to the shape of its layout. Objects with equal layouts (equal id)
@@ -139,8 +158,9 @@ export type TExpr =
   | { k: "bitnot"; e: TExpr }
   | { k: "not"; e: TExpr }
   | { k: "arith"; op: ArithOp; l: TExpr; r: TExpr }
-  // Operands have the same representation. val operands are compared with strict equality only,
-  // and arr and obj operands are compared by reference.
+  // Operands have the same representation, or one is a pointer and the other a nullable pointer of the
+  // same kind, whose representation rep is. val operands are compared with strict equality only, and
+  // pointers other than strings are compared by reference.
   | { k: "cmp"; op: CmpOp; l: TExpr; r: TExpr; rep: Rep }
   // e === undefined
   | { k: "isundef"; e: TExpr }
@@ -154,15 +174,18 @@ export type TExpr =
   | { k: "seq"; first: TExpr; then: TExpr }
   // Conversion to a tagged value
   | { k: "box"; e: TExpr }
-  // Payload of a tagged value; the static type guarantees that the tag matches rep
+  // Conversion of a tagged value or a nullable pointer to rep; the static type guarantees that the
+  // value has a representation in rep: for a tagged value, that the tag matches rep, and for a
+  // nullable pointer converted to its pointer representation, that it is not undefined or null
   | { k: "unbox"; rep: Rep; e: TExpr }
-  // l ?? r where l is a tagged value: r (already in representation rep) is evaluated only when l
-  // is undefined or null; otherwise the result is l converted to rep
+  // l ?? r where l is a tagged value or a nullable pointer: r (already in representation rep) is
+  // evaluated only when l is undefined or null; otherwise the result is l converted to rep
   | { k: "coalesce"; l: TExpr; r: TExpr; rep: Rep }
   | { k: "typeof"; e: TExpr }
   // typeof e === name
   | { k: "typeis"; e: TExpr; name: string }
-  // Run-time check of `e as T`: e (a tagged value, an array or an object) must have one of the tags in
+  // Run-time check of `e as T`: e (a tagged value, a nullable pointer, an array or an object) must have
+  // one of the tags in
   // `tags`, when arrType is given, an array must have that element type, and when cls is given, an
   // object must be an instance of cls or of a class derived from it. Otherwise a TypeError is thrown.
   // The result is e unchanged.
@@ -354,7 +377,7 @@ function repOfMember(m: Member): Rep {
   return "val";
 }
 
-function lvalueRep(lv: LValue): Rep {
+export function lvalueRep(lv: LValue): Rep {
   if (lv.k === "var") return repOfType(lv.sym.declared);
   if (lv.k === "elem") return "val";
   if (lv.k === "arrlen") return "f64";
@@ -366,12 +389,45 @@ function lvalueRep(lv: LValue): Rep {
 export function repOfType(t: Type | undefined): Rep {
   if (t === undefined) return "void";
   let rep: Rep | undefined = undefined;
+  let nullish = false;
   for (const m of t) {
+    if (m.k === "undef" || m.k === "null") {
+      nullish = true;
+      continue;
+    }
     const r = repOfMember(m);
     if (rep !== undefined && rep !== r) return "val";
     rep = r;
   }
-  return rep === undefined ? "f64" : rep;
+  if (!nullish) return rep === undefined ? "f64" : rep;
+  if (rep === "str") return "nstr";
+  if (rep === "arr") return "narr";
+  if (rep === "obj") return "nobj";
+  if (rep === "map") return "nmap";
+  if (rep === "fn") return "nfn";
+  return "val";
+}
+
+// The representation of the values of a nullable pointer representation other than undefined and null;
+// any other representation itself
+export function baseRep(rep: Rep): Rep {
+  if (rep === "nstr") return "str";
+  if (rep === "narr") return "arr";
+  if (rep === "nobj") return "obj";
+  if (rep === "nmap") return "map";
+  if (rep === "nfn") return "fn";
+  return rep;
+}
+
+export function isNullableRep(rep: Rep): boolean {
+  return baseRep(rep) !== rep;
+}
+
+// The representation of the elements of an array with element type t. Arrays keep the elements of
+// nullable pointer types as tagged values, which have a value for holes.
+export function elemRepOfType(t: Type): Rep {
+  const rep = repOfType(t);
+  return isNullableRep(rep) ? "val" : rep;
 }
 
 export function repOf(e: TExpr): Rep {

@@ -3,7 +3,7 @@
 
 import { ClassDecl, Expr, Param, Stmt, TypeDecl, TypeNode } from "../ast.ts";
 import { Diag } from "../diag.ts";
-import { ClassDesc, FuncSym, Rep, repOfType, TExpr, TStmt, VarSym } from "../tir.ts";
+import { ClassDesc, FuncSym, isNullableRep, Rep, repOfType, TExpr, TStmt, VarSym } from "../tir.ts";
 import { hasMember, isNumberType, Narrowing, ObjType, Type, TypeParamInfo, typeToString } from "../types.ts";
 
 // A namespace import (`import * as ns`) binds ns to the module whose top-level statements are body
@@ -284,12 +284,13 @@ export function errorResult(): Checked {
 }
 
 // Converts a checked value to the representation of the location it is stored in. Unboxing is only
-// requested where the static type guarantees the tag. Other mismatches occur only together with a
-// reported type error.
+// requested where the static type guarantees the tag, or that a nullable pointer is not undefined or
+// null. A pointer is stored unchanged in a location of its nullable representation. Other mismatches
+// occur only together with a reported type error.
 export function coerce(r: Checked, rep: Rep): TExpr {
   if (r.rep === rep || rep === "void" || r.rep === "void") return r.e;
   if (rep === "val") return { k: "box", e: r.e };
-  if (r.rep === "val") return { k: "unbox", rep: rep, e: r.e };
+  if (r.rep === "val" || isNullableRep(r.rep)) return { k: "unbox", rep: rep, e: r.e };
   return r.e;
 }
 

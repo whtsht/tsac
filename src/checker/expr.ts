@@ -1,7 +1,7 @@
 // Expressions: dispatch on the syntax, identifiers, operators and `as`.
 
 import { AssignOp, Expr } from "../ast.ts";
-import { ArithOp, ClassDesc, repOfType, TExpr } from "../tir.ts";
+import { ArithOp, ClassDesc, isNullableRep, lvalueRep, repOfType, TExpr } from "../tir.ts";
 import {
   assignable,
   assignmentReduced,
@@ -32,7 +32,6 @@ import {
   Binding,
   Checked,
   coerce,
-  coerceTo,
   Cx,
   Env,
   errorResult,
@@ -155,10 +154,7 @@ export function checkBinding(
   }
   const declRep = repOfType(sym.declared);
   const rep = repOfType(ty);
-  if (declRep === "val" && rep !== "val") {
-    return { e: { k: "unbox", rep: rep, e: { k: "var", sym: sym } }, ty: ty, rep: rep };
-  }
-  return { e: { k: "var", sym: sym }, ty: ty, rep: declRep };
+  return { e: coerce({ e: { k: "var", sym: sym }, ty: ty, rep: declRep }, rep), ty: ty, rep: rep };
 }
 
 function onlyClasses(t: Type): boolean {
@@ -338,9 +334,9 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
         }
         afterAssign(cx, env, tgt, assignmentReduced(tgt.declared, v.ty));
         return {
-          e: { k: "assign", target: tgt.lv, value: coerceTo(v, tgt.declared) },
+          e: { k: "assign", target: tgt.lv, value: coerce(v, lvalueRep(tgt.lv)) },
           ty: v.ty,
-          rep: repOfType(tgt.declared),
+          rep: lvalueRep(tgt.lv),
         };
       }
       if (tgt.lv.k === "elem" || tgt.lv.k === "arrlen") {
@@ -348,7 +344,8 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
         checkExpr(cx, e.value, env, false);
         return errorResult();
       }
-      if (repOfType(tgt.declared) === "val") {
+      const declRep = repOfType(tgt.declared);
+      if (declRep === "val" || isNullableRep(declRep)) {
         const what = tgt.sym === undefined ? "a property" : "a variable";
         report(cx, e.pos, "compound assignment to " + what + " of a union type is not supported");
         checkExpr(cx, e.value, env, false);

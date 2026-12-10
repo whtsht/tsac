@@ -17,10 +17,13 @@ import { numberToString } from "./sys.ts";
 import {
   ArithOp,
   ArrFn,
+  baseRep,
   ClassDesc,
+  elemRepOfType,
   FnMember,
   FuncSym,
   hasSideEffect,
+  isNullableRep,
   Layout,
   LValue,
   MapFn,
@@ -57,6 +60,8 @@ interface EmitState {
 }
 
 function cType(rep: Rep): string {
+  // A nullable pointer has the C type of its pointer representation
+  if (isNullableRep(rep)) return cType(baseRep(rep));
   if (rep === "f64") return "double";
   if (rep === "bool") return "bool";
   if (rep === "str") return "TsString*";
@@ -69,7 +74,8 @@ function cType(rep: Rep): string {
 }
 
 function hasPointers(rep: Rep): boolean {
-  return rep === "str" || rep === "arr" || rep === "obj" || rep === "map" || rep === "fn" || rep === "val";
+  const b = baseRep(rep);
+  return b === "str" || b === "arr" || b === "obj" || b === "map" || b === "fn" || b === "val";
 }
 
 // Suffix of the runtime functions specialized for a representation (tsac_box_num etc.)
@@ -108,6 +114,31 @@ function typeofTags(name: string): string[] {
 function after(st: EmitState, e: TExpr, value: string): string {
   if (!hasSideEffect(e)) return value;
   return "((void)" + expr(st, e) + ", " + value + ")";
+}
+
+// The TsValue tag of the values of a pointer representation
+function pointerTag(rep: Rep): string {
+  if (rep === "str") return "TSAC_TAG_STRING";
+  if (rep === "obj") return "TSAC_TAG_OBJECT";
+  if (rep === "map") return "TSAC_TAG_MAP";
+  if (rep === "fn") return "TSAC_TAG_FUNCTION";
+  return "TSAC_TAG_ARRAY";
+}
+
+// The C value code of representation `from` in representation `to`. The static type guarantees that
+// the value has a representation in `to` (see the unbox node).
+function convert(code: string, from: Rep, to: Rep): string {
+  if (from === to) return code;
+  if (to === "val") {
+    if (isNullableRep(from)) return "tsac_box_nptr(" + code + ", " + pointerTag(baseRep(from)) + ")";
+    return "tsac_box_" + repName(from) + "(" + code + ")";
+  }
+  if (from === "val") {
+    if (isNullableRep(to)) return "((" + cType(to) + ")tsac_unbox_nptr(" + code + "))";
+    return code + ".u." + payload(to);
+  }
+  // A pointer and a nullable pointer of the same kind have the same C type
+  return code;
 }
 
 // Member of TsValue's payload union holding a value of the representation
@@ -243,7 +274,10 @@ function layoutNumber(st: EmitState, layout: Layout): number {
   const entries: string[] = [];
   for (const f of layout.fields) {
     members += " " + cType(f.rep) + " " + fieldName(f.name) + ";";
-    entries.push("{" + propName(st, f.name) + ", offsetof(" + struct + ", " + fieldName(f.name) + ")}");
+    const tag = isNullableRep(f.rep) ? pointerTag(baseRep(f.rep)) : "0";
+    entries.push(
+      "{" + propName(st, f.name) + ", offsetof(" + struct + ", " + fieldName(f.name) + "), " + tag + "}",
+    );
   }
   st.layoutDecls.push("typedef struct { const TsShape* shape;" + members + " } " + struct + ";");
   // A class without properties has an empty layout, and C has no empty arrays
@@ -507,8 +541,7 @@ function mapKey(stringKeys: boolean, key: string): string {
 
 // The value of a map entry (a TsValue) in the representation rep
 function entryValue(entry: string, rep: Rep): string {
-  if (rep === "val") return entry + "->value";
-  return entry + "->value.u." + payload(rep);
+  return convert(entry + "->value", "val", rep);
 }
 
 function pushFn(elem: Rep): string {
@@ -553,6 +586,9 @@ function truthyTest(rep: Rep, v: string): string {
   if (rep === "f64") return "(" + v + " == " + v + " && " + v + " != 0)";
   if (rep === "str") return "(" + v + "->len != 0)";
   if (rep === "val") return "tsac_truthy(" + v + ")";
+  if (isNullableRep(rep)) {
+    return rep === "nstr" ? "(TSAC_IS_PTR(" + v + ") && " + v + "->len != 0)" : "TSAC_IS_PTR(" + v + ")";
+  }
   return "((void)" + v + ", true)";
 }
 
@@ -638,6 +674,19 @@ function expr(st: EmitState, e: TExpr): string {
         if (e.op === "!==") return withDecls(s.decls, "(!tsac_str_eq(" + l + ", " + r + "))");
         return withDecls(s.decls, "(tsac_str_compare(" + l + ", " + r + ") " + e.op + " 0)");
       }
+      if (e.rep === "nstr") {
+        // Equal when both are the same pointer (undefined, null or a string) or strings with equal contents
+        const a = temp(st);
+        const b = temp(st);
+        const strs = "TSAC_IS_PTR(" + a + ") && TSAC_IS_PTR(" + b + ")";
+        const eq = "(" + a + " == " + b + " || (" + strs + " && tsac_str_eq(" + a + ", " + b + ")))";
+        return withDecls(
+          s.decls,
+          "({ TsString* " + a + " = " + l + "; TsString* " + b + " = " + r + "; " +
+            (e.op === "===" ? eq : "!" + eq) +
+            "; })",
+        );
+      }
       if (e.rep === "val") {
         if (e.op === "===") return withDecls(s.decls, "tsac_val_eq(" + l + ", " + r + ")");
         return withDecls(s.decls, "(!tsac_val_eq(" + l + ", " + r + "))");
@@ -648,14 +697,18 @@ function expr(st: EmitState, e: TExpr): string {
     case "isundef":
     case "isnull": {
       const tag = e.k === "isundef" ? "TSAC_TAG_UNDEFINED" : "TSAC_TAG_NULL";
-      if (repOf(e.e) === "val") return "(" + expr(st, e.e) + ".tag == " + tag + ")";
+      const rep = repOf(e.e);
+      if (rep === "val") return "(" + expr(st, e.e) + ".tag == " + tag + ")";
+      if (isNullableRep(rep)) {
+        return "(" + expr(st, e.e) + " == " + (e.k === "isundef" ? "NULL" : "TSAC_NULL_PTR") + ")";
+      }
       // A value of another representation is neither undefined nor null
       return after(st, e.e, "false");
     }
     case "box":
-      return "tsac_box_" + repName(repOf(e.e)) + "(" + expr(st, e.e) + ")";
+      return convert(expr(st, e.e), repOf(e.e), "val");
     case "unbox":
-      return expr(st, e.e) + ".u." + payload(e.rep);
+      return convert(expr(st, e.e), repOf(e.e), e.rep);
     case "truthy": {
       const rep = repOf(e.e);
       const t = temp(st);
@@ -673,26 +726,38 @@ function expr(st: EmitState, e: TExpr): string {
     }
     case "coalesce": {
       const t = temp(st);
-      const other = e.rep === "val" ? t : t + ".u." + payload(e.rep);
-      return "({ TsValue " + t + " = " + expr(st, e.l) + "; " + t + ".tag == TSAC_TAG_UNDEFINED || " + t +
-        ".tag == TSAC_TAG_NULL ? " + expr(st, e.r) + " : " + other + "; })";
+      const rep = repOf(e.l);
+      const nullish = rep === "val"
+        ? t + ".tag == TSAC_TAG_UNDEFINED || " + t + ".tag == TSAC_TAG_NULL"
+        : "!TSAC_IS_PTR(" + t + ")";
+      return "({ " + cType(rep) + " " + t + " = " + expr(st, e.l) + "; " + nullish + " ? " + expr(st, e.r) +
+        " : " + convert(t, rep, e.rep) + "; })";
     }
-    case "tostr":
-      return "tsac_str_from_" + repName(repOf(e.e)) + "(" + expr(st, e.e) + ")";
+    // A nullable pointer is converted to a string, and its typeof is taken, as a tagged value
+    case "tostr": {
+      const rep = repOf(e.e);
+      if (isNullableRep(rep)) return "tsac_str_from_val(" + convert(expr(st, e.e), rep, "val") + ")";
+      return "tsac_str_from_" + repName(rep) + "(" + expr(st, e.e) + ")";
+    }
     case "typeof": {
       const rep = repOf(e.e);
-      if (rep === "val") return "tsac_typeof(" + expr(st, e.e) + ")";
+      if (rep === "val" || isNullableRep(rep)) {
+        return "tsac_typeof(" + convert(expr(st, e.e), rep, "val") + ")";
+      }
       return after(st, e.e, stringLiteral(st, typeofRep(rep)));
     }
     case "typeis": {
       const rep = repOf(e.e);
-      if (rep !== "val") return after(st, e.e, typeofRep(rep) === e.name ? "true" : "false");
+      if (rep !== "val" && !isNullableRep(rep)) {
+        return after(st, e.e, typeofRep(rep) === e.name ? "true" : "false");
+      }
       const tags = typeofTags(e.name);
       if (tags.length === 0) return after(st, e.e, "false");
       const t = temp(st);
       const tests: string[] = [];
       for (const tag of tags) tests.push(t + ".tag == " + tag);
-      return "({ TsValue " + t + " = " + expr(st, e.e) + "; " + tests.join(" || ") + "; })";
+      return "({ TsValue " + t + " = " + convert(expr(st, e.e), rep, "val") + "; " + tests.join(" || ") +
+        "; })";
     }
     case "cast": {
       let mask = 0;
@@ -706,14 +771,18 @@ function expr(st: EmitState, e: TExpr): string {
       const cls = e.cls;
       if (cls !== undefined) {
         const desc = "&tsac_class_" + classNumber(st, cls);
-        if (repOf(e.e) === "obj") {
-          return "tsac_check_obj(" + expr(st, e.e) + ", " + desc + ", " + target + ")";
-        }
-        return "tsac_check_instance(" + expr(st, e.e) + ", " + mask + "u, " + arrType + ", " + desc + ", " +
-          target + ")";
+        const rep = repOf(e.e);
+        if (rep === "obj") return "tsac_check_obj(" + expr(st, e.e) + ", " + desc + ", " + target + ")";
+        const checked = "tsac_check_instance(" + convert(expr(st, e.e), rep, "val") + ", " + mask + "u, " +
+          arrType + ", " + desc + ", " + target + ")";
+        return convert(checked, "val", rep);
       }
-      if (repOf(e.e) === "arr") {
-        return "tsac_check_arr(" + expr(st, e.e) + ", " + arrType + ", " + target + ")";
+      const rep = repOf(e.e);
+      if (rep === "arr") return "tsac_check_arr(" + expr(st, e.e) + ", " + arrType + ", " + target + ")";
+      if (isNullableRep(rep)) {
+        return "((" + cType(rep) + ")tsac_check_nptr(" + expr(st, e.e) + ", " + pointerTag(baseRep(rep)) +
+          ", " +
+          mask + "u, " + arrType + ", " + target + "))";
       }
       return "tsac_check_val(" + expr(st, e.e) + ", " + mask + "u, " + arrType + ", " + target + ")";
     }
@@ -814,6 +883,12 @@ function expr(st: EmitState, e: TExpr): string {
     }
     case "prop": {
       const o = temp(st);
+      // The members of a union of object types can store a property of a tagged type as a tagged value
+      // or as a nullable pointer (see the checker's propertyOf)
+      if (e.layout === undefined && e.rep === "val") {
+        return "({ TsObject* " + o + " = " + expr(st, e.obj) + "; tsac_shape_read_val(" + o + ", " +
+          propName(st, e.name) + "); })";
+      }
       return "({ TsObject* " + o + " = " + expr(st, e.obj) + "; *" +
         fieldAddr(st, o, e.layout, e.name, e.rep) +
         "; })";
@@ -889,7 +964,9 @@ function expr(st: EmitState, e: TExpr): string {
       const f = temp(st);
       const n = temp(st);
       const k = temp(st);
-      const args = [f, elemRef(a, e.elem, k), "(double)" + k, a].slice(0, e.type.params.length + 1);
+      const value = e.type.params[0];
+      const elem = value === undefined ? "" : convert(elemRef(a, e.elem, k), e.elem, repOfType(value.type));
+      const args = [f, elem, "(double)" + k, a].slice(0, e.type.params.length + 1);
       // A hole is not an element, and the callback is not called for it
       const hole = e.elem === "val" ? " || " + elemRef(a, e.elem, k) + ".tag == TSAC_TAG_HOLE" : "";
       return "({ TsArray* " + a + " = " + expr(st, e.arr) + "; TsFunc* " + f + " = " + expr(st, e.f) +
@@ -909,7 +986,11 @@ function expr(st: EmitState, e: TExpr): string {
       let i = 0;
       for (const a of e.args) {
         if (i > 0) code += "tsac_log_sep(); ";
-        code += "tsac_log_" + repName(repOf(a)) + "(" + (vals[i] ?? "") + "); ";
+        const rep = repOf(a);
+        const v = vals[i] ?? "";
+        code += isNullableRep(rep)
+          ? "tsac_log_val(" + convert(v, rep, "val") + "); "
+          : "tsac_log_" + repName(rep) + "(" + v + "); ";
         i += 1;
       }
       return code + "tsac_log_end(); })";
@@ -1026,13 +1107,14 @@ function stmt(st: EmitState, s: TStmt): void {
     case "forof": {
       const arr = temp(st);
       const index = temp(st);
-      const elem = repOfType(s.sym.declared);
+      // The loop variable has the element type of the array
+      const elem = elemRepOfType(s.sym.declared);
       line(st, "{");
       st.indent += 1;
       line(st, "TsArray* " + arr + " = " + expr(st, s.iter) + ";");
       line(st, "for (uint32_t " + index + " = 0; " + index + " < " + arr + "->len; " + index + "++) {");
       st.indent += 1;
-      line(st, declare(s.sym, elemRead(arr, elem, index)));
+      line(st, declare(s.sym, convert(elemRead(arr, elem, index), elem, repOfType(s.sym.declared))));
       for (const b of s.body) stmt(st, b);
       st.indent -= 1;
       line(st, "}");

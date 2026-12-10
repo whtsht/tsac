@@ -3,7 +3,7 @@
 // classes. Also `new Array`.
 
 import { Expr } from "../ast.ts";
-import { FuncSym, MathFn, repOfType, StrFn, strFnRep, TExpr, VarSym } from "../tir.ts";
+import { elemRepOfType, FuncSym, MathFn, repOfType, StrFn, strFnRep, TExpr, VarSym } from "../tir.ts";
 import {
   arrayElem,
   arrayOf,
@@ -29,6 +29,7 @@ import {
   Binding,
   Checked,
   ClassSym,
+  coerce,
   coerceTo,
   Cx,
   Env,
@@ -612,6 +613,17 @@ function onlyArg(cx: Cx, e: Expr & { kind: "Call" }, method: string): Expr | und
 // Checks that an argument is assignable to its parameter type and converts it to the representation of
 // that type
 function argTo(cx: Cx, pos: number, r: Checked, param: Type): TExpr {
+  checkArgType(cx, pos, r, param);
+  return coerceTo(r, param);
+}
+
+// argTo for an argument that is stored as an element of an array with element type elem
+function elemArgTo(cx: Cx, pos: number, r: Checked, elem: Type): TExpr {
+  checkArgType(cx, pos, r, elem);
+  return coerce(r, elemRepOfType(elem));
+}
+
+function checkArgType(cx: Cx, pos: number, r: Checked, param: Type): void {
   if (!assignable(r.ty, param)) {
     report(
       cx,
@@ -620,7 +632,6 @@ function argTo(cx: Cx, pos: number, r: Checked, param: Type): TExpr {
         typeToString(param) + "'." + invarianceNote(r.ty, param),
     );
   }
-  return coerceTo(r, param);
 }
 
 // Array.prototype.includes, pop, concat, slice, fill and forEach on an array with element type elem. Returns
@@ -633,7 +644,7 @@ function checkArrayMethod(
   elem: Type,
   env: Env,
 ): Checked | undefined {
-  const rep = repOfType(elem);
+  const rep = elemRepOfType(elem);
   const name = callee.name;
   if (name === "includes") {
     if (rep !== "f64" && rep !== "str") {
@@ -681,7 +692,7 @@ function checkArrayMethod(
       report(cx, e.pos, "Expected 1-3 arguments, but got " + e.args.length + ".");
       return errorResult();
     }
-    const value = argTo(cx, first.pos, checkValue(cx, first, env, elem), elem);
+    const value = elemArgTo(cx, first.pos, checkValue(cx, first, env, elem), elem);
     const rest: Expr & { kind: "Call" } = {
       kind: "Call",
       callee: e.callee,
@@ -734,7 +745,11 @@ function checkForEach(cx: Cx, e: Expr & { kind: "Call" }, obj: Checked, elem: Ty
     return errorResult();
   }
   invalidateAll(cx, env);
-  return { e: { k: "foreach", elem: repOfType(elem), arr: obj.e, f: r.e, type: ft }, ty: NEVER, rep: "void" };
+  return {
+    e: { k: "foreach", elem: elemRepOfType(elem), arr: obj.e, f: r.e, type: ft },
+    ty: NEVER,
+    rep: "void",
+  };
 }
 
 // new Array<T>(len), for an element type T that includes undefined: an array of len holes
@@ -832,11 +847,11 @@ function checkMethodCall(
   if (elem !== undefined && callee.name === "push") {
     const a = onlyArg(cx, e, "push");
     if (a === undefined) return errorResult();
-    const value = argTo(cx, a.pos, checkValue(cx, a, env, elem), elem);
+    const value = elemArgTo(cx, a.pos, checkValue(cx, a, env, elem), elem);
     invalidateProperty(cx, env, "length");
     invalidateMissingElements(cx, env);
     return {
-      e: { k: "push", elem: repOfType(elem), arr: obj.e, value: value },
+      e: { k: "push", elem: elemRepOfType(elem), arr: obj.e, value: value },
       ty: NUMBER,
       rep: "f64",
     };

@@ -30,6 +30,7 @@ import {
   Binding,
   Checked,
   ClosureCtx,
+  coerce,
   coerceTo,
   Cx,
   Env,
@@ -251,7 +252,7 @@ function captureInto(cx: Cx, c: ClosureCtx, sym: VarSym): VarSym {
   const declRep = repOfType(sym.declared);
   const rep = repOfType(ty);
   const read: TExpr = { k: "var", sym: sym };
-  c.values.push(declRep === "val" && rep !== "val" ? { k: "unbox", rep: rep, e: read } : read);
+  c.values.push(coerce({ e: read, ty: ty, rep: declRep }, rep));
   const copy = newVarSym(cx, sym.name, sym.isConst, false, sym.declPos);
   copy.declared = ty;
   copy.ready = true;

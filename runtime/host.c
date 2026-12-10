@@ -41,11 +41,11 @@ static char *encode_path(TsString *s) {
   return strlen(p) == len ? p : NULL;
 }
 
-TsValue tsac_sys_read_text_file(TsString *path) {
+TsString *tsac_sys_read_text_file(TsString *path) {
   char *p = encode_path(path);
-  if (p == NULL) return TSAC_UNDEFINED;
+  if (p == NULL) return NULL;
   int fd = open(p, O_RDONLY | O_CLOEXEC);
-  if (fd < 0) return TSAC_UNDEFINED;
+  if (fd < 0) return NULL;
   size_t cap = 65536;
   size_t len = 0;
   unsigned char *buf = malloc(cap);
@@ -63,7 +63,7 @@ TsValue tsac_sys_read_text_file(TsString *path) {
       // For example EISDIR: Deno throws IsADirectory
       free(buf);
       close(fd);
-      return TSAC_UNDEFINED;
+      return NULL;
     }
     len += (size_t)n;
   }
@@ -71,7 +71,7 @@ TsValue tsac_sys_read_text_file(TsString *path) {
   // A text longer than the maximum string length cannot be created; the exception is caught as well
   TsString *s = tsac_utf8_decode(buf, len, false);
   free(buf);
-  return s == NULL ? TSAC_UNDEFINED : tsac_box_str(s);
+  return s;
 }
 
 static bool write_all(int fd, const char *p, size_t n) {

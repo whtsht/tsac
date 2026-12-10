@@ -85,8 +85,8 @@ export interface TypeAlias {
 // a member, in the order the aliases were resolved; typeToString prints the name of such an alias in
 // place of its members. The instance type of a class is nominal: it is assignable only to itself, to
 // the instance types of its base classes and to the covariant instance types of a generic class (see
-// covariantInstance), while other object types are related by their properties. base is the instance type of the base class; the properties of a derived class start
-// with those of its base class.
+// covariantInstance), while other object types are related by their properties. base is the instance
+// type of the base class; the properties of a derived class start with those of its base class.
 export interface ObjType {
   id: number;
   name: string | undefined;
@@ -130,15 +130,6 @@ function covariantInstance(s: ObjType, t: ObjType): boolean {
   }
   t.covariantTarget = true;
   return true;
-}
-
-// Whether a value of instance type o of a generic class may be an instance for other type arguments
-export function hasCovariantInstances(o: ObjType): boolean {
-  if (o.generic === undefined) return false;
-  for (const a of o.typeArgs) {
-    if (classInstanceOf(a) !== undefined) return true;
-  }
-  return false;
 }
 
 // The instance type of a class when t is that type alone

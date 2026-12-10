@@ -269,7 +269,6 @@ interface FoundProp {
   uniform: boolean;
 }
 
-// shown is the type of the object before withConstraints, which diagnostics print as tsc does
 function objsOf(t: Type): ObjType[] {
   const objs: ObjType[] = [];
   for (const m of t) {
@@ -278,6 +277,7 @@ function objsOf(t: Type): ObjType[] {
   return objs;
 }
 
+// shown is the type of the object before withConstraints, which diagnostics print as tsc does
 function propertyOf(cx: Cx, obj: Checked, e: Expr & { kind: "Member" }, shown: Type): FoundProp | undefined {
   const recvErr = receiverError(obj);
   if (recvErr !== undefined) {

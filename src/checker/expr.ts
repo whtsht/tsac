@@ -8,7 +8,6 @@ import {
   BOOLEAN,
   boolLit,
   derivesFrom,
-  hasCovariantInstances,
   hasMember,
   isNumberType,
   Member,
@@ -49,6 +48,7 @@ import { checkNew } from "./map.ts";
 import { closuresCrossed, isImported, lookup } from "./names.ts";
 import { checkArrow, uncapturedMessage } from "./closure.ts";
 import { invarianceNote, layoutOf, resolveType } from "./resolve.ts";
+import { narrowableParams } from "./variance.ts";
 
 function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
   const b = lookup(cx, name);
@@ -556,7 +556,7 @@ function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
         report(cx, pos, "'as' to a union of several class types is not supported yet");
         return rejected;
       }
-      if (hasCovariantInstances(m.obj)) {
+      if (narrowableParams(cx, m.obj).length > 0) {
         report(
           cx,
           pos,

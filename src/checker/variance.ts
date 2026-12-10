@@ -13,20 +13,20 @@
 //   JavaScript.
 // - Through a value of type `G<T>` that a value of another instance type is converted to somewhere in
 //   the program, a property or a method whose type mentions such a type parameter in other positions,
-//   where no run-time check is possible, is rejected (checkCovariantAccess and checkCovariantCall). Within a method or a constructor of the class, `this` is an instance of exactly
-//   that class instance, since methods are called through the vtable of the object's class; within a
+//   where no run-time check is possible, is rejected (checkCovariantAccess and checkCovariantCall).
+//   Within a method or a constructor of the class, `this` is an instance of exactly that class instance, since methods are called through the vtable of the object's class; within a
 //   generic method, which is called directly, it is not.
 
 import { Expr, Method } from "../ast.ts";
 import { TStmt, VarSym } from "../tir.ts";
-import { classInstanceOf, findProp, FnParam, ObjType, Type, typeToString } from "../types.ts";
+import { classInstanceOf, findProp, ObjType, Type, typeToString } from "../types.ts";
 import { ClassSym, Cx, report } from "./context.ts";
 import { isThis } from "./class.ts";
 import { layoutOf } from "./resolve.ts";
 
 // The ids of the type parameters of the generic class of o whose type arguments in o are instance types
 // of classes; a value of type o may be an instance of the generic class for classes derived from them
-function narrowableParams(cx: Cx, o: ObjType): number[] {
+export function narrowableParams(cx: Cx, o: ObjType): number[] {
   const out: number[] = [];
   const g = o.generic === undefined ? undefined : cx.classes.get(o.generic.id);
   if (g === undefined) return out;
@@ -44,11 +44,11 @@ function mentions(t: Type, ids: number[], seen: number[]): boolean {
     if (m.k === "param" && ids.includes(m.param.id)) return true;
     if (m.k === "arr" && mentions(m.elem, ids, seen)) return true;
     if (m.k === "map" && (mentions(m.key, ids, seen) || mentions(m.value, ids, seen))) return true;
-    if (
-      m.k === "fn" &&
-      (paramsMention(m.params, ids, seen) || (m.ret !== undefined && mentions(m.ret, ids, seen)))
-    ) {
-      return true;
+    if (m.k === "fn") {
+      if (m.ret !== undefined && mentions(m.ret, ids, seen)) return true;
+      for (const p of m.params) {
+        if (mentions(p.type, ids, seen)) return true;
+      }
     }
     if (m.k === "obj" && !seen.includes(m.obj.id)) {
       seen.push(m.obj.id);
@@ -59,13 +59,6 @@ function mentions(t: Type, ids: number[], seen: number[]): boolean {
         if (mentions(p.type, ids, seen)) return true;
       }
     }
-  }
-  return false;
-}
-
-function paramsMention(ps: FnParam[], ids: number[], seen: number[]): boolean {
-  for (const p of ps) {
-    if (mentions(p.type, ids, seen)) return true;
   }
   return false;
 }
@@ -112,11 +105,6 @@ function isParamIn(t: Type, ids: number[]): boolean {
   return t.length === 1 && m !== undefined && m.k === "param" && ids.includes(m.param.id);
 }
 
-// Whether the object of a property access or a method call is an instance of exactly its type
-function exact(cx: Cx, object: Expr): boolean {
-  return cx.exactThis && isThis(object);
-}
-
 // Records the access to property name through object, whose type has the members objs, when its type
 // does not allow it (see the comment at the top). write tells whether the property is assigned.
 export function checkCovariantAccess(
@@ -127,7 +115,7 @@ export function checkCovariantAccess(
   write: boolean,
   pos: number,
 ): void {
-  if (exact(cx, object)) return;
+  if (cx.exactThis && isThis(object)) return;
   for (const o of objs) {
     const ids = narrowableParams(cx, o);
     const p = o.generic === undefined ? undefined : findProp(o.generic, name);
@@ -147,7 +135,7 @@ export function checkCovariantAccess(
 // Records the call of method name, found in class cls, through object when the method's type does not
 // allow it (see the comment at the top)
 export function checkCovariantCall(cx: Cx, object: Expr, cls: ClassSym, name: string, pos: number): void {
-  if (exact(cx, object)) return;
+  if (cx.exactThis && isThis(object)) return;
   let c: ClassSym | undefined = cls;
   while (c !== undefined && !c.methods.has(name)) c = c.base;
   const g = c === undefined ? undefined : c.generic;

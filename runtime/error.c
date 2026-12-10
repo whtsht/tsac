@@ -26,6 +26,12 @@ _Noreturn void tsac_throw_error(TsString *message) {
   exit(1);
 }
 
+_Noreturn void tsac_throw_object(TsObject *o) {
+  tsac_out_flush();
+  fprintf(stderr, "error: Uncaught %s\n", o->shape->cls->name);
+  exit(1);
+}
+
 // ---- Internal errors ----
 
 _Noreturn void tsac_internal_error(const char *what) {

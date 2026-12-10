@@ -1,2 +1,2 @@
-// error: only 'throw new Error(message)' is supported
+// error: only 'throw new Error(message)' and throwing an instance of a class are supported
 throw 1;

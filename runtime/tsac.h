@@ -282,6 +282,9 @@ TsMapEntry *tsac_map_next(TsMapIter *it);
 
 // Ends the program with an uncaught Error. message is NULL for new Error().
 _Noreturn void tsac_throw_error(TsString *message);
+// Ends the program with an uncaught instance of a class. Deno prints the class name and the properties;
+// tsac prints the class name.
+_Noreturn void tsac_throw_object(TsObject *o);
 // Reached when no case of a switch that the checker has proven exhaustive matches; aborts with an
 // internal error.
 _Noreturn void tsac_unreachable(void);

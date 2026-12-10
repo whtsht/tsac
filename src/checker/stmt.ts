@@ -20,7 +20,7 @@ import {
   widen,
 } from "../types.ts";
 import { acceptsUndefined, rejectUnknown } from "./call.ts";
-import { checkBaseReady, checkCtorEnd } from "./class.ts";
+import { checkBaseReady, checkCtorEnd, classOf } from "./class.ts";
 import { checkCond, condValue, equalityExpr } from "./cond.ts";
 import {
   Checked,
@@ -420,7 +420,17 @@ function checkThrow(cx: Cx, s: Stmt & { kind: "Throw" }, env: Env, out: TStmt[])
   if (
     v.kind !== "New" || v.callee !== "Error" || lookup(cx, "Error") !== undefined || v.typeArgs !== undefined
   ) {
-    report(cx, s.value.pos, "only 'throw new Error(message)' is supported");
+    const r = checkExpr(cx, s.value, env, false);
+    if (failed(r)) return deadEnv();
+    if (classOf(cx, r.ty) === undefined) {
+      report(
+        cx,
+        s.value.pos,
+        "only 'throw new Error(message)' and throwing an instance of a class are supported",
+      );
+      return deadEnv();
+    }
+    out.push({ k: "throwobj", e: r.e });
     return deadEnv();
   }
   if (v.args.length > 1) {

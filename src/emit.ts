@@ -1045,6 +1045,9 @@ function stmt(st: EmitState, s: TStmt): void {
     case "throw":
       line(st, "tsac_throw_error(" + (s.message === undefined ? "NULL" : expr(st, s.message)) + ");");
       return;
+    case "throwobj":
+      line(st, "tsac_throw_object(" + expr(st, s.e) + ");");
+      return;
     case "break":
       line(st, "break;");
       return;

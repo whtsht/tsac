@@ -290,6 +290,8 @@ export type TStmt =
   // The exception is never caught because try/catch is not supported, so the statement ends the
   // program. message is undefined for new Error().
   | { k: "throw"; message: TExpr | undefined }
+  // Throws an instance of a class
+  | { k: "throwobj"; e: TExpr }
   | { k: "return"; e: TExpr | undefined }
   | { k: "break" }
   | { k: "continue" }

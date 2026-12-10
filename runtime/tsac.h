@@ -196,7 +196,8 @@ bool tsac_val_eq(TsValue a, TsValue b);
 TsString *tsac_str_from_val(TsValue v);
 // The typeof operator
 TsString *tsac_typeof(TsValue v);
-// Checks of `as` (the only operation whose behavior differs from JavaScript): the value must have
+// Checks of `as` (whose behavior differs from JavaScript), also used for the arguments of methods of
+// instances of generic classes (see src/checker/variance.ts): the value must have
 // a tag whose bit (1 << tag) is set in tags and, if arr_type is not NULL and the value is an array,
 // that element type. Otherwise a TypeError naming the target type is thrown. Returns the value.
 TsValue tsac_check_val(TsValue v, uint32_t tags, const char *arr_type, const char *target);

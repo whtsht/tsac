@@ -83,9 +83,9 @@ export interface TypeAlias {
 // can refer to themselves, and ready is set then. name is the interface or type alias name, used in
 // diagnostics. An object type without a name lists in aliases the type aliases whose types have it as
 // a member, in the order the aliases were resolved; typeToString prints the name of such an alias in
-// place of its members. The instance type of a class is nominal: it is assignable only to itself and
-// to the instance types of its base classes, while other object types are related by their
-// properties. base is the instance type of the base class; the properties of a derived class start
+// place of its members. The instance type of a class is nominal: it is assignable only to itself, to
+// the instance types of its base classes and to the covariant instance types of a generic class (see
+// covariantInstance), while other object types are related by their properties. base is the instance type of the base class; the properties of a derived class start
 // with those of its base class.
 export interface ObjType {
   id: number;
@@ -99,16 +99,52 @@ export interface ObjType {
   // the type arguments and the instance type of the generic class; empty and undefined otherwise
   typeArgs: Type[];
   generic: ObjType | undefined;
+  // For an instance type of a generic class: whether a value of another instance type of the class has
+  // been found assignable to it (see covariantInstance)
+  covariantTarget: boolean;
 }
 
 // Whether s is t or the instance type of a class derived from t
 export function derivesFrom(s: ObjType, t: ObjType): boolean {
   let c: ObjType | undefined = s;
   while (c !== undefined) {
-    if (c === t) return true;
+    if (c === t || covariantInstance(c, t)) return true;
     c = c.base;
   }
   return false;
+}
+
+// Whether s and t are instance types of the same generic class whose type arguments are equal or are
+// instance types of classes, s's derived from t's. Such instances have the same C representation. The
+// relation is unsound for writes, which the checker restricts (see narrowableParams).
+function covariantInstance(s: ObjType, t: ObjType): boolean {
+  if (s.generic === undefined || s.generic !== t.generic) return false;
+  for (let i = 0; i < s.typeArgs.length; i++) {
+    const a = s.typeArgs[i];
+    const b = t.typeArgs[i];
+    if (a === undefined || b === undefined) return false;
+    if (typeEquals(a, b)) continue;
+    const x = classInstanceOf(a);
+    const y = classInstanceOf(b);
+    if (x === undefined || y === undefined || !derivesFrom(x, y)) return false;
+  }
+  t.covariantTarget = true;
+  return true;
+}
+
+// Whether a value of instance type o of a generic class may be an instance for other type arguments
+export function hasCovariantInstances(o: ObjType): boolean {
+  if (o.generic === undefined) return false;
+  for (const a of o.typeArgs) {
+    if (classInstanceOf(a) !== undefined) return true;
+  }
+  return false;
+}
+
+// The instance type of a class when t is that type alone
+export function classInstanceOf(t: Type): ObjType | undefined {
+  const m = t[0];
+  return t.length === 1 && m !== undefined && m.k === "obj" && m.obj.nominal ? m.obj : undefined;
 }
 
 export function findProp(o: ObjType, name: string): Prop | undefined {

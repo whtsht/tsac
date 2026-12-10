@@ -8,6 +8,7 @@ import {
   BOOLEAN,
   boolLit,
   derivesFrom,
+  hasCovariantInstances,
   hasMember,
   isNumberType,
   Member,
@@ -454,8 +455,9 @@ function derivedIn(o: ObjType, t: Type): boolean {
 
 // `e as target`. tsc accepts the assertion when the types overlap (TS2352 otherwise). tsac converts
 // the representation, and checks at run time that the value belongs to the target type when the
-// source type has members outside of it; a failed check throws a TypeError. This check is the one
-// place where tsac's behavior differs from JavaScript, where `as` has no effect.
+// source type has members outside of it; a failed check throws a TypeError. This check and the check
+// of the arguments of covariant instances of generic classes (see variance.ts) are the places where
+// tsac's behavior differs from JavaScript, where `as` has no effect.
 function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
   // As in tsc, the expression has the target type even when the assertion is rejected, so that
   // later uses are checked against it; the placeholder expression is never emitted
@@ -552,6 +554,16 @@ function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
       if (m.k !== "obj" || !uncoveredObject) continue;
       if (cls !== undefined) {
         report(cx, pos, "'as' to a union of several class types is not supported yet");
+        return rejected;
+      }
+      if (hasCovariantInstances(m.obj)) {
+        report(
+          cx,
+          pos,
+          "'as' to an instance type of a generic class with a class among its type arguments is not " +
+            "supported yet (the run-time check tests the class of the object, and an instance for a derived " +
+            "type argument has another class)",
+        );
         return rejected;
       }
       cls = layoutOf(cx, m.obj).cls;

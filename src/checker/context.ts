@@ -3,7 +3,7 @@
 
 import { ClassDecl, Expr, Param, Stmt, TypeDecl, TypeNode } from "../ast.ts";
 import { Diag } from "../diag.ts";
-import { ClassDesc, FuncSym, Rep, repOfType, TExpr, VarSym } from "../tir.ts";
+import { ClassDesc, FuncSym, Rep, repOfType, TExpr, TStmt, VarSym } from "../tir.ts";
 import { hasMember, isNumberType, Narrowing, ObjType, Type, TypeParamInfo, typeToString } from "../types.ts";
 
 // A namespace import (`import * as ns`) binds ns to the module whose top-level statements are body
@@ -70,6 +70,8 @@ export interface InstanceBody {
   mod: ModuleScope;
   ctor: ClassSym | undefined;
   name: string;
+  // The statements that start the body (see paramChecks)
+  checks: TStmt[];
 }
 
 // A scope; the scope without a parent is the top-level scope of a module, which also holds the
@@ -157,6 +159,11 @@ export interface Cx {
   // The class whose constructor is being checked. Until every property is assigned, `this` is only used
   // to read and write properties (see checkThis).
   ctor: ClassSym | undefined;
+  // Whether `this` in the body being checked is an instance of exactly its class (see variance.ts)
+  exactThis: boolean;
+  // The accesses that are rejected if a value of another instance type is converted to the type obj
+  // (see checkCovariantAccess); instance is the value of Cx.instance where they are
+  covariantUses: { obj: ObjType; pos: number; message: string; instance: string | undefined }[];
   // The entries of the generic classes by the ids of their own instance types
   genericClasses: Map<number, TypeEntry>;
   // The type parameters in scope by name, while the types of a generic declaration are resolved and

@@ -52,6 +52,7 @@ import {
 } from "./class.ts";
 import { closuresCrossed, isImported, lookup, namespaceMember } from "./names.ts";
 import { layoutOf } from "./resolve.ts";
+import { checkCovariantAccess } from "./variance.ts";
 
 export function writableVar(cx: Cx, target: Expr): VarSym | undefined {
   if (target.kind !== "Ident") {
@@ -160,6 +161,7 @@ export function checkTarget(cx: Cx, target: Expr, env: Env, reads: boolean): Tar
     }
     const found = propertyOf(cx, obj, target, obj.ty);
     if (found === undefined) return undefined;
+    checkCovariantAccess(cx, target.object, objsOf(obj.ty), target.name, true, target.pos);
     if (!found.uniform) {
       report(
         cx,
@@ -268,6 +270,14 @@ interface FoundProp {
 }
 
 // shown is the type of the object before withConstraints, which diagnostics print as tsc does
+function objsOf(t: Type): ObjType[] {
+  const objs: ObjType[] = [];
+  for (const m of t) {
+    if (m.k === "obj") objs.push(m.obj);
+  }
+  return objs;
+}
+
 function propertyOf(cx: Cx, obj: Checked, e: Expr & { kind: "Member" }, shown: Type): FoundProp | undefined {
   const recvErr = receiverError(obj);
   if (recvErr !== undefined) {
@@ -278,10 +288,7 @@ function propertyOf(cx: Cx, obj: Checked, e: Expr & { kind: "Member" }, shown: T
     report(cx, e.pos, "Property '" + e.name + "' does not exist on type '" + typeToString(shown) + "'.");
     return undefined;
   }
-  const objs: ObjType[] = [];
-  for (const m of obj.ty) {
-    if (m.k === "obj") objs.push(m.obj);
-  }
+  const objs = objsOf(obj.ty);
   if (objs.length === 0 || objs.length !== obj.ty.length) {
     report(
       cx,
@@ -384,6 +391,7 @@ export function memberOf(cx: Cx, e: Expr & { kind: "Member" }, given: Checked, e
   }
   const found = propertyOf(cx, obj, e, given.ty);
   if (found === undefined) return errorResult();
+  checkCovariantAccess(cx, e.object, objsOf(obj.ty), e.name, false, e.pos);
   if (cx.ctor !== undefined && isThis(e.object)) checkThisPropRead(cx, env, e.name, e.pos);
   const ref = narrowRef(cx, e, env);
   const ty = ref === undefined ? found.type : refType(env, ref);

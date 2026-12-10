@@ -260,6 +260,7 @@ function newObjType(
     base: undefined,
     typeArgs: [],
     generic: undefined,
+    covariantTarget: false,
   };
   cx.nextObjId += 1;
   cx.pending.push({ obj: obj, node: node, mod: cx.mod, params: cx.typeParams });
@@ -331,6 +332,7 @@ function classInstanceType(cx: Cx, entry: TypeEntry, own: ObjType, args: Type[],
     base: undefined,
     typeArgs: args,
     generic: own,
+    covariantTarget: false,
   };
   cx.nextObjId += 1;
   entry.instances.set(key, obj);

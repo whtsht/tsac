@@ -99,9 +99,9 @@ export interface ObjType {
   // the type arguments and the instance type of the generic class; empty and undefined otherwise
   typeArgs: Type[];
   generic: ObjType | undefined;
-  // For an instance type of a generic class: whether a value of another instance type of the class has
-  // been found assignable to it (see covariantInstance)
-  covariantTarget: boolean;
+  // For an instance type of a generic class: the other instance types of the class that have been found
+  // assignable to it (see covariantInstance)
+  covariantSources: ObjType[];
 }
 
 // Whether s is t or the instance type of a class derived from t
@@ -128,7 +128,10 @@ function covariantInstance(s: ObjType, t: ObjType): boolean {
     const y = classInstanceOf(b);
     if (x === undefined || y === undefined || !derivesFrom(x, y)) return false;
   }
-  t.covariantTarget = true;
+  for (const x of t.covariantSources) {
+    if (x === s) return true;
+  }
+  t.covariantSources.push(s);
   return true;
 }
 

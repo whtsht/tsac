@@ -865,8 +865,11 @@ function expr(st: EmitState, e: TExpr): string {
         i += 1;
       }
       const fnType = cType(repOfType(slot.root.ret)) + " (*)(" + types.join(", ") + ")";
-      return "({ TsObject* " + r + " = " + expr(st, recv) + "; " + s.decls + "((" + fnType + ")" + r +
-        "->shape->cls->vtable[" + slot.index + "])(" + vals.join(", ") + "); })";
+      const callee = e.direct !== undefined
+        ? e.direct.cname
+        : "((" + fnType + ")" + r + "->shape->cls->vtable[" + slot.index + "])";
+      return "({ TsObject* " + r + " = " + expr(st, recv) + "; " + s.decls + callee + "(" + vals.join(", ") +
+        "); })";
     }
     case "math": {
       const s = sequence(st, e.args);

@@ -463,7 +463,7 @@ function checkClassMethodCall(
   if (args === undefined) return errorResult();
   invalidateCall(cx, env, fn);
   return {
-    e: { k: "method", fn: fn, args: [obj.e].concat(args) },
+    e: { k: "method", fn: fn, args: [obj.e].concat(args), cls: cls.desc, direct: undefined },
     ty: fn.ret === undefined ? NEVER : fn.ret,
     rep: repOfType(fn.ret),
   };

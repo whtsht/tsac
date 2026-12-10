@@ -32,7 +32,7 @@ import { evaluationOrder, Module } from "./modules.ts";
 import { FuncSym, TFunc, TProgram, TStmt, VarSym } from "./tir.ts";
 import { Type } from "./types.ts";
 import { Cx, ModuleScope, report, Scope, TopCall, Writes } from "./checker/context.ts";
-import { reportCovariantUses } from "./checker/variance.ts";
+import { recordCovariantSources, reportCovariantUses } from "./checker/variance.ts";
 import { addWrites, newEnv, sameWrites, summarizeWrites } from "./checker/env.ts";
 import { declares, declaresAny, predeclare } from "./checker/names.ts";
 import {
@@ -433,6 +433,7 @@ function checkProgram(
   checkInstanceBodies(cx, funcs);
   reportCovariantUses(cx);
   checkConstraints(cx);
+  recordCovariantSources(cx);
   checkTopLevelCalls(cx);
   for (const scope of scopes) {
     for (const [name, b] of scope.top.names) {

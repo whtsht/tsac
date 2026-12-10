@@ -169,11 +169,22 @@ function record(cx: Cx, o: ObjType, pos: number, message: string): void {
 export function reportCovariantUses(cx: Cx): void {
   const saved = cx.instance;
   for (const u of cx.covariantUses) {
-    if (!u.obj.covariantTarget) continue;
+    if (u.obj.covariantSources.length === 0) continue;
     cx.instance = u.instance;
     report(cx, u.pos, u.message);
   }
   cx.instance = saved;
+}
+
+// Copies the covariant conversions found between instance types to their classes, for the optimizer
+// (see src/opt/devirt.ts). Instance types without a declared class have no instances.
+export function recordCovariantSources(cx: Cx): void {
+  for (const cls of cx.classes.values()) {
+    for (const s of cls.obj.covariantSources) {
+      const src = cx.classes.get(s.id);
+      if (src !== undefined) cls.desc.covariantSources.push(src.desc);
+    }
+  }
 }
 
 // The statements that start method f of the class instance cls, whose function has the parameters

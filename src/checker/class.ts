@@ -201,6 +201,7 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
       layout: layout,
       vtable: vtable,
       toString: ownToString(methods, base),
+      covariantSources: [],
     };
     layout.cls = desc;
   }
@@ -466,6 +467,7 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
     layout: layout,
     vtable: vtable,
     toString: ownToString(methods, base),
+    covariantSources: [],
   };
   layout.cls = desc;
   const decl = c.ctor;

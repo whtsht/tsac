@@ -80,3 +80,25 @@ console.log(count);
 const arr: number[] = [];
 const map = new Map<string, number>();
 console.log(arr ? "arr" : "", map ? "map" : "", arr.length ? "nonempty" : "empty");
+
+// The left operand is tested before it is converted to the type of the result, which excludes its
+// falsy values
+class Leaf {
+  v: number;
+  constructor(v: number) {
+    this.v = v;
+  }
+}
+function pick(a: Leaf | undefined, b: Leaf): Leaf {
+  return a || b;
+}
+function label(s: string | null, fallback: string): string {
+  return s || fallback;
+}
+console.log(
+  pick(undefined, new Leaf(2)).v,
+  pick(new Leaf(1), new Leaf(2)).v,
+  label(null, "f"),
+  label("", "e"),
+  label("s", "f"),
+);

@@ -386,8 +386,12 @@ function logicalValue(op: "&&" | "||", a: CondResult, b: CondResult, ty: Type): 
   if (decidesA) return { e: a.e, rep: a.rep };
   const decidesB = op === "&&" ? !canBeFalsy(a.ty) : !canBeTruthy(a.ty);
   if (decidesB) return { e: { k: "seq", first: a.e, then: b.e }, rep: b.rep };
+  // a is tested in a representation that holds all of its values; the value of the logical
+  // expression, of type ty, is then converted to the representation of ty
+  const wide = repOfType(union(a.ty, ty));
+  const v: TExpr = { k: "logical", op: op, l: coerce(a, wide), r: coerce(b, wide), rep: wide };
   const rep = repOfType(ty);
-  return { e: { k: "logical", op: op, l: coerce(a, rep), r: coerce(b, rep), rep: rep }, rep: rep };
+  return { e: coerce({ e: v, ty: ty, rep: wide }, rep), rep: rep };
 }
 
 export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {

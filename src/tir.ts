@@ -227,12 +227,13 @@ export type TExpr =
 export type MathFn = "floor" | "sqrt" | "abs" | "round" | "max" | "min" | "sin" | "cos";
 
 // String.prototype methods with the receiver as the first argument and every optional argument given
-// (slice: start, end; startsWith, includes and indexOf: search, position), String.fromCharCode with
+// (slice and substring: start, end; startsWith, includes and indexOf: search, position), String.fromCharCode with
 // one argument, and Array.prototype.join on an array of strings with the separator given.
 export type StrFn =
   | "charCodeAt"
   | "charAt"
   | "slice"
+  | "substring"
   | "startsWith"
   | "includes"
   | "indexOf"

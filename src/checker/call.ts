@@ -518,6 +518,14 @@ function stringMethod(name: string): StringMethod | undefined {
         required: 0,
         defaults: [zero, { k: "num", v: Infinity }],
       };
+    case "substring":
+      // An omitted end is the length of the string, as +Infinity is after clamping
+      return {
+        fn: "substring",
+        params: [NUMBER, NUMBER],
+        required: 1,
+        defaults: [{ k: "num", v: Infinity }],
+      };
     case "startsWith":
       return { fn: "startsWith", params: [STRING, NUMBER], required: 1, defaults: [zero] };
     case "includes":

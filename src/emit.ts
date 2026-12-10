@@ -456,6 +456,8 @@ function strFnName(fn: StrFn): string {
       return "tsac_str_char_at";
     case "slice":
       return "tsac_str_slice";
+    case "substring":
+      return "tsac_str_substring";
     case "startsWith":
       return "tsac_str_starts_with";
     case "includes":

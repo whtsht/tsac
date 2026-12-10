@@ -25,6 +25,8 @@ int tsac_str_compare(TsString *a, TsString *b);
 double tsac_str_char_code_at(TsString *s, double pos);
 // String.prototype.charAt: the empty string when the truncated position is out of range
 TsString *tsac_str_char_at(TsString *s, double pos);
+// String.prototype.substring; an omitted end is passed as +Infinity
+TsString *tsac_str_substring(TsString *s, double start, double end);
 // String.prototype.slice; an omitted end is passed as +Infinity
 TsString *tsac_str_slice(TsString *s, double start, double end);
 // String.prototype.startsWith, includes and indexOf; an omitted position is passed as 0

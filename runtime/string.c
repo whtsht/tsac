@@ -68,6 +68,12 @@ TsString *tsac_str_char_at(TsString *s, double pos) {
   return substring(s, (uint32_t)p, (uint32_t)p + 1);
 }
 
+TsString *tsac_str_substring(TsString *s, double start, double end) {
+  uint32_t a = clamp_pos(start, s->len);
+  uint32_t b = clamp_pos(end, s->len);
+  return a < b ? substring(s, a, b) : substring(s, b, a);
+}
+
 TsString *tsac_str_slice(TsString *s, double start, double end) {
   return substring(s, tsac_relative_pos(start, s->len), tsac_relative_pos(end, s->len));
 }

@@ -117,7 +117,7 @@ uint32_t tsac_arr_checked_index(TsArray *a, double i) {
   return (uint32_t)k;
 }
 
-TsValue tsac_arr_get(TsArray *a, double i) {
+TsValue tsac_arr_get_slow(TsArray *a, double i) {
   int64_t k = tsac_arr_index(a, i);
   if (k >= 0) return tsac_unhole(TSAC_ARR_DATA(a, TsValue)[k]);
   // props holds no array index, so looking up an index past the end gives undefined
@@ -147,7 +147,7 @@ static void grow_with_holes(TsArray *a, uint64_t len) {
   a->len = (uint32_t)len;
 }
 
-void tsac_arr_set(TsArray *a, double i, TsValue v) {
+void tsac_arr_set_slow(TsArray *a, double i, TsValue v) {
   // -0 names index 0. The comparisons are false for NaN.
   if (i >= 0 && i < 4294967295.0 && (double)(uint32_t)i == i) {
     uint32_t k = (uint32_t)i;

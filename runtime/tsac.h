@@ -187,7 +187,21 @@ static inline uint32_t tsac_to_uint32(double v) {
 }
 
 // ToBoolean
-bool tsac_truthy(TsValue v);
+static inline bool tsac_truthy(TsValue v) {
+  switch (v.tag) {
+  case TSAC_TAG_UNDEFINED:
+  case TSAC_TAG_NULL:
+    return false;
+  case TSAC_TAG_NUMBER:
+    return v.u.num == v.u.num && v.u.num != 0;
+  case TSAC_TAG_BOOLEAN:
+    return v.u.boolean;
+  case TSAC_TAG_STRING:
+    return v.u.str->len != 0;
+  default:
+    return true;
+  }
+}
 
 // Strict equality (IsStrictlyEqual): numbers by value, strings by contents, arrays, objects, maps
 // and functions by identity
@@ -200,7 +214,13 @@ TsString *tsac_typeof(TsValue v);
 // instances of generic classes (see src/checker/variance.ts): the value must have
 // a tag whose bit (1 << tag) is set in tags and, if arr_type is not NULL and the value is an array,
 // that element type. Otherwise a TypeError naming the target type is thrown. Returns the value.
-TsValue tsac_check_val(TsValue v, uint32_t tags, const char *arr_type, const char *target);
+// The generated code is a separate translation unit, so the check that needs no comparison of element
+// types is inline and tsac_check_val_slow does the rest.
+TsValue tsac_check_val_slow(TsValue v, uint32_t tags, const char *arr_type, const char *target);
+static inline TsValue tsac_check_val(TsValue v, uint32_t tags, const char *arr_type, const char *target) {
+  if (((tags >> v.tag) & 1u) && (v.tag != TSAC_TAG_ARRAY || arr_type == NULL)) return v;
+  return tsac_check_val_slow(v, tags, arr_type, target);
+}
 TsArray *tsac_check_arr(TsArray *a, const char *arr_type, const char *target);
 // `as` to a type whose only object member is the instance type of class cls: the value must pass
 // tsac_check_val and, when it is an object, be an instance of cls or of a class derived from it
@@ -240,13 +260,30 @@ TsArray *tsac_arr_fill_f64(TsArray *a, double v, double start, double end);
 TsArray *tsac_arr_fill_bool(TsArray *a, bool v, double start, double end);
 TsArray *tsac_arr_fill_ptr(TsArray *a, void *v, double start, double end);
 TsArray *tsac_arr_fill_val(TsArray *a, TsValue v, double start, double end);
-// The functions below are for arrays whose elements are TsValue.
+// The functions below are for arrays whose elements are TsValue. tsac_arr_get and tsac_arr_set handle
+// the index of an existing element inline, so that the generated code can inline them, and call the
+// _slow functions for other indices.
 // a[i]: the element, the property named ToString(i), or undefined (also for a hole)
-TsValue tsac_arr_get(TsArray *a, double i);
+TsValue tsac_arr_get_slow(TsArray *a, double i);
+static inline TsValue tsac_arr_get(TsArray *a, double i) {
+  // The comparisons are false for NaN
+  if (i >= 0 && i < (double)a->len && (double)(uint32_t)i == i) {
+    return tsac_unhole(TSAC_ARR_DATA(a, TsValue)[(uint32_t)i]);
+  }
+  return tsac_arr_get_slow(a, i);
+}
 // a[i] = v. When i is an array index (an integer 0 <= i < 2^32 - 1) at or past the end, the length
 // becomes i + 1 and the indices between the old length and i become holes. Other numbers name
 // properties.
-void tsac_arr_set(TsArray *a, double i, TsValue v);
+void tsac_arr_set_slow(TsArray *a, double i, TsValue v);
+static inline void tsac_arr_set(TsArray *a, double i, TsValue v) {
+  // -0 names index 0. The comparisons are false for NaN.
+  if (i >= 0 && i < (double)a->len && (double)(uint32_t)i == i) {
+    TSAC_ARR_DATA(a, TsValue)[(uint32_t)i] = v;
+    return;
+  }
+  tsac_arr_set_slow(a, i, v);
+}
 // new Array(len): len holes; throws a RangeError when len is not an integer 0 <= len < 2^32
 TsArray *tsac_arr_new_holes(double len, const char *elem_type);
 // a.length = len: removes the elements at len and above or appends holes; throws a RangeError when

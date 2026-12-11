@@ -144,3 +144,13 @@ while (twiceUpdated < 10) {
   twiceUpdated = twiceUpdated * 1.5;
 }
 console.log("while two updates", twiceUpdated);
+
+// Integer indices that can be negative name no element
+const signed = new Array<number | undefined>(3).fill(1);
+for (let i = -2; i < 3; i++) signed[i] = i * 10;
+let signedSum = 0;
+for (let i = -2; i < 3; i++) signedSum += signed[i] ?? 100;
+const dense = [4, 5, 6];
+let denseSum = 0;
+for (let i = -2; i < 3; i++) denseSum += dense[i] ?? 100;
+console.log("negative index", signed.length, signedSum, signed[-1], denseSum);

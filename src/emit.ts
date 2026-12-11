@@ -799,14 +799,15 @@ function expr(st: EmitState, e: TExpr): string {
           const elem = target.elem;
           const tag = isNullableRep(elem) ? ", " + pointerTag(baseRep(elem)) : "";
           const ir = rangeOf(st.ranges, target.index);
-          const intIndex = ir !== undefined && ir.lo >= 0;
+          const intIndex = ir !== undefined;
           code += (intIndex ? "int32_t " + i + " = " + intExpr(st, target.index) : "double " + i + " = " +
             expr(st, target.index)) +
             "; " + cType(elemValueRep(elem)) + " " + v + " = " + expr(st, e.value) + "; ";
           const stored = elemStored(elem, v);
           const set = "tsac_arr_set" + elemAccessSuffix(elem);
           if (intIndex) {
-            // An index that is a non-negative int32_t names an element exactly when it is below the length
+            // An int32_t index names an element exactly when it is below the length as a uint32_t; a negative
+            // index becomes at least 2^31, which is above any length
             code += "if ((uint32_t)" + i + " < " + a + "->len) " + elemRef(a, elem, i) + " = " + stored +
               "; else " +
               set + "_slow(" + a + ", (double)" + i + ", " + stored + tag + "); ";
@@ -1039,8 +1040,9 @@ function expr(st: EmitState, e: TExpr): string {
       let decl = "TsArray* " + arr + " = " + expr(st, e.arr) + "; ";
       const holey = e.elem === "val" || e.elem === "nbool" || e.elem === "nf64" || isNullableRep(e.elem);
       const ir = rangeOf(st.ranges, e.index);
-      if (ir !== undefined && ir.lo >= 0 && (holey || !e.checked)) {
-        // An index that is a non-negative int32_t names an element exactly when it is below the length
+      if (ir !== undefined && (holey || !e.checked)) {
+        // An int32_t index names an element exactly when it is below the length as a uint32_t; a negative
+        // index becomes at least 2^31, which is above any length
         const k = temp(st);
         decl += "int32_t " + k + " = " + intExpr(st, e.index) + "; ";
         const inside = "(uint32_t)" + k + " < " + arr + "->len";

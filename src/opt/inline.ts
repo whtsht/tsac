@@ -269,10 +269,10 @@ function mapExpr(c: Copy, e: TExpr): TExpr {
     case "isnull":
       return { k: "isnull", e: mapExpr(c, e.e) };
     case "truthy":
-      return { k: "truthy", e: mapExpr(c, e.e) };
+      return { k: "truthy", e: mapExpr(c, e.e), kinds: e.kinds };
     case "logical": {
       const l = mapExpr(c, e.l);
-      return { k: "logical", op: e.op, l: l, r: mapExpr(c, e.r), rep: e.rep };
+      return { k: "logical", op: e.op, l: l, r: mapExpr(c, e.r), rep: e.rep, kinds: e.kinds };
     }
     case "seq": {
       const first = mapExpr(c, e.first);

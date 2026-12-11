@@ -3,7 +3,17 @@
 
 import { ClassDecl, Expr, Param, Stmt, TypeDecl, TypeNode } from "../ast.ts";
 import { Diag } from "../diag.ts";
-import { ClassDesc, FuncSym, isNullableRep, Rep, repOfType, TExpr, TStmt, VarSym } from "../tir.ts";
+import {
+  ClassDesc,
+  FuncSym,
+  isNullableRep,
+  Rep,
+  repOfType,
+  TExpr,
+  truthyKinds,
+  TStmt,
+  VarSym,
+} from "../tir.ts";
 import { hasMember, isNumberType, Narrowing, ObjType, Type, TypeParamInfo, typeToString } from "../types.ts";
 
 // A namespace import (`import * as ns`) binds ns to the module whose top-level statements are body
@@ -339,6 +349,6 @@ export function requireNumber(cx: Cx, r: Checked, pos: number): void {
 
 // The test of a condition: its value when that is a boolean, otherwise the value converted with
 // ToBoolean (0, -0, NaN, "", null and undefined are false, and arrays, objects and maps are true)
-export function condTest(c: { e: TExpr; rep: Rep }): TExpr {
-  return c.rep === "bool" ? c.e : { k: "truthy", e: c.e };
+export function condTest(c: { e: TExpr; ty: Type; rep: Rep }): TExpr {
+  return c.rep === "bool" ? c.e : { k: "truthy", e: c.e, kinds: truthyKinds(c.ty) };
 }

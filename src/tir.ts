@@ -169,11 +169,11 @@ export type TExpr =
   // e === undefined
   | { k: "isundef"; e: TExpr }
   | { k: "isnull"; e: TExpr }
-  // ToBoolean of a value that is not a boolean
-  | { k: "truthy"; e: TExpr }
+  // ToBoolean of a value that is not a boolean; kinds limits the tags of a tagged value (see truthyKinds)
+  | { k: "truthy"; e: TExpr; kinds: string[] | undefined }
   // `l && r` or `l || r` whose operands are not both booleans: l and r are converted to rep, and the
-  // value is l or r according to the ToBoolean of l
-  | { k: "logical"; op: "&&" | "||"; l: TExpr; r: TExpr; rep: Rep }
+  // value is l or r according to the ToBoolean of l, whose tags kinds limits (see truthyKinds)
+  | { k: "logical"; op: "&&" | "||"; l: TExpr; r: TExpr; rep: Rep; kinds: string[] | undefined }
   // Evaluates first for its side effects, then gives the value of then
   | { k: "seq"; first: TExpr; then: TExpr }
   // Conversion to a tagged value
@@ -438,6 +438,18 @@ export function elemRepOfType(t: Type): Rep {
 // have representation elem
 export function elemValueRep(elem: Rep): Rep {
   return elem === "nbool" || elem === "nf64" ? "val" : elem;
+}
+
+// The kinds of the members of t ("num", "bool", "str", "arr", "obj", "map" or "fn") other than undefined
+// and null, which are falsy, or undefined when t has a member of type unknown or a type parameter. The
+// test of ToBoolean of a tagged value of type t needs to look only for the tags of these kinds.
+export function truthyKinds(t: Type): string[] | undefined {
+  const out: string[] = [];
+  for (const m of t) {
+    if (m.k === "unknown" || m.k === "param") return undefined;
+    if (m.k !== "undef" && m.k !== "null" && !out.includes(m.k)) out.push(m.k);
+  }
+  return out;
 }
 
 // The representation of the union of undefined and a type whose representation is rep

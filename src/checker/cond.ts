@@ -1,7 +1,7 @@
 // Conditions: equality, typeof comparisons, `&&`, `||`, `!` and `??`, and the narrowings they produce.
 
 import { Expr } from "../ast.ts";
-import { baseRep, CmpOp, hasSideEffect, isNullableRep, Rep, repOfType, TExpr } from "../tir.ts";
+import { baseRep, CmpOp, hasSideEffect, isNullableRep, Rep, repOfType, TExpr, truthyKinds } from "../tir.ts";
 import {
   assignable,
   assignmentReduced,
@@ -403,7 +403,14 @@ function logicalValue(op: "&&" | "||", a: CondResult, b: CondResult, ty: Type): 
   // a is tested in a representation that holds all of its values; the value of the logical
   // expression, of type ty, is then converted to the representation of ty
   const wide = repOfType(union(a.ty, ty));
-  const v: TExpr = { k: "logical", op: op, l: coerce(a, wide), r: coerce(b, wide), rep: wide };
+  const v: TExpr = {
+    k: "logical",
+    op: op,
+    l: coerce(a, wide),
+    r: coerce(b, wide),
+    rep: wide,
+    kinds: truthyKinds(a.ty),
+  };
   const rep = repOfType(ty);
   return { e: coerce({ e: v, ty: ty, rep: wide }, rep), rep: rep };
 }

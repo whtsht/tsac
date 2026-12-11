@@ -652,13 +652,33 @@ function mathCall(fn: MathFn, args: string[]): string {
   return fn + "(" + arg + ")";
 }
 
-// ToBoolean of the C variable v of representation rep, as a C condition
-function truthyTest(rep: Rep, v: string): string {
+// Whether the tagged value in the C variable v is a truthy value of the kind (see truthyKinds)
+function truthyKindTest(kind: string, v: string): string {
+  if (kind === "bool") return "(" + v + ".tag == TSAC_TAG_BOOLEAN && " + v + ".u.boolean)";
+  if (kind === "num") {
+    const n = v + ".u.num";
+    return "(" + v + ".tag == TSAC_TAG_NUMBER && " + n + " == " + n + " && " + n + " != 0)";
+  }
+  if (kind === "str") return "(" + v + ".tag == TSAC_TAG_STRING && " + v + ".u.str->len != 0)";
+  if (kind === "arr") return "(" + v + ".tag == TSAC_TAG_ARRAY)";
+  if (kind === "obj") return "(" + v + ".tag == TSAC_TAG_OBJECT)";
+  if (kind === "map") return "(" + v + ".tag == TSAC_TAG_MAP)";
+  return "(" + v + ".tag == TSAC_TAG_FUNCTION)";
+}
+
+// ToBoolean of the C variable v of representation rep, as a C condition. kinds limits the tags of a
+// tagged value (see truthyKinds).
+function truthyTest(rep: Rep, v: string, kinds: string[] | undefined): string {
   if (rep === "bool") return v;
   // NaN fails v == v
   if (rep === "f64") return "(" + v + " == " + v + " && " + v + " != 0)";
   if (rep === "str") return "(" + v + "->len != 0)";
-  if (rep === "val") return "tsac_truthy(" + v + ")";
+  if (rep === "val") {
+    if (kinds === undefined) return "tsac_truthy(" + v + ")";
+    const tests: string[] = [];
+    for (const kind of kinds) tests.push(truthyKindTest(kind, v));
+    return tests.length === 0 ? "((void)" + v + ", false)" : "(" + tests.join(" || ") + ")";
+  }
   if (isNullableRep(rep)) {
     return rep === "nstr" ? "(TSAC_IS_PTR(" + v + ") && " + v + "->len != 0)" : "TSAC_IS_PTR(" + v + ")";
   }
@@ -791,14 +811,15 @@ function expr(st: EmitState, e: TExpr): string {
     case "truthy": {
       const rep = repOf(e.e);
       const t = temp(st);
-      return "({ " + cType(rep) + " " + t + " = " + expr(st, e.e) + "; " + truthyTest(rep, t) + "; })";
+      return "({ " + cType(rep) + " " + t + " = " + expr(st, e.e) + "; " + truthyTest(rep, t, e.kinds) +
+        "; })";
     }
     case "seq":
       return after(st, e.first, expr(st, e.then));
     case "logical": {
       // The right operand is evaluated only when the left one does not decide the value
       const t = temp(st);
-      const test = truthyTest(e.rep, t);
+      const test = truthyTest(e.rep, t, e.kinds);
       const r = expr(st, e.r);
       return "({ " + cType(e.rep) + " " + t + " = " + expr(st, e.l) + "; " +
         (e.op === "&&" ? test + " ? " + r + " : " + t : test + " ? " + t + " : " + r) + "; })";

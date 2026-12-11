@@ -179,5 +179,9 @@ function addExpr(out: TExpr[], e: TExpr): void {
       addExpr(out, e.arr);
       addExpr(out, e.f);
       return;
+    case "inline":
+      addExprs(out, e.args);
+      addStmts(out, e.body);
+      return;
   }
 }

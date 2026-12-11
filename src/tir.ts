@@ -252,6 +252,10 @@ export type TExpr =
   // index and the array, for each index below the length at the start that is still below the length and
   // is not a hole. The array is evaluated before f.
   | { k: "foreach"; elem: Rep; arr: TExpr; f: TExpr; type: FnMember }
+  // A call that the optimizer has replaced with a copy of the callee's body (see src/opt/inline.ts).
+  // params, variables of this node only, are initialized with args in order; then body runs, and a
+  // return statement of body (outside its nested inline nodes) ends it and gives the value of the node.
+  | { k: "inline"; params: VarSym[]; args: TExpr[]; body: TStmt[]; rep: Rep }
   | { k: "log"; args: TExpr[] }
   | { k: "math"; fn: MathFn; args: TExpr[] };
 
@@ -475,6 +479,7 @@ export function repOf(e: TExpr): Rep {
     case "coalesce":
     case "logical":
     case "cond":
+    case "inline":
       return e.rep;
     case "cast":
       return repOf(e.e);
@@ -533,6 +538,7 @@ export function hasSideEffect(e: TExpr): boolean {
     case "method":
     case "fcall":
     case "foreach":
+    case "inline":
     case "log":
     // A string concatenation throws a RangeError when the result exceeds the maximum string length.
     case "append":

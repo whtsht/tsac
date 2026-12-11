@@ -57,6 +57,9 @@ interface EmitState {
   // bodies, in the order they were reached; arrowsDone counts those already emitted
   arrows: { fn: FuncSym; body: TStmt[] }[];
   arrowsDone: number;
+  // While the body of an inline node is emitted: the C variable that receives the returned value (empty
+  // for a void body) and the label at the end of the body, to which a return statement jumps
+  inlineRet: { v: string; label: string } | undefined;
 }
 
 function cType(rep: Rep): string {
@@ -974,6 +977,8 @@ function expr(st: EmitState, e: TExpr): string {
         "++) { if (" + k + " >= " + a + "->len" + hole + ") continue; ((" + fnPointerType(e.type) + ")" + f +
         "->fn)(" + args.join(", ") + "); } })";
     }
+    case "inline":
+      return inlineBody(st, e.params, e.args, e.body, e.rep);
     case "log": {
       // All arguments are evaluated before anything is printed
       let code = "({ ";
@@ -1048,6 +1053,32 @@ function closure(st: EmitState, fn: FuncSym, caps: TExpr[], body: TStmt[]): stri
     code += t + "->c" + i + " = " + (v.cell && c.k === "var" ? c.sym.cname : expr(st, c)) + "; ";
   }
   return code + "&" + t + "->base; })";
+}
+
+// A statement expression that declares the parameters, runs the body and gives the returned value. The
+// statements of the body are emitted into a separate list of lines, which the expression then contains.
+function inlineBody(st: EmitState, params: VarSym[], args: TExpr[], body: TStmt[], rep: Rep): string {
+  let code = "({ ";
+  for (let i = 0; i < params.length; i++) {
+    const p = params[i];
+    const a = args[i];
+    if (p !== undefined && a !== undefined) code += declare(p, expr(st, a)) + " ";
+  }
+  const v = rep === "void" ? "" : temp(st);
+  if (v !== "") code += cType(rep) + " " + v + "; ";
+  const label = "inl" + temp(st);
+  const out = st.out;
+  const indent = st.indent;
+  const ret = st.inlineRet;
+  st.out = [];
+  st.indent = 0;
+  st.inlineRet = { v: v, label: label };
+  for (const s of body) stmt(st, s);
+  code += st.out.join("\n") + "\n" + label + ": ; " + (v === "" ? "" : v + "; ") + "})";
+  st.out = out;
+  st.indent = indent;
+  st.inlineRet = ret;
+  return code;
 }
 
 function line(st: EmitState, text: string): void {
@@ -1147,9 +1178,21 @@ function stmt(st: EmitState, s: TStmt): void {
       line(st, "}");
       return;
     }
-    case "return":
-      line(st, s.e === undefined ? "return;" : "return " + expr(st, s.e) + ";");
+    case "return": {
+      const r = st.inlineRet;
+      if (r === undefined) {
+        line(st, s.e === undefined ? "return;" : "return " + expr(st, s.e) + ";");
+      } else if (s.e === undefined) {
+        line(st, "goto " + r.label + ";");
+      } else {
+        line(
+          st,
+          "{ " + (r.v === "" ? "(void)(" + expr(st, s.e) + ")" : r.v + " = " + expr(st, s.e)) + "; goto " +
+            r.label + "; }",
+        );
+      }
       return;
+    }
     case "throw":
       line(st, "tsac_throw_error(" + (s.message === undefined ? "NULL" : expr(st, s.message)) + ");");
       return;
@@ -1287,6 +1330,7 @@ export function emitC(prog: TProgram): string {
     propNames: new Map(),
     arrows: [],
     arrowsDone: 0,
+    inlineRet: undefined,
   };
   // The garbage collector scans global variables, so the values they hold stay alive
   for (const g of prog.globals) line(st, "static " + cType(repOfType(g.declared)) + " " + g.cname + ";");

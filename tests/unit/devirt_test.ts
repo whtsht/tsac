@@ -2,7 +2,7 @@ import { assertEquals } from "@std/assert";
 import { check } from "../../src/checker.ts";
 import { Diag } from "../../src/diag.ts";
 import { loadModules } from "../../src/modules.ts";
-import { optimize } from "../../src/opt/optimize.ts";
+import { devirtualize } from "../../src/opt/devirt.ts";
 import { exprsOf } from "../../src/opt/walk.ts";
 
 // For each method call of the program: the method resolved from the static type and the method that
@@ -11,7 +11,7 @@ function methodCalls(entry: string): string[] {
   const diags: Diag[] = [];
   const prog = check(loadModules(entry, diags), diags);
   assertEquals(diags.length, 0);
-  optimize(prog);
+  devirtualize(exprsOf(prog));
   const out: string[] = [];
   for (const e of exprsOf(prog)) {
     if (e.k === "method") out.push(e.fn.name + " -> " + (e.direct === undefined ? "vtable" : e.direct.name));

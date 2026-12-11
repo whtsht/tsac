@@ -314,7 +314,7 @@ function checkProgram(
   const entry = scopes[0];
   if (entry === undefined) {
     return {
-      prog: { funcs: funcs, main: main, globals: globals },
+      prog: { funcs: funcs, main: main, globals: globals, ranges: new Map() },
       scopes: scopes,
       writes: new Map(),
       calls: new Map(),
@@ -445,7 +445,7 @@ function checkProgram(
     }
   }
   return {
-    prog: { funcs: funcs, main: main, globals: globals },
+    prog: { funcs: funcs, main: main, globals: globals, ranges: new Map() },
     scopes: scopes,
     writes: cx.writes,
     calls: cx.calls,

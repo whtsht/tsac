@@ -10,6 +10,13 @@ export function exprsOf(prog: TProgram): TExpr[] {
   return out;
 }
 
+// Every expression in the statements body, including those in the bodies of arrow functions
+export function exprsOfStmts(body: TStmt[]): TExpr[] {
+  const out: TExpr[] = [];
+  addStmts(out, body);
+  return out;
+}
+
 function addStmts(out: TExpr[], body: TStmt[]): void {
   for (const s of body) addStmt(out, s);
 }

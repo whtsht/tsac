@@ -13,6 +13,7 @@
 // receiver's class.
 // Maps are TsMap pointers; their keys are TsMapKey unions and their values TsValue structs.
 
+import { rangeOf } from "./opt/range.ts";
 import { numberToString } from "./sys.ts";
 import {
   ArithOp,
@@ -24,6 +25,7 @@ import {
   FnMember,
   FuncSym,
   hasSideEffect,
+  IntRange,
   isNullableRep,
   Layout,
   LValue,
@@ -42,6 +44,8 @@ import {
 } from "./tir.ts";
 
 interface EmitState {
+  // The integer ranges of variables and properties (see src/opt/range.ts)
+  ranges: Map<string, IntRange>;
   out: string[];
   indent: number;
   nextTemp: number;
@@ -399,6 +403,62 @@ function varRef(sym: VarSym): string {
   return sym.cell ? "(*" + sym.cname + ")" : sym.cname;
 }
 
+// Whether the C variable of sym is an int32_t, which holds a number that is an integer in its range (see
+// src/opt/range.ts). Reads that need a double convert it.
+function isIntVar(st: EmitState, sym: VarSym): boolean {
+  return !sym.cell && !sym.global && st.ranges.has(sym.cname);
+}
+
+// A C statement that declares sym with the value of init, or with zero when init is undefined (sym is
+// then not read before it is assigned)
+function declareExpr(st: EmitState, sym: VarSym, init: TExpr | undefined): string {
+  if (isIntVar(st, sym)) {
+    return "int32_t " + sym.cname + " = " + (init === undefined ? "0" : intExpr(st, init)) + ";";
+  }
+  return declare(sym, init === undefined ? zeroValue(repOfType(sym.declared)) : expr(st, init));
+}
+
+// The operators whose C int32_t operation gives the number that JavaScript computes when the operands
+// and the result are int32_t integers
+function isIntOp(op: string): boolean {
+  return op === "+" || op === "-" || op === "*" || op === "%" || op === "&" || op === "|" || op === "^";
+}
+
+function intLiteral(v: number): string {
+  if (v === -2147483648) return "(-2147483647 - 1)";
+  return v < 0 ? "(" + v + ")" : "" + v;
+}
+
+// e as a C int32_t expression; e is a number expression whose value is an int32_t integer, which its
+// range or the context guarantees
+function intExpr(st: EmitState, e: TExpr): string {
+  if (e.k === "num" && rangeOf(st.ranges, e) !== undefined) return intLiteral(e.v);
+  if (e.k === "var" && isIntVar(st, e.sym)) return e.sym.cname;
+  if (e.k === "arith" && isIntOp(e.op) && rangeOf(st.ranges, e) !== undefined) {
+    return intBinary(st, e.op, e.l, e.r);
+  }
+  return "((int32_t)" + expr(st, e) + ")";
+}
+
+// ToInt32 of the number expression e as a C int32_t expression
+function int32Of(st: EmitState, e: TExpr): string {
+  return rangeOf(st.ranges, e) !== undefined ? intExpr(st, e) : "tsac_to_int32(" + expr(st, e) + ")";
+}
+
+// `l op r` on int32_t operands, evaluated in order. For an arithmetic operator both operands have
+// ranges; a bitwise operator converts an operand without a range with ToInt32.
+function intBinary(st: EmitState, op: string, l: TExpr, r: TExpr): string {
+  const a = int32Of(st, l);
+  const b = int32Of(st, r);
+  if (!((hasSideEffect(l) || hasSideEffect(r)) && !isConstant(l) && !isConstant(r))) {
+    return "(" + a + " " + op + " " + b + ")";
+  }
+  const x = temp(st);
+  const y = temp(st);
+  return "({ int32_t " + x + " = " + a + "; int32_t " + y + " = " + b + "; " + x + " " + op + " " + y +
+    "; })";
+}
+
 // The C type of a variable that holds the value of sym, or the pointer to its cell
 function varCType(sym: VarSym): string {
   return cType(repOfType(sym.declared)) + (sym.cell ? "*" : "");
@@ -713,9 +773,17 @@ function expr(st: EmitState, e: TExpr): string {
     case "null":
       return "TSAC_NULL";
     case "var":
-      return varRef(e.sym);
+      return isIntVar(st, e.sym) ? "((double)" + e.sym.cname + ")" : varRef(e.sym);
     case "assign": {
       const target = e.target;
+      if (target.k === "var" && isIntVar(st, target.sym)) {
+        const v = target.sym.cname;
+        if (!hasSideEffect(e.value)) return "((double)(" + v + " = " + intExpr(st, e.value) + "))";
+        // The value is evaluated before the store, which must not be unsequenced with a store inside it
+        const t = temp(st);
+        return "({ int32_t " + t + " = " + intExpr(st, e.value) + "; " + v + " = " + t + "; (double)" + t +
+          "; })";
+      }
       if (target.k === "elem" || target.k === "arrlen") {
         const a = temp(st);
         const v = temp(st);
@@ -724,12 +792,21 @@ function expr(st: EmitState, e: TExpr): string {
           const i = temp(st);
           const elem = target.elem;
           const tag = isNullableRep(elem) ? ", " + pointerTag(baseRep(elem)) : "";
-          code += "double " + i + " = " + expr(st, target.index) + "; " + cType(elemValueRep(elem)) + " " +
-            v +
-            " = " + expr(st, e.value) + "; ";
-          code += "tsac_arr_set" + elemAccessSuffix(elem) + "(" + a + ", " + i + ", " + elemStored(elem, v) +
-            tag +
-            "); ";
+          const ir = rangeOf(st.ranges, target.index);
+          const intIndex = ir !== undefined && ir.lo >= 0;
+          code += (intIndex ? "int32_t " + i + " = " + intExpr(st, target.index) : "double " + i + " = " +
+            expr(st, target.index)) +
+            "; " + cType(elemValueRep(elem)) + " " + v + " = " + expr(st, e.value) + "; ";
+          const stored = elemStored(elem, v);
+          const set = "tsac_arr_set" + elemAccessSuffix(elem);
+          if (intIndex) {
+            // An index that is a non-negative int32_t names an element exactly when it is below the length
+            code += "if ((uint32_t)" + i + " < " + a + "->len) " + elemRef(a, elem, i) + " = " + stored +
+              "; else " +
+              set + "_slow(" + a + ", (double)" + i + ", " + stored + tag + "); ";
+          } else {
+            code += set + "(" + a + ", " + i + ", " + stored + tag + "); ";
+          }
         } else {
           code += "double " + v + " = " + expr(st, e.value) + "; tsac_arr_set_length(" + a + ", " + v + "); ";
         }
@@ -746,13 +823,19 @@ function expr(st: EmitState, e: TExpr): string {
           "; })",
       );
     }
-    case "compound":
-      return compoundAssign(st, e.target, e.op, e.value);
+    case "compound": {
+      const target = e.target;
+      if (target.k !== "var" || !isIntVar(st, target.sym)) return compoundAssign(st, target, e.op, e.value);
+      if (hasSideEffect(e.value)) return "((double)" + compoundAssign(st, target, e.op, e.value) + ")";
+      const sum: TExpr = { k: "arith", op: e.op, l: { k: "var", sym: target.sym }, r: e.value };
+      return "((double)(" + target.sym.cname + " = " + intExpr(st, sum) + "))";
+    }
     case "append":
       return compoundAssign(st, e.target, undefined, e.value);
     case "update": {
       const lv = lvalue(st, e.target);
-      return withDecls(lv.pre, e.prefix ? "(" + e.op + lv.ref + ")" : "(" + lv.ref + e.op + ")");
+      const code = withDecls(lv.pre, e.prefix ? "(" + e.op + lv.ref + ")" : "(" + lv.ref + e.op + ")");
+      return e.target.k === "var" && isIntVar(st, e.target.sym) ? "((double)" + code + ")" : code;
     }
     case "neg":
       return "(-" + expr(st, e.e) + ")";
@@ -761,10 +844,16 @@ function expr(st: EmitState, e: TExpr): string {
     case "not":
       return "(!" + expr(st, e.e) + ")";
     case "arith": {
+      if (isIntOp(e.op) && rangeOf(st.ranges, e) !== undefined) {
+        return "((double)" + intBinary(st, e.op, e.l, e.r) + ")";
+      }
       const s = sequence(st, [e.l, e.r]);
       return withDecls(s.decls, arith(e.op, s.vals[0] ?? "", s.vals[1] ?? ""));
     }
     case "cmp": {
+      if (e.rep === "f64" && rangeOf(st.ranges, e.l) !== undefined && rangeOf(st.ranges, e.r) !== undefined) {
+        return intBinary(st, e.op === "===" ? "==" : e.op === "!==" ? "!=" : e.op, e.l, e.r);
+      }
       const s = sequence(st, [e.l, e.r]);
       const l = s.vals[0] ?? "";
       const r = s.vals[1] ?? "";
@@ -941,9 +1030,30 @@ function expr(st: EmitState, e: TExpr): string {
     case "index": {
       // The array is stored in a temporary so that it is evaluated once and before the index
       const arr = temp(st);
-      const decl = "TsArray* " + arr + " = " + expr(st, e.arr) + "; ";
+      let decl = "TsArray* " + arr + " = " + expr(st, e.arr) + "; ";
+      const holey = e.elem === "val" || e.elem === "nbool" || e.elem === "nf64" || isNullableRep(e.elem);
+      const ir = rangeOf(st.ranges, e.index);
+      if (ir !== undefined && ir.lo >= 0 && (holey || !e.checked)) {
+        // An index that is a non-negative int32_t names an element exactly when it is below the length
+        const k = temp(st);
+        decl += "int32_t " + k + " = " + intExpr(st, e.index) + "; ";
+        const inside = "(uint32_t)" + k + " < " + arr + "->len";
+        if (!holey) {
+          const at = temp(st);
+          return "({ " + decl + "int64_t " + at + " = " + inside + " ? " + k + " : -1; " +
+            elemOrUndefined(arr, e.elem, at) + "; })";
+        }
+        const ref = elemRef(arr, e.elem, k);
+        const fast = e.elem === "val"
+          ? "tsac_unhole(" + ref + ")"
+          : isNullableRep(e.elem)
+          ? "tsac_unhole_ptr(" + ref + ")"
+          : ref;
+        const slow = "tsac_arr_get" + elemAccessSuffix(e.elem) + "_slow(" + arr + ", (double)" + k + ")";
+        return "({ " + decl + elemLoaded(e.elem, "(" + inside + " ? " + fast + " : " + slow + ")") + "; })";
+      }
       // An array whose element type includes undefined can have holes and properties that are not elements
-      if (e.elem === "val" || e.elem === "nbool" || e.elem === "nf64" || isNullableRep(e.elem)) {
+      if (holey) {
         const read = "tsac_arr_get" + elemAccessSuffix(e.elem) + "(" + arr + ", " + expr(st, e.index) + ")";
         return "({ " + decl + elemLoaded(e.elem, read) + "; })";
       }
@@ -1170,7 +1280,7 @@ function inlineBody(st: EmitState, params: VarSym[], args: TExpr[], body: TStmt[
   for (let i = 0; i < params.length; i++) {
     const p = params[i];
     const a = args[i];
-    if (p !== undefined && a !== undefined) code += declare(p, expr(st, a)) + " ";
+    if (p !== undefined && a !== undefined) code += declareExpr(st, p, a) + " ";
   }
   const v = rep === "void" ? "" : temp(st);
   if (v !== "") code += cType(rep) + " " + v + "; ";
@@ -1202,10 +1312,7 @@ function block(st: EmitState, body: TStmt[]): void {
 function stmt(st: EmitState, s: TStmt): void {
   switch (s.k) {
     case "decl":
-      line(
-        st,
-        declare(s.sym, s.init === undefined ? zeroValue(repOfType(s.sym.declared)) : expr(st, s.init)),
-      );
+      line(st, declareExpr(st, s.sym, s.init));
       return;
     case "expr":
       line(st, "(void)" + expr(st, s.e) + ";");
@@ -1338,7 +1445,7 @@ function switchStmt(st: EmitState, s: TStmt & { k: "switch" }): void {
   }
   line(st, "{");
   st.indent += 1;
-  line(st, cType(repOfType(s.sym.declared)) + " " + s.sym.cname + " = " + expr(st, s.init) + ";");
+  line(st, declareExpr(st, s.sym, s.init));
   line(st, "int " + sel + " = " + dflt + ";");
   let first = true;
   for (let i = 0; i < s.tests.length; i++) {
@@ -1459,6 +1566,7 @@ export function emitC(prog: TProgram): string {
     arrowsDone: 0,
     inlineRet: undefined,
     slots: [],
+    ranges: prog.ranges,
   };
   // The garbage collector scans global variables, so the values they hold stay alive
   for (const g of prog.globals) line(st, "static " + cType(repOfType(g.declared)) + " " + g.cname + ";");

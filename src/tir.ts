@@ -374,7 +374,8 @@ export interface TProgram {
   // Top-level variables that functions and arrow functions reference; they are C globals, and their
   // declarations in main assign them
   globals: VarSym[];
-  // Set by the optimizer (src/opt/range.ts): the integers that local variables, by C name, can hold
+  // Set by the optimizer (src/opt/range.ts): the integers that local variables, by C name, and number
+  // properties, by "." and the property name, can hold
   ranges: Map<string, IntRange>;
 }
 

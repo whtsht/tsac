@@ -82,3 +82,25 @@ console.log("cmp", lt);
 // Bitwise operators on numbers that are not integers
 const f = 2.75;
 console.log("bits", f & 3, f | 0, f ^ 1, ~f);
+
+// Properties of the same name in different types share one range
+class Cell {
+  count: number;
+  constructor() {
+    this.count = 3;
+  }
+}
+const cell = new Cell();
+const other = { count: 4 };
+other.count = 0.5;
+console.log("props", cell.count % 2, other.count % 2);
+const point = { px: 6 };
+point.px = point.px * 7;
+console.log("objlit", point.px % 4);
+
+// An inlined function whose returned values are integers
+function pick(k: number): number {
+  if (k > 2) return 5;
+  return 9;
+}
+console.log("inline", (pick(1) + pick(3)) % 4);

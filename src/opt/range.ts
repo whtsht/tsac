@@ -1,9 +1,13 @@
 // Integer ranges of numbers.
 //
-// The analysis finds the local variables that hold only integers within the range of int32_t, so that
-// the emitter can store such variables in int32_t and compute with integers where the result is the
-// same as with doubles. It does not consider the order of the statements: the range of a variable is
-// the union of the ranges of the values assigned to it.
+// The analysis finds the local variables and the number properties that hold only integers within the
+// range of int32_t, so that the emitter can store such variables in int32_t and compute with integers
+// where the result is the same as with doubles. It looks at the whole program without considering the
+// order of the statements: the range of a variable or a property is the union of the ranges of the
+// values assigned to it. A property is identified by its name, so the range of a property covers its
+// values in every class and object type. The sound type system guarantees that the assignments in the
+// program are the only writes of a number property, except for the objects that the runtime creates,
+// whose properties are excluded.
 //
 // A counter that grows in every iteration of a loop would get a larger range in each round of the
 // analysis. A variable is therefore no longer an integer once its range has grown too often, except
@@ -18,22 +22,22 @@ const INT_MAX = 2147483647;
 // The maximum lengths of arrays and strings (TSAC_ARR_MAX_LEN and TSAC_STR_MAX_LEN in the runtime)
 const ARR_MAX_LEN = 134217728;
 const STR_MAX_LEN = 536870888;
-// The number of times that the range of a variable may grow
+// The number of times that the range of a variable or a property may grow
 const GROWTH_LIMIT = 4;
 
-// The range of no value, for a variable that has not been assigned yet
+// The range of no value, for a variable or a property that has not been assigned yet
 const EMPTY: IntRange = { lo: 1, hi: 0 };
 const FULL: IntRange = { lo: INT_MIN, hi: INT_MAX };
 
 interface Analysis {
   ranges: Map<string, IntRange>;
-  // The keys of variables that may hold a number that is not an int32_t integer
+  // The keys of variables and properties that may hold a number that is not an int32_t integer
   none: Map<string, boolean>;
   // The local variables that the analysis considers, by C name
   locals: Map<string, boolean>;
   growths: Map<string, number>;
   changed: boolean;
-  // While the analysis runs, a variable without a range has no value yet; afterwards it
+  // While the analysis runs, a variable or a property without a range has no value yet; afterwards it
   // has no range
   final: boolean;
 }
@@ -47,6 +51,12 @@ export function analyzeRanges(prog: TProgram): Map<string, IntRange> {
     changed: true,
     final: false,
   };
+  for (const f of prog.funcs) {
+    const code = f.intrinsic;
+    if (code !== undefined && code.k === "command") {
+      for (const field of code.layout.fields) a.none.set("." + field.name, true);
+    }
+  }
   while (a.changed) {
     a.changed = false;
     for (const f of prog.funcs) stmts(a, f.body);
@@ -93,9 +103,10 @@ function varKey(a: Analysis, v: VarSym): string | undefined {
   return a.final || a.locals.has(v.cname) ? v.cname : undefined;
 }
 
-// The key of the variable that lv names, if the analysis tracks it
+// The key of the variable or property that lv names, if the analysis tracks it
 function targetKey(a: Analysis, lv: LValue): string | undefined {
   if (lv.k === "var") return varKey(a, lv.sym);
+  if (lv.k === "prop" && lv.rep === "f64") return "." + lv.name;
   return undefined;
 }
 
@@ -104,7 +115,7 @@ function targetRange(a: Analysis, lv: LValue): IntRange | undefined {
   return key === undefined ? undefined : lookup(a, key);
 }
 
-// Records that the variable key may hold the values in r (any number when r is undefined)
+// Records that the variable or property key may hold the values in r (any number when r is undefined)
 function write(a: Analysis, key: string | undefined, r: IntRange | undefined): void {
   if (key === undefined || a.none.has(key)) return;
   if (r === undefined) {
@@ -186,6 +197,8 @@ function exprRange(a: Analysis, e: TExpr): IntRange | undefined {
       const key = varKey(a, e.sym);
       return key === undefined ? undefined : lookup(a, key);
     }
+    case "prop":
+      return e.rep === "f64" ? lookup(a, "." + e.name) : undefined;
     case "arith":
       return arith(e.op, exprRange(a, e.l), exprRange(a, e.r));
     case "bitnot":
@@ -209,8 +222,42 @@ function exprRange(a: Analysis, e: TExpr): IntRange | undefined {
       return exprRange(a, e.then);
     case "cast":
       return exprRange(a, e.e);
+    case "inline": {
+      if (e.rep !== "f64") return undefined;
+      let r: IntRange | undefined = EMPTY;
+      for (const v of returned(e.body)) r = join(r, exprRange(a, v));
+      return r;
+    }
     default:
       return undefined;
+  }
+}
+
+// The values of the return statements of body, outside the bodies of arrow functions and of inline
+// nodes, which are expressions
+function returned(body: TStmt[]): TExpr[] {
+  const out: TExpr[] = [];
+  addReturned(out, body);
+  return out;
+}
+
+function addReturned(out: TExpr[], body: TStmt[]): void {
+  for (const s of body) {
+    if (s.k === "return" && s.e !== undefined) out.push(s.e);
+    if (s.k === "if") {
+      addReturned(out, s.then);
+      addReturned(out, s.els);
+    }
+    if (s.k === "while" || s.k === "dowhile" || s.k === "forof" || s.k === "mapforof" || s.k === "block") {
+      addReturned(out, s.body);
+    }
+    if (s.k === "for") {
+      addReturned(out, s.init);
+      addReturned(out, s.body);
+    }
+    if (s.k === "switch") {
+      for (const b of s.bodies) addReturned(out, b);
+    }
   }
 }
 
@@ -360,7 +407,11 @@ function expr(a: Analysis, e: TExpr): void {
       expr(a, e.value);
       return;
     case "objlit":
-      for (const init of e.inits) expr(a, init.value);
+      for (const init of e.inits) {
+        expr(a, init.value);
+        const f = e.layout.fields[init.field];
+        if (f !== undefined && f.rep === "f64") write(a, "." + f.name, exprRange(a, init.value));
+      }
       return;
     case "inline":
       for (let i = 0; i < e.args.length; i++) {

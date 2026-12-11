@@ -74,10 +74,10 @@ interface Field {
 export type LValue =
   | { k: "var"; sym: VarSym }
   | { k: "prop"; obj: TExpr; layout: Layout | undefined; name: string; rep: Rep }
-  // An element of an array whose elements are TsValue. The array and the index are evaluated before
-  // the value.
-  | { k: "elem"; arr: TExpr; index: TExpr }
-  // The length of an array whose elements are TsValue
+  // An element of an array whose element type includes undefined, so that its representation elem is
+  // "val" or a nullable pointer representation. The array and the index are evaluated before the value.
+  | { k: "elem"; elem: Rep; arr: TExpr; index: TExpr }
+  // The length of an array whose element type includes undefined
   | { k: "arrlen"; arr: TExpr };
 
 export interface VarSym {
@@ -207,12 +207,13 @@ export type TExpr =
   // Array literal; elements are evaluated in order. elem is the representation of the element type;
   // elemType is the element type as text, kept in the array for the checks of `as`
   | { k: "arrlit"; elem: Rep; elemType: string; elems: TExpr[] }
-  // new Array(len) for an element type that includes undefined: len holes
-  | { k: "newarr"; len: TExpr; elemType: string }
+  // new Array(len) for an element type that includes undefined: len holes. elem is the representation of
+  // the element type, "val" or a nullable pointer representation.
+  | { k: "newarr"; elem: Rep; len: TExpr; elemType: string }
   | { k: "arrlen"; e: TExpr }
   // arr[index]; arr is evaluated before index. elem is the representation of the element type.
-  // Unchecked (checked false): the result is a tagged value, undefined when arr has no element at
-  // index. Checked: the checker has proven that the element exists; the result has representation
+  // Unchecked (checked false): the result has representation orUndefinedRep(elem) and is undefined when
+  // arr has no element at index. Checked: the checker has proven that the element exists; the result has representation
   // elem.
   | { k: "index"; elem: Rep; arr: TExpr; index: TExpr; checked: boolean }
   // Array.prototype.push with one argument; the result is the new length
@@ -287,13 +288,12 @@ export function strFnRep(fn: StrFn): Rep {
 }
 
 // Array.prototype methods with the receiver as the first argument: "includes" (the search element, on
-// arrays of numbers or strings), "pop" (none; the result is a tagged value), "concat" (one array of
+// arrays of numbers or strings), "pop" (none; the result has representation orUndefinedRep of the element representation), "concat" (one array of
 // the same type), "slice" (start and end, both given) and "fill" (the value, start and end, all given).
 export type ArrFn = "includes" | "pop" | "concat" | "slice" | "fill";
 
 function arrFnRep(fn: ArrFn): Rep {
   if (fn === "includes") return "bool";
-  if (fn === "pop") return "val";
   return "arr";
 }
 
@@ -384,7 +384,7 @@ function repOfMember(m: Member): Rep {
 
 export function lvalueRep(lv: LValue): Rep {
   if (lv.k === "var") return repOfType(lv.sym.declared);
-  if (lv.k === "elem") return "val";
+  if (lv.k === "elem") return lv.elem;
   if (lv.k === "arrlen") return "f64";
   return lv.rep;
 }
@@ -405,11 +405,16 @@ export function repOfType(t: Type | undefined): Rep {
     rep = r;
   }
   if (!nullish) return rep === undefined ? "f64" : rep;
-  if (rep === "str") return "nstr";
-  if (rep === "arr") return "narr";
-  if (rep === "obj") return "nobj";
-  if (rep === "map") return "nmap";
-  if (rep === "fn") return "nfn";
+  return rep === undefined ? "val" : orUndefinedRep(rep);
+}
+
+// The representation of the union of undefined and a type whose representation is rep
+export function orUndefinedRep(rep: Rep): Rep {
+  if (rep === "str" || rep === "nstr") return "nstr";
+  if (rep === "arr" || rep === "narr") return "narr";
+  if (rep === "obj" || rep === "nobj") return "nobj";
+  if (rep === "map" || rep === "nmap") return "nmap";
+  if (rep === "fn" || rep === "nfn") return "nfn";
   return "val";
 }
 
@@ -426,13 +431,6 @@ export function baseRep(rep: Rep): Rep {
 
 export function isNullableRep(rep: Rep): boolean {
   return baseRep(rep) !== rep;
-}
-
-// The representation of the elements of an array with element type t. Arrays keep the elements of
-// nullable pointer types as tagged values, which have a value for holes.
-export function elemRepOfType(t: Type): Rep {
-  const rep = repOfType(t);
-  return isNullableRep(rep) ? "val" : rep;
 }
 
 export function repOf(e: TExpr): Rep {
@@ -487,13 +485,13 @@ export function repOf(e: TExpr): Rep {
     case "seq":
       return repOf(e.then);
     case "index":
-      return e.checked ? e.elem : "val";
+      return e.checked ? e.elem : orUndefinedRep(e.elem);
     case "strfn":
       return strFnRep(e.fn);
     case "mapfn":
       return mapFnRep(e.fn);
     case "arrfn":
-      return arrFnRep(e.fn);
+      return e.fn === "pop" ? orUndefinedRep(e.elem) : arrFnRep(e.fn);
     case "var":
       return repOfType(e.sym.declared);
     case "assign":

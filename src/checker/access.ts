@@ -1,7 +1,7 @@
 // Property and element accesses, and assignment targets.
 
 import { Expr } from "../ast.ts";
-import { elemRepOfType, isNullableRep, Layout, LValue, Rep, repOfType, TExpr, VarSym } from "../tir.ts";
+import { isNullableRep, Layout, LValue, orUndefinedRep, Rep, repOfType, TExpr, VarSym } from "../tir.ts";
 import {
   findProp,
   hasMember,
@@ -239,7 +239,7 @@ function elementTarget(cx: Cx, target: Expr & { kind: "Index" }, env: Env): Targ
   }
   const ref = narrowRef(cx, target, env);
   return {
-    lv: { k: "elem", arr: obj.e, index: index.e },
+    lv: { k: "elem", elem: repOfType(elem), arr: obj.e, index: index.e },
     declared: elem,
     current: ref === undefined ? elem : refType(env, ref),
     sym: undefined,
@@ -445,14 +445,12 @@ export function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env): Check
     report(cx, e.pos, neverMessage("the element"));
     return errorResult();
   }
-  const elemRep = elemRepOfType(elem);
+  const elemRep = repOfType(elem);
   // unknown absorbs undefined, so an element of type unknown may also not exist
   if (hasMember(ty, "undef") || hasMember(ty, "unknown")) {
-    return {
-      e: { k: "index", elem: elemRep, arr: obj.e, index: index.e, checked: false },
-      ty: ty,
-      rep: "val",
-    };
+    const read: TExpr = { k: "index", elem: elemRep, arr: obj.e, index: index.e, checked: false };
+    const rep = repOfType(ty);
+    return { e: coerce({ e: read, ty: ty, rep: orUndefinedRep(elemRep) }, rep), ty: ty, rep: rep };
   }
   const read: TExpr = { k: "index", elem: elemRep, arr: obj.e, index: index.e, checked: true };
   const rep = repOfType(ty);

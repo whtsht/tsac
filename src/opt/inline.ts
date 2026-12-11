@@ -216,7 +216,7 @@ function mapLValue(c: Copy, lv: LValue): LValue {
       return { k: "prop", obj: mapExpr(c, lv.obj), layout: lv.layout, name: lv.name, rep: lv.rep };
     case "elem": {
       const arr = mapExpr(c, lv.arr);
-      return { k: "elem", arr: arr, index: mapExpr(c, lv.index) };
+      return { k: "elem", elem: lv.elem, arr: arr, index: mapExpr(c, lv.index) };
     }
     case "arrlen":
       return { k: "arrlen", arr: mapExpr(c, lv.arr) };
@@ -312,7 +312,7 @@ function mapExpr(c: Copy, e: TExpr): TExpr {
     case "arrlit":
       return { k: "arrlit", elem: e.elem, elemType: e.elemType, elems: mapExprs(c, e.elems) };
     case "newarr":
-      return { k: "newarr", len: mapExpr(c, e.len), elemType: e.elemType };
+      return { k: "newarr", elem: e.elem, len: mapExpr(c, e.len), elemType: e.elemType };
     case "arrlen":
       return { k: "arrlen", e: mapExpr(c, e.e) };
     case "index": {

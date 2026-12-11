@@ -3,7 +3,7 @@
 // classes. Also `new Array`.
 
 import { Expr } from "../ast.ts";
-import { elemRepOfType, FuncSym, MathFn, repOfType, StrFn, strFnRep, TExpr, VarSym } from "../tir.ts";
+import { FuncSym, MathFn, orUndefinedRep, repOfType, StrFn, strFnRep, TExpr, VarSym } from "../tir.ts";
 import {
   arrayElem,
   arrayOf,
@@ -620,7 +620,7 @@ function argTo(cx: Cx, pos: number, r: Checked, param: Type): TExpr {
 // argTo for an argument that is stored as an element of an array with element type elem
 function elemArgTo(cx: Cx, pos: number, r: Checked, elem: Type): TExpr {
   checkArgType(cx, pos, r, elem);
-  return coerce(r, elemRepOfType(elem));
+  return coerce(r, repOfType(elem));
 }
 
 function checkArgType(cx: Cx, pos: number, r: Checked, param: Type): void {
@@ -644,7 +644,7 @@ function checkArrayMethod(
   elem: Type,
   env: Env,
 ): Checked | undefined {
-  const rep = elemRepOfType(elem);
+  const rep = repOfType(elem);
   const name = callee.name;
   if (name === "includes") {
     if (rep !== "f64" && rep !== "str") {
@@ -662,7 +662,8 @@ function checkArrayMethod(
     if (args === undefined) return errorResult();
     invalidateProperty(cx, env, "length");
     invalidateElements(cx, env);
-    return { e: { k: "arrfn", fn: "pop", elem: rep, args: args }, ty: union(elem, UNDEFINED), rep: "val" };
+    const popped: TExpr = { k: "arrfn", fn: "pop", elem: rep, args: args };
+    return { e: popped, ty: union(elem, UNDEFINED), rep: orUndefinedRep(rep) };
   }
   if (name === "forEach") return checkForEach(cx, e, obj, elem, env);
   if (name === "concat") {
@@ -746,7 +747,7 @@ function checkForEach(cx: Cx, e: Expr & { kind: "Call" }, obj: Checked, elem: Ty
   }
   invalidateAll(cx, env);
   return {
-    e: { k: "foreach", elem: elemRepOfType(elem), arr: obj.e, f: r.e, type: ft },
+    e: { k: "foreach", elem: repOfType(elem), arr: obj.e, f: r.e, type: ft },
     ty: NEVER,
     rep: "void",
   };
@@ -799,7 +800,8 @@ export function checkNewArray(
     );
     return errorResult();
   }
-  return { e: { k: "newarr", len: len.e, elemType: typeToString(elem) }, ty: arrayOf(elem), rep: "arr" };
+  const holes: TExpr = { k: "newarr", elem: repOfType(elem), len: len.e, elemType: typeToString(elem) };
+  return { e: holes, ty: arrayOf(elem), rep: "arr" };
 }
 
 function checkMethodCall(
@@ -851,7 +853,7 @@ function checkMethodCall(
     invalidateProperty(cx, env, "length");
     invalidateMissingElements(cx, env);
     return {
-      e: { k: "push", elem: elemRepOfType(elem), arr: obj.e, value: value },
+      e: { k: "push", elem: repOfType(elem), arr: obj.e, value: value },
       ty: NUMBER,
       rep: "f64",
     };

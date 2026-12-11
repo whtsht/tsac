@@ -151,7 +151,8 @@ typedef struct TsValue {
 #define TSAC_TAG_MAP 6u
 #define TSAC_TAG_NULL 7u
 // A hole: an index below the length of an array that has no element. Holes are stored only in arrays
-// whose elements are TsValue (element types that include undefined); reading one gives undefined.
+// whose element types include undefined; reading one gives undefined. Arrays of TsValue store this tag,
+// and arrays of a nullable pointer representation store TSAC_HOLE_PTR.
 #define TSAC_TAG_HOLE 8u
 #define TSAC_TAG_FUNCTION 9u
 
@@ -163,6 +164,9 @@ typedef struct TsValue {
 #define TSAC_NULL_PTR ((void *)1)
 // Whether a value of a nullable pointer representation is neither undefined nor null
 #define TSAC_IS_PTR(p) ((uintptr_t)(p) > (uintptr_t)TSAC_NULL_PTR)
+// A hole in an array of a nullable pointer representation. Reads of elements turn it into undefined, so
+// no other value of the representation is TSAC_HOLE_PTR and TSAC_IS_PTR need not exclude it.
+#define TSAC_HOLE_PTR ((void *)2)
 
 // A value of a nullable pointer representation as a tagged value; tag is the tag of its other values
 static inline TsValue tsac_box_nptr(void *p, uint32_t tag) {
@@ -182,6 +186,7 @@ static inline void *tsac_unbox_nptr(TsValue v) {
 TsValue tsac_shape_read_val(TsObject *o, uint32_t name);
 
 static inline TsValue tsac_unhole(TsValue v) { return v.tag == TSAC_TAG_HOLE ? TSAC_UNDEFINED : v; }
+static inline void *tsac_unhole_ptr(void *p) { return p == TSAC_HOLE_PTR ? NULL : p; }
 
 static inline TsValue tsac_box_num(double v) { return (TsValue){TSAC_TAG_NUMBER, {.num = v}}; }
 static inline TsValue tsac_box_bool(bool v) { return (TsValue){TSAC_TAG_BOOLEAN, {.boolean = v}}; }
@@ -285,7 +290,13 @@ TsArray *tsac_arr_concat(TsArray *a, TsArray *b);
 TsArray *tsac_arr_slice(TsArray *a, double start, double end);
 // Position of the element that a[i] reads, or -1 when a has no such element. An array has elements
 // only at the property names ToString(i) of integers 0 <= i < len; -0 names element 0.
-int64_t tsac_arr_index(TsArray *a, double i);
+static inline int64_t tsac_arr_index(TsArray *a, double i) {
+  // The comparisons are false for NaN
+  if (!(i >= 0 && i < (double)a->len)) return -1;
+  uint32_t k = (uint32_t)i;
+  if ((double)k != i) return -1;
+  return k;
+}
 // tsac_arr_index for a read that the checker has proven to name an existing element; aborts with an
 // internal error when the element does not exist.
 uint32_t tsac_arr_checked_index(TsArray *a, double i);
@@ -318,8 +329,26 @@ static inline void tsac_arr_set(TsArray *a, double i, TsValue v) {
   }
   tsac_arr_set_slow(a, i, v);
 }
-// new Array(len): len holes; throws a RangeError when len is not an integer 0 <= len < 2^32
-TsArray *tsac_arr_new_holes(double len, const char *elem_type);
+// tsac_arr_get and tsac_arr_set for arrays of a nullable pointer representation. tag is the tag of the
+// values other than undefined and null, which properties that are not elements are stored with.
+void *tsac_arr_get_ptr_slow(TsArray *a, double i);
+static inline void *tsac_arr_get_ptr(TsArray *a, double i) {
+  if (i >= 0 && i < (double)a->len && (double)(uint32_t)i == i) {
+    return tsac_unhole_ptr(TSAC_ARR_DATA(a, void *)[(uint32_t)i]);
+  }
+  return tsac_arr_get_ptr_slow(a, i);
+}
+void tsac_arr_set_ptr_slow(TsArray *a, double i, void *p, uint32_t tag);
+static inline void tsac_arr_set_ptr(TsArray *a, double i, void *p, uint32_t tag) {
+  if (i >= 0 && i < (double)a->len && (double)(uint32_t)i == i) {
+    TSAC_ARR_DATA(a, void *)[(uint32_t)i] = p;
+    return;
+  }
+  tsac_arr_set_ptr_slow(a, i, p, tag);
+}
+// new Array(len): len holes in an array of TsValue (elem_size 16) or of a nullable pointer representation
+// (elem_size 8); throws a RangeError when len is not an integer 0 <= len < 2^32
+TsArray *tsac_arr_new_holes(double len, size_t elem_size, const char *elem_type);
 // a.length = len: removes the elements at len and above or appends holes; throws a RangeError when
 // len is not an integer 0 <= len < 2^32
 void tsac_arr_set_length(TsArray *a, double len);

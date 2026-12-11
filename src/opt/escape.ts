@@ -8,15 +8,22 @@
 //
 // The value of an allocation flows into variables, and from them into further variables and uses. It
 // escapes when it flows into a use other than those below, such as a store into a property or an array,
-// a return from the C function or an argument of a call. The uses that keep the value in the frame are
-// the object of a property access, an operand of a comparison or a test, and the function value of a
-// call or of forEach.
+// or a return from the C function. The uses that keep the value in the frame are the object of a
+// property access, an operand of a comparison or a test, the function value of a call or of forEach,
+// and an argument of a call whose callee does not let the parameter escape.
+//
+// The summary of a function tells for each parameter whether the value passed to it can be reached
+// after the call returns: whether the parameter escapes in the analysis of the function's own frame.
+// Summaries start with no parameter escaping and are recomputed until they no longer change, so that
+// recursive functions get summaries that hold for their own calls. A method call that is not
+// devirtualized uses the summaries of every method of the slot, and the runtime implements intrinsic
+// functions, whose parameters escape.
 //
 // Each allocation in the frame has one storage location, which it overwrites each time it runs. It runs
 // again only in a later iteration of the innermost loop that contains it, so every variable that it
 // flows into must be declared in the body of that loop, and must not keep the previous iteration's value.
 
-import { LValue, TExpr, TProgram, TStmt, VarSym } from "../tir.ts";
+import { FuncSym, LValue, TExpr, TProgram, TStmt, VarSym } from "../tir.ts";
 
 // The destination of a value: a variable by C name, ESCAPE, or USE for a use that keeps it in the frame
 const ESCAPE = "!";
@@ -30,7 +37,17 @@ interface Site {
   loop: number;
 }
 
+interface Summaries {
+  // Whether each parameter escapes, by the C name of the function
+  escapes: Map<string, boolean[]>;
+  // The methods of each vtable slot, by the C name of the method that added the slot
+  slots: Map<string, FuncSym[]>;
+  // Set for the last analysis of the frames, which moves allocations to the frames
+  final: boolean;
+}
+
 interface Frame {
+  sums: Summaries;
   sites: Site[];
   // Edges from a site ("#" and its index) or a variable to the variables it flows into
   edges: Map<string, string[]>;
@@ -47,17 +64,49 @@ interface Frame {
 }
 
 export function analyzeEscapes(prog: TProgram): void {
+  const sums: Summaries = { escapes: new Map(), slots: new Map(), final: false };
+  for (const fn of prog.funcs) {
+    const escapes: boolean[] = [];
+    for (let i = 0; i < fn.sym.params.length; i++) escapes.push(fn.intrinsic !== undefined);
+    sums.escapes.set(fn.sym.cname, escapes);
+    const slot = fn.sym.vslot;
+    if (slot !== undefined) {
+      const methods = sums.slots.get(slot.root.cname) ?? [];
+      methods.push(fn.sym);
+      sums.slots.set(slot.root.cname, methods);
+    }
+  }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const fn of prog.funcs) {
+      if (fn.intrinsic !== undefined) continue;
+      const f = analyzeFrame(sums, fn.body);
+      const old = sums.escapes.get(fn.sym.cname) ?? [];
+      const escapes: boolean[] = [];
+      for (let i = 0; i < fn.sym.params.length; i++) {
+        const p = fn.sym.params[i];
+        // A cell stores the parameter's value in the heap
+        const e = p === undefined || p.cell || f.escaped.has(p.cname);
+        if (e !== old[i]) changed = true;
+        escapes.push(e);
+      }
+      sums.escapes.set(fn.sym.cname, escapes);
+    }
+  }
+  sums.final = true;
   const bodies: TStmt[][] = [prog.main];
   for (const f of prog.funcs) bodies.push(f.body);
   for (let i = 0; i < bodies.length; i++) {
     const b = bodies[i];
     if (b === undefined) break;
-    for (const a of analyzeFrame(b)) bodies.push(a);
+    for (const a of analyzeFrame(sums, b).arrows) bodies.push(a);
   }
 }
 
-function analyzeFrame(body: TStmt[]): TStmt[][] {
+function analyzeFrame(sums: Summaries, body: TStmt[]): Frame {
   const f: Frame = {
+    sums: sums,
     sites: [],
     edges: new Map(),
     escaped: new Map(),
@@ -91,11 +140,11 @@ function analyzeFrame(body: TStmt[]): TStmt[][] {
       }
     }
   }
-  for (let i = 0; i < f.sites.length; i++) {
+  for (let i = 0; i < f.sites.length && sums.final; i++) {
     const s = f.sites[i];
     if (s !== undefined && !f.escaped.has("#" + i) && staysInLoop(f, "#" + i, s.loop)) s.e.stack = true;
   }
-  return f.arrows;
+  return f;
 }
 
 // Whether every variable that the source flows into is declared in the body of loop
@@ -239,6 +288,27 @@ function flows(f: Frame, es: TExpr[], dst: string): void {
   for (const e of es) flow(f, e, dst);
 }
 
+// Whether the value passed to parameter i of fn can escape. A method that declares fewer parameters than
+// the slot ignores the others.
+function paramEscapes(f: Frame, fn: FuncSym, i: number): boolean {
+  const escapes = f.sums.escapes.get(fn.cname);
+  if (escapes === undefined) return true;
+  return i < escapes.length && escapes[i] === true;
+}
+
+// Records where the arguments of a call of one of fns flow; they start at parameter first
+function callArgs(f: Frame, fns: FuncSym[], args: TExpr[], first: number): void {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === undefined) continue;
+    let escapes = false;
+    for (const fn of fns) {
+      if (paramEscapes(f, fn, first + i)) escapes = true;
+    }
+    flow(f, a, escapes ? ESCAPE : USE);
+  }
+}
+
 // Records where the value of e and the values of its operands flow
 function flow(f: Frame, e: TExpr, dst: string): void {
   switch (e.k) {
@@ -272,11 +342,18 @@ function flow(f: Frame, e: TExpr, dst: string): void {
       for (const x of e.inits) flow(f, x.value, ESCAPE);
       site(f, e, dst);
       return;
-    case "new":
-      flows(f, e.args, ESCAPE);
-      // An instance passed to a constructor that is not inlined escapes into it
-      if (e.init === undefined) site(f, e, dst);
+    case "new": {
+      const init = e.init;
+      if (init === undefined) {
+        flows(f, e.args, ESCAPE);
+        site(f, e, dst);
+        return;
+      }
+      // A constructor that is not inlined takes the instance as its first parameter
+      callArgs(f, [init], e.args, 1);
+      if (!paramEscapes(f, init, 0)) site(f, e, dst);
       return;
+    }
     case "closure":
       flows(f, e.caps, ESCAPE);
       f.arrows.push(e.body);
@@ -364,9 +441,21 @@ function flow(f: Frame, e: TExpr, dst: string): void {
     case "mapfn":
     case "math":
     case "log":
-    case "call":
-    case "method":
       flows(f, e.args, ESCAPE);
       return;
+    case "call":
+      callArgs(f, [e.fn], e.args, 0);
+      return;
+    case "method": {
+      const slot = e.fn.vslot;
+      const fns = e.direct !== undefined
+        ? [e.direct]
+        : slot === undefined
+        ? undefined
+        : f.sums.slots.get(slot.root.cname);
+      if (fns === undefined) flows(f, e.args, ESCAPE);
+      else callArgs(f, fns, e.args, 0);
+      return;
+    }
   }
 }

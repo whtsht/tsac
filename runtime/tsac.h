@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 // An object (defined below); the string conversion and TsClass refer to it
 typedef struct TsObject TsObject;
@@ -152,7 +153,7 @@ typedef struct TsValue {
 #define TSAC_TAG_NULL 7u
 // A hole: an index below the length of an array that has no element. Holes are stored only in arrays
 // whose element types include undefined; reading one gives undefined. Arrays of TsValue store this tag,
-// and arrays of a nullable pointer representation store TSAC_HOLE_PTR.
+// and the other arrays store TSAC_HOLE_PTR, TSAC_NBOOL_HOLE or TSAC_NF64_HOLE_BITS.
 #define TSAC_TAG_HOLE 8u
 #define TSAC_TAG_FUNCTION 9u
 
@@ -195,6 +196,36 @@ static inline TsValue tsac_box_arr(TsArray *v) { return (TsValue){TSAC_TAG_ARRAY
 static inline TsValue tsac_box_obj(TsObject *v) { return (TsValue){TSAC_TAG_OBJECT, {.obj = v}}; }
 static inline TsValue tsac_box_map(TsMap *v) { return (TsValue){TSAC_TAG_MAP, {.map = v}}; }
 static inline TsValue tsac_box_fn(TsFunc *v) { return (TsValue){TSAC_TAG_FUNCTION, {.fn = v}}; }
+
+// Elements of arrays whose element type is `boolean | undefined` are bytes: false 0, true 1,
+// undefined 2 and a hole 3.
+#define TSAC_NBOOL_UNDEFINED 2u
+#define TSAC_NBOOL_HOLE 3u
+static inline uint8_t tsac_nbool_from_val(TsValue v) {
+  return v.tag == TSAC_TAG_BOOLEAN ? (uint8_t)v.u.boolean : TSAC_NBOOL_UNDEFINED;
+}
+static inline TsValue tsac_nbool_to_val(uint8_t b) { return b < 2 ? tsac_box_bool(b) : TSAC_UNDEFINED; }
+// Elements of arrays whose element type is `number | undefined` are doubles, with undefined and a hole
+// as two signaling NaNs. IEEE 754 operations return quiet NaNs, so no number has these bits.
+#define TSAC_NF64_UNDEFINED_BITS UINT64_C(0x7ff0000000000001)
+#define TSAC_NF64_HOLE_BITS UINT64_C(0x7ff0000000000002)
+static inline uint64_t tsac_f64_bits(double d) {
+  uint64_t u;
+  memcpy(&u, &d, sizeof u);
+  return u;
+}
+static inline double tsac_nf64_from_val(TsValue v) {
+  if (v.tag == TSAC_TAG_NUMBER) return v.u.num;
+  uint64_t u = TSAC_NF64_UNDEFINED_BITS;
+  double d;
+  memcpy(&d, &u, sizeof d);
+  return d;
+}
+static inline bool tsac_nf64_is_hole(double d) { return tsac_f64_bits(d) == TSAC_NF64_HOLE_BITS; }
+static inline TsValue tsac_nf64_to_val(double d) {
+  uint64_t u = tsac_f64_bits(d);
+  return u == TSAC_NF64_UNDEFINED_BITS || u == TSAC_NF64_HOLE_BITS ? TSAC_UNDEFINED : tsac_box_num(d);
+}
 
 // parseInt(s, radix); radix is 0 when omitted
 double tsac_parse_int(TsString *s, double radix);
@@ -277,6 +308,8 @@ double tsac_arr_push_f64(TsArray *a, double v);
 double tsac_arr_push_bool(TsArray *a, bool v);
 double tsac_arr_push_ptr(TsArray *a, void *v);
 double tsac_arr_push_val(TsArray *a, TsValue v);
+double tsac_arr_push_nbool(TsArray *a, TsValue v);
+double tsac_arr_push_nf64(TsArray *a, TsValue v);
 // Array.prototype.includes with one argument (SameValueZero: NaN equals NaN, +0 equals -0)
 bool tsac_arr_includes_f64(TsArray *a, double v);
 bool tsac_arr_includes_str(TsArray *a, TsString *v);
@@ -305,6 +338,8 @@ TsArray *tsac_arr_fill_f64(TsArray *a, double v, double start, double end);
 TsArray *tsac_arr_fill_bool(TsArray *a, bool v, double start, double end);
 TsArray *tsac_arr_fill_ptr(TsArray *a, void *v, double start, double end);
 TsArray *tsac_arr_fill_val(TsArray *a, TsValue v, double start, double end);
+TsArray *tsac_arr_fill_nbool(TsArray *a, TsValue v, double start, double end);
+TsArray *tsac_arr_fill_nf64(TsArray *a, TsValue v, double start, double end);
 // The functions below are for arrays whose elements are TsValue. tsac_arr_get and tsac_arr_set handle
 // the index of an existing element inline, so that the generated code can inline them, and call the
 // _slow functions for other indices.
@@ -329,6 +364,35 @@ static inline void tsac_arr_set(TsArray *a, double i, TsValue v) {
   }
   tsac_arr_set_slow(a, i, v);
 }
+// tsac_arr_get and tsac_arr_set for arrays of `boolean | undefined` and of `number | undefined`, with
+// the elements in their stored form. The value of a fast path and of a slow path is then a scalar, which
+// the C compiler keeps in a register where the paths join, unlike a TsValue.
+uint8_t tsac_arr_get_nbool_slow(TsArray *a, double i);
+static inline uint8_t tsac_arr_get_nbool(TsArray *a, double i) {
+  if (i >= 0 && i < (double)a->len && (double)(uint32_t)i == i) return TSAC_ARR_DATA(a, uint8_t)[(uint32_t)i];
+  return tsac_arr_get_nbool_slow(a, i);
+}
+void tsac_arr_set_nbool_slow(TsArray *a, double i, uint8_t b);
+static inline void tsac_arr_set_nbool(TsArray *a, double i, uint8_t b) {
+  if (i >= 0 && i < (double)a->len && (double)(uint32_t)i == i) {
+    TSAC_ARR_DATA(a, uint8_t)[(uint32_t)i] = b;
+    return;
+  }
+  tsac_arr_set_nbool_slow(a, i, b);
+}
+double tsac_arr_get_nf64_slow(TsArray *a, double i);
+static inline double tsac_arr_get_nf64(TsArray *a, double i) {
+  if (i >= 0 && i < (double)a->len && (double)(uint32_t)i == i) return TSAC_ARR_DATA(a, double)[(uint32_t)i];
+  return tsac_arr_get_nf64_slow(a, i);
+}
+void tsac_arr_set_nf64_slow(TsArray *a, double i, double d);
+static inline void tsac_arr_set_nf64(TsArray *a, double i, double d) {
+  if (i >= 0 && i < (double)a->len && (double)(uint32_t)i == i) {
+    TSAC_ARR_DATA(a, double)[(uint32_t)i] = d;
+    return;
+  }
+  tsac_arr_set_nf64_slow(a, i, d);
+}
 // tsac_arr_get and tsac_arr_set for arrays of a nullable pointer representation. tag is the tag of the
 // values other than undefined and null, which properties that are not elements are stored with.
 void *tsac_arr_get_ptr_slow(TsArray *a, double i);
@@ -346,9 +410,9 @@ static inline void tsac_arr_set_ptr(TsArray *a, double i, void *p, uint32_t tag)
   }
   tsac_arr_set_ptr_slow(a, i, p, tag);
 }
-// new Array(len): len holes in an array of TsValue (elem_size 16) or of a nullable pointer representation
-// (elem_size 8); throws a RangeError when len is not an integer 0 <= len < 2^32
-TsArray *tsac_arr_new_holes(double len, size_t elem_size, const char *elem_type);
+// new Array(len): len holes in an array whose element type includes undefined; throws a RangeError when
+// len is not an integer 0 <= len < 2^32
+TsArray *tsac_arr_new_holes(double len, size_t elem_size, bool has_pointers, const char *elem_type);
 // a.length = len: removes the elements at len and above or appends holes; throws a RangeError when
 // len is not an integer 0 <= len < 2^32
 void tsac_arr_set_length(TsArray *a, double len);

@@ -38,6 +38,16 @@ DEFINE_PUSH(bool, bool)
 DEFINE_PUSH(ptr, void *)
 DEFINE_PUSH(val, TsValue)
 
+double tsac_arr_push_nbool(TsArray *a, TsValue v) {
+  *(uint8_t *)arr_slot_for_push(a) = tsac_nbool_from_val(v);
+  return (double)++a->len;
+}
+
+double tsac_arr_push_nf64(TsArray *a, TsValue v) {
+  *(double *)arr_slot_for_push(a) = tsac_nf64_from_val(v);
+  return (double)++a->len;
+}
+
 bool tsac_arr_includes_f64(TsArray *a, double v) {
   double *d = TSAC_ARR_DATA(a, double);
   for (uint32_t i = 0; i < a->len; i++) {
@@ -109,9 +119,46 @@ uint32_t tsac_arr_checked_index(TsArray *a, double i) {
   return (uint32_t)k;
 }
 
+// The kinds of elements of arrays that can have holes, which are the arrays whose element types include
+// undefined. Both nullable pointers and doubles have 8 bytes, and only pointers are scanned by the
+// garbage collector.
+typedef enum { HOLEY_VAL, HOLEY_PTR, HOLEY_NBOOL, HOLEY_NF64 } HoleyKind;
+
+static HoleyKind holey_kind(TsArray *a) {
+  if (a->elem_size == sizeof(TsValue)) return HOLEY_VAL;
+  if (a->elem_size == 1) return HOLEY_NBOOL;
+  return a->has_pointers ? HOLEY_PTR : HOLEY_NF64;
+}
+
+// The element at k of an array of TsValue, of `boolean | undefined` or of `number | undefined`, with a
+// hole as undefined
+static TsValue load_val(TsArray *a, uint32_t k) {
+  switch (holey_kind(a)) {
+  case HOLEY_NBOOL:
+    return tsac_nbool_to_val(TSAC_ARR_DATA(a, uint8_t)[k]);
+  case HOLEY_NF64:
+    return tsac_nf64_to_val(TSAC_ARR_DATA(a, double)[k]);
+  default:
+    return tsac_unhole(TSAC_ARR_DATA(a, TsValue)[k]);
+  }
+}
+
+static void store_val(TsArray *a, uint32_t k, TsValue v) {
+  switch (holey_kind(a)) {
+  case HOLEY_NBOOL:
+    TSAC_ARR_DATA(a, uint8_t)[k] = tsac_nbool_from_val(v);
+    break;
+  case HOLEY_NF64:
+    TSAC_ARR_DATA(a, double)[k] = tsac_nf64_from_val(v);
+    break;
+  default:
+    TSAC_ARR_DATA(a, TsValue)[k] = v;
+  }
+}
+
 TsValue tsac_arr_get_slow(TsArray *a, double i) {
   int64_t k = tsac_arr_index(a, i);
-  if (k >= 0) return tsac_unhole(TSAC_ARR_DATA(a, TsValue)[k]);
+  if (k >= 0) return load_val(a, (uint32_t)k);
   // props holds no array index, so looking up an index past the end gives undefined
   if (a->props == NULL) return TSAC_UNDEFINED;
   return tsac_map_get(a->props, (TsMapKey){.num = i});
@@ -132,15 +179,23 @@ static _Noreturn void unsupported_length(void) {
   exit(1);
 }
 
-// Stores holes at the positions from up to to. Arrays that can have holes have elements of TsValue or of
-// a nullable pointer representation, which differ in size.
+// Stores holes at the positions from up to to
 static void store_holes(TsArray *a, uint32_t from, uint32_t to) {
-  if (a->elem_size == sizeof(TsValue)) {
-    TsValue *d = TSAC_ARR_DATA(a, TsValue);
-    for (uint32_t k = from; k < to; k++) d[k] = TSAC_HOLE;
-  } else {
-    void **d = TSAC_ARR_DATA(a, void *);
-    for (uint32_t k = from; k < to; k++) d[k] = TSAC_HOLE_PTR;
+  switch (holey_kind(a)) {
+  case HOLEY_VAL:
+    for (uint32_t k = from; k < to; k++) TSAC_ARR_DATA(a, TsValue)[k] = TSAC_HOLE;
+    break;
+  case HOLEY_PTR:
+    for (uint32_t k = from; k < to; k++) TSAC_ARR_DATA(a, void *)[k] = TSAC_HOLE_PTR;
+    break;
+  case HOLEY_NBOOL:
+    memset(TSAC_ARR_DATA(a, uint8_t) + from, TSAC_NBOOL_HOLE, to - from);
+    break;
+  case HOLEY_NF64: {
+    uint64_t hole = TSAC_NF64_HOLE_BITS;
+    for (uint32_t k = from; k < to; k++) memcpy(TSAC_ARR_DATA(a, double) + k, &hole, sizeof hole);
+    break;
+  }
   }
 }
 
@@ -148,7 +203,7 @@ static void store_holes(TsArray *a, uint32_t from, uint32_t to) {
 static void grow_with_holes(TsArray *a, uint64_t len) {
   if (len > TSAC_ARR_MAX_LEN) unsupported_length();
   if (len > a->cap) {
-    void *data = tsac_gc_alloc((size_t)len * a->elem_size, true);
+    void *data = tsac_gc_alloc((size_t)len * a->elem_size, a->has_pointers);
     if (a->len > 0) memcpy(data, a->data, (size_t)a->len * a->elem_size);
     a->data = data;
     a->cap = (uint32_t)len;
@@ -162,7 +217,7 @@ void tsac_arr_set_slow(TsArray *a, double i, TsValue v) {
   if (i >= 0 && i < 4294967295.0 && (double)(uint32_t)i == i) {
     uint32_t k = (uint32_t)i;
     if (k >= a->len) grow_with_holes(a, (uint64_t)k + 1);
-    TSAC_ARR_DATA(a, TsValue)[k] = v;
+    store_val(a, k, v);
     return;
   }
   if (a->props == NULL) a->props = tsac_map_new(false);
@@ -180,6 +235,16 @@ void tsac_arr_set_ptr_slow(TsArray *a, double i, void *p, uint32_t tag) {
   a->props = tsac_map_set(a->props, (TsMapKey){.num = i}, tsac_box_nptr(p, tag));
 }
 
+uint8_t tsac_arr_get_nbool_slow(TsArray *a, double i) { return tsac_nbool_from_val(tsac_arr_get_slow(a, i)); }
+
+void tsac_arr_set_nbool_slow(TsArray *a, double i, uint8_t b) {
+  tsac_arr_set_slow(a, i, tsac_nbool_to_val(b));
+}
+
+double tsac_arr_get_nf64_slow(TsArray *a, double i) { return tsac_nf64_from_val(tsac_arr_get_slow(a, i)); }
+
+void tsac_arr_set_nf64_slow(TsArray *a, double i, double d) { tsac_arr_set_slow(a, i, tsac_nf64_to_val(d)); }
+
 static uint32_t valid_length(double len) {
   if (!(len >= 0 && len < 4294967296.0 && (double)(uint32_t)len == len)) {
     tsac_throw("RangeError", "Invalid array length");
@@ -187,9 +252,9 @@ static uint32_t valid_length(double len) {
   return (uint32_t)len;
 }
 
-TsArray *tsac_arr_new_holes(double len, size_t elem_size, const char *elem_type) {
+TsArray *tsac_arr_new_holes(double len, size_t elem_size, bool has_pointers, const char *elem_type) {
   uint32_t n = valid_length(len);
-  TsArray *a = tsac_arr_new(0, elem_size, true, elem_type);
+  TsArray *a = tsac_arr_new(0, elem_size, has_pointers, elem_type);
   grow_with_holes(a, n);
   return a;
 }
@@ -218,3 +283,14 @@ DEFINE_FILL(f64, double)
 DEFINE_FILL(bool, bool)
 DEFINE_FILL(ptr, void *)
 DEFINE_FILL(val, TsValue)
+
+TsArray *tsac_arr_fill_nbool(TsArray *a, TsValue v, double start, double end) {
+  uint32_t from = tsac_relative_pos(start, a->len);
+  uint32_t to = tsac_relative_pos(end, a->len);
+  if (from < to) memset(TSAC_ARR_DATA(a, uint8_t) + from, tsac_nbool_from_val(v), to - from);
+  return a;
+}
+
+TsArray *tsac_arr_fill_nf64(TsArray *a, TsValue v, double start, double end) {
+  return tsac_arr_fill_f64(a, tsac_nf64_from_val(v), start, end);
+}

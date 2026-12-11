@@ -19,6 +19,8 @@ import {
   ArrFn,
   baseRep,
   ClassDesc,
+  elemRepOfType,
+  elemValueRep,
   FnMember,
   FuncSym,
   hasSideEffect,
@@ -76,6 +78,8 @@ function cType(rep: Rep): string {
   if (rep === "map") return "TsMap*";
   if (rep === "fn") return "TsFunc*";
   if (rep === "val") return "TsValue";
+  if (rep === "nbool") return "uint8_t";
+  if (rep === "nf64") return "double";
   return "void";
 }
 
@@ -472,19 +476,48 @@ function elemRef(arr: string, elem: Rep, index: string): string {
   return "TSAC_ARR_DATA(" + arr + ", " + cType(elem) + ")[" + index + "]";
 }
 
-// The element of arr at index in representation elem; a hole reads as undefined
+// The element of arr at index in representation elemValueRep(elem); a hole reads as undefined
 function elemRead(arr: string, elem: Rep, index: string): string {
   const read = elemRef(arr, elem, index);
   if (elem === "val") return "tsac_unhole(" + read + ")";
   if (isNullableRep(elem)) return "((" + cType(elem) + ")tsac_unhole_ptr(" + read + "))";
-  return read;
+  return elemLoaded(elem, read);
 }
 
 // The element of arr at k in representation orUndefinedRep(elem), or undefined when k is negative
 function elemOrUndefined(arr: string, elem: Rep, k: string): string {
   const rep = orUndefinedRep(elem);
   const undef = rep === "val" ? "TSAC_UNDEFINED" : "NULL";
-  return k + " < 0 ? " + undef + " : " + convert(elemRead(arr, elem, k), elem, rep);
+  return k + " < 0 ? " + undef + " : " + convert(elemRead(arr, elem, k), elemValueRep(elem), rep);
+}
+
+// The C value that stores value, in representation elemValueRep(elem), as an element of representation
+// elem
+function elemStored(elem: Rep, value: string): string {
+  return elem === "nbool" || elem === "nf64" ? "tsac_" + elem + "_from_val(" + value + ")" : value;
+}
+
+// " || " and a C condition that tells whether the element ref of representation elem is a hole, or "" for
+// representations that have no holes
+function holeTest(ref: string, elem: Rep): string {
+  if (elem === "val") return " || " + ref + ".tag == TSAC_TAG_HOLE";
+  if (elem === "nbool") return " || " + ref + " == TSAC_NBOOL_HOLE";
+  if (elem === "nf64") return " || tsac_nf64_is_hole(" + ref + ")";
+  return isNullableRep(elem) ? " || " + ref + " == TSAC_HOLE_PTR" : "";
+}
+
+// The value of the element read, which has the C type of the element representation elem (a nullable
+// pointer as void *), in representation elemValueRep(elem)
+function elemLoaded(elem: Rep, read: string): string {
+  if (elem === "nbool" || elem === "nf64") return "tsac_" + elem + "_to_val(" + read + ")";
+  return isNullableRep(elem) ? "(" + cType(elem) + ")" + read : read;
+}
+
+// Suffix of the runtime functions that read and write elements of representation elem (tsac_arr_get
+// etc.), for an element type that includes undefined
+function elemAccessSuffix(elem: Rep): string {
+  if (elem === "nbool" || elem === "nf64") return "_" + elem;
+  return isNullableRep(elem) ? "_ptr" : "";
 }
 
 // A new object of the layout, with its properties uninitialized
@@ -586,7 +619,7 @@ function entryValue(entry: string, rep: Rep): string {
 function pushFn(elem: Rep): string {
   if (elem === "f64") return "tsac_arr_push_f64";
   if (elem === "bool") return "tsac_arr_push_bool";
-  if (elem === "val") return "tsac_arr_push_val";
+  if (elem === "val" || elem === "nbool" || elem === "nf64") return "tsac_arr_push_" + elem;
   return "tsac_arr_push_ptr";
 }
 
@@ -595,7 +628,8 @@ function arrFnName(fn: ArrFn, elem: Rep): string {
   if (fn === "concat") return "tsac_arr_concat";
   if (fn === "slice") return "tsac_arr_slice";
   if (fn === "fill") {
-    return "tsac_arr_fill_" + (elem === "f64" || elem === "bool" || elem === "val" ? elem : "ptr");
+    const own = elem === "f64" || elem === "bool" || elem === "val" || elem === "nbool" || elem === "nf64";
+    return "tsac_arr_fill_" + (own ? elem : "ptr");
   }
   return "tsac_arr_pop";
 }
@@ -668,12 +702,14 @@ function expr(st: EmitState, e: TExpr): string {
         let code = "({ TsArray* " + a + " = " + expr(st, target.arr) + "; ";
         if (target.k === "elem") {
           const i = temp(st);
-          code += "double " + i + " = " + expr(st, target.index) + "; " + cType(target.elem) + " " + v +
-            " = " +
-            expr(st, e.value) + "; ";
-          code += target.elem === "val"
-            ? "tsac_arr_set(" + a + ", " + i + ", " + v + "); "
-            : "tsac_arr_set_ptr(" + a + ", " + i + ", " + v + ", " + pointerTag(baseRep(target.elem)) + "); ";
+          const elem = target.elem;
+          const tag = isNullableRep(elem) ? ", " + pointerTag(baseRep(elem)) : "";
+          code += "double " + i + " = " + expr(st, target.index) + "; " + cType(elemValueRep(elem)) + " " +
+            v +
+            " = " + expr(st, e.value) + "; ";
+          code += "tsac_arr_set" + elemAccessSuffix(elem) + "(" + a + ", " + i + ", " + elemStored(elem, v) +
+            tag +
+            "); ";
         } else {
           code += "double " + v + " = " + expr(st, e.value) + "; tsac_arr_set_length(" + a + ", " + v + "); ";
         }
@@ -873,24 +909,22 @@ function expr(st: EmitState, e: TExpr): string {
         "), " + (hasPointers(e.elem) ? "true" : "false") + ", " + cString(e.elemType) + "); ";
       let i = 0;
       for (const x of e.elems) {
-        code += elemRef(t, e.elem, "" + i) + " = " + expr(st, x) + "; ";
+        code += elemRef(t, e.elem, "" + i) + " = " + elemStored(e.elem, expr(st, x)) + "; ";
         i += 1;
       }
       return code + t + "; })";
     }
     case "newarr":
       return "tsac_arr_new_holes(" + expr(st, e.len) + ", sizeof(" + cType(e.elem) + "), " +
-        cString(e.elemType) +
-        ")";
+        (hasPointers(e.elem) ? "true" : "false") + ", " + cString(e.elemType) + ")";
     case "index": {
       // The array is stored in a temporary so that it is evaluated once and before the index
       const arr = temp(st);
       const decl = "TsArray* " + arr + " = " + expr(st, e.arr) + "; ";
       // An array whose element type includes undefined can have holes and properties that are not elements
-      if (e.elem === "val") return "({ " + decl + "tsac_arr_get(" + arr + ", " + expr(st, e.index) + "); })";
-      if (isNullableRep(e.elem)) {
-        return "({ " + decl + "(" + cType(e.elem) + ")tsac_arr_get_ptr(" + arr + ", " + expr(st, e.index) +
-          "); })";
+      if (e.elem === "val" || e.elem === "nbool" || e.elem === "nf64" || isNullableRep(e.elem)) {
+        const read = "tsac_arr_get" + elemAccessSuffix(e.elem) + "(" + arr + ", " + expr(st, e.index) + ")";
+        return "({ " + decl + elemLoaded(e.elem, read) + "; })";
       }
       if (e.checked) {
         const at = "tsac_arr_checked_index(" + arr + ", " + expr(st, e.index) + ")";
@@ -1014,14 +1048,12 @@ function expr(st: EmitState, e: TExpr): string {
       const n = temp(st);
       const k = temp(st);
       const value = e.type.params[0];
-      const elem = value === undefined ? "" : convert(elemRef(a, e.elem, k), e.elem, repOfType(value.type));
+      const elem = value === undefined
+        ? ""
+        : convert(elemRead(a, e.elem, k), elemValueRep(e.elem), repOfType(value.type));
       const args = [f, elem, "(double)" + k, a].slice(0, e.type.params.length + 1);
       // A hole is not an element, and the callback is not called for it
-      const hole = e.elem === "val"
-        ? " || " + elemRef(a, e.elem, k) + ".tag == TSAC_TAG_HOLE"
-        : isNullableRep(e.elem)
-        ? " || " + elemRef(a, e.elem, k) + " == TSAC_HOLE_PTR"
-        : "";
+      const hole = holeTest(elemRef(a, e.elem, k), e.elem);
       return "({ TsArray* " + a + " = " + expr(st, e.arr) + "; TsFunc* " + f + " = " + expr(st, e.f) +
         "; uint32_t " + n + " = " + a + "->len; for (uint32_t " + k + " = 0; " + k + " < " + n + "; " + k +
         "++) { if (" + k + " >= " + a + "->len" + hole + ") continue; ((" + fnPointerType(e.type) + ")" + f +
@@ -1194,13 +1226,16 @@ function stmt(st: EmitState, s: TStmt): void {
       const arr = temp(st);
       const index = temp(st);
       // The loop variable has the element type of the array
-      const elem = repOfType(s.sym.declared);
+      const elem = elemRepOfType(s.sym.declared);
       line(st, "{");
       st.indent += 1;
       line(st, "TsArray* " + arr + " = " + expr(st, s.iter) + ";");
       line(st, "for (uint32_t " + index + " = 0; " + index + " < " + arr + "->len; " + index + "++) {");
       st.indent += 1;
-      line(st, declare(s.sym, convert(elemRead(arr, elem, index), elem, repOfType(s.sym.declared))));
+      line(
+        st,
+        declare(s.sym, convert(elemRead(arr, elem, index), elemValueRep(elem), repOfType(s.sym.declared))),
+      );
       for (const b of s.body) stmt(st, b);
       st.indent -= 1;
       line(st, "}");

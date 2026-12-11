@@ -17,7 +17,8 @@ export type FnMember = Member & { k: "fn" };
 // or "fn", together with undefined or null or both: the same pointer, with undefined as NULL and null
 // as TSAC_NULL_PTR (address 1), so that one comparison tells whether the value is a pointer. Undefined
 // is NULL because memory that the garbage collector allocates is zeroed, and a property that the
-// constructor does not assign must read as undefined.
+// constructor does not assign must read as undefined. "nbool" and "nf64" are only representations of
+// array elements (see elemRepOfType).
 export type Rep =
   | "f64"
   | "bool"
@@ -32,6 +33,8 @@ export type Rep =
   | "nmap"
   | "nfn"
   | "val"
+  | "nbool"
+  | "nf64"
   | "void";
 
 // Storage layout of objects: the properties in storage order with their representations. Every
@@ -74,8 +77,9 @@ interface Field {
 export type LValue =
   | { k: "var"; sym: VarSym }
   | { k: "prop"; obj: TExpr; layout: Layout | undefined; name: string; rep: Rep }
-  // An element of an array whose element type includes undefined, so that its representation elem is
-  // "val" or a nullable pointer representation. The array and the index are evaluated before the value.
+  // An element of an array whose element type includes undefined, so that the representation elem of the
+  // elements is "val", "nbool", "nf64" or a nullable pointer representation. The assigned value has
+  // representation elemValueRep(elem). The array and the index are evaluated before the value.
   | { k: "elem"; elem: Rep; arr: TExpr; index: TExpr }
   // The length of an array whose element type includes undefined
   | { k: "arrlen"; arr: TExpr };
@@ -204,19 +208,20 @@ export type TExpr =
   | { k: "strlen"; e: TExpr }
   // Call of a runtime function on strings; args are evaluated in order (see StrFn)
   | { k: "strfn"; fn: StrFn; args: TExpr[] }
-  // Array literal; elements are evaluated in order. elem is the representation of the element type;
-  // elemType is the element type as text, kept in the array for the checks of `as`
+  // Array literal; elements are evaluated in order. elem is the representation of the elements, and the
+  // element expressions have representation elemValueRep(elem); elemType is the element type as text, kept in the array for the checks of `as`
   | { k: "arrlit"; elem: Rep; elemType: string; elems: TExpr[] }
   // new Array(len) for an element type that includes undefined: len holes. elem is the representation of
-  // the element type, "val" or a nullable pointer representation.
+  // the elements, "val", "nbool", "nf64" or a nullable pointer representation.
   | { k: "newarr"; elem: Rep; len: TExpr; elemType: string }
   | { k: "arrlen"; e: TExpr }
-  // arr[index]; arr is evaluated before index. elem is the representation of the element type.
+  // arr[index]; arr is evaluated before index. elem is the representation of the elements.
   // Unchecked (checked false): the result has representation orUndefinedRep(elem) and is undefined when
-  // arr has no element at index. Checked: the checker has proven that the element exists; the result has representation
-  // elem.
+  // arr has no element at index. Checked: the checker has proven that the element exists; the result has
+  // representation elemValueRep(elem).
   | { k: "index"; elem: Rep; arr: TExpr; index: TExpr; checked: boolean }
-  // Array.prototype.push with one argument; the result is the new length
+  // Array.prototype.push with one argument, whose value has representation elemValueRep(elem); the
+  // result is the new length
   | { k: "push"; elem: Rep; arr: TExpr; value: TExpr }
   // Call of an Array.prototype method (see ArrFn); args are evaluated in order. elem is the
   // representation of the element type.
@@ -384,7 +389,7 @@ function repOfMember(m: Member): Rep {
 
 export function lvalueRep(lv: LValue): Rep {
   if (lv.k === "var") return repOfType(lv.sym.declared);
-  if (lv.k === "elem") return lv.elem;
+  if (lv.k === "elem") return elemValueRep(lv.elem);
   if (lv.k === "arrlen") return "f64";
   return lv.rep;
 }
@@ -406,6 +411,33 @@ export function repOfType(t: Type | undefined): Rep {
   }
   if (!nullish) return rep === undefined ? "f64" : rep;
   return rep === undefined ? "val" : orUndefinedRep(rep);
+}
+
+// The representation of the elements of an array with element type t. The elements of `boolean |
+// undefined` are bytes ("nbool": false 0, true 1, undefined 2, a hole 3) and the elements of `number |
+// undefined` are doubles with undefined and holes as two signaling NaNs ("nf64"), instead of tagged
+// values. Expressions handle such an element as a tagged value (elemValueRep).
+export function elemRepOfType(t: Type): Rep {
+  const rep = repOfType(t);
+  if (rep !== "val") return rep;
+  let undef = false;
+  let kind: string | undefined = undefined;
+  for (const m of t) {
+    if (m.k === "undef") {
+      undef = true;
+      continue;
+    }
+    if ((m.k !== "num" && m.k !== "bool") || (kind !== undefined && kind !== m.k)) return rep;
+    kind = m.k;
+  }
+  if (!undef || kind === undefined) return rep;
+  return kind === "num" ? "nf64" : "nbool";
+}
+
+// The representation of the values that expressions read from or store into an array whose elements
+// have representation elem
+export function elemValueRep(elem: Rep): Rep {
+  return elem === "nbool" || elem === "nf64" ? "val" : elem;
 }
 
 // The representation of the union of undefined and a type whose representation is rep
@@ -485,7 +517,7 @@ export function repOf(e: TExpr): Rep {
     case "seq":
       return repOf(e.then);
     case "index":
-      return e.checked ? e.elem : orUndefinedRep(e.elem);
+      return e.checked ? elemValueRep(e.elem) : orUndefinedRep(e.elem);
     case "strfn":
       return strFnRep(e.fn);
     case "mapfn":

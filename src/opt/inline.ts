@@ -328,17 +328,17 @@ function mapExpr(c: Copy, e: TExpr): TExpr {
     case "objlit": {
       const inits: { field: number; value: TExpr }[] = [];
       for (const x of e.inits) inits.push({ field: x.field, value: mapExpr(c, x.value) });
-      return { k: "objlit", layout: e.layout, inits: inits };
+      return { k: "objlit", layout: e.layout, inits: inits, stack: e.stack };
     }
     case "new": {
       const args = mapExprs(c, e.args);
       const init = e.init;
       if (init !== undefined && c.vars === undefined) {
-        const withSelf: TExpr[] = [{ k: "new", layout: e.layout, init: undefined, args: [] }];
+        const withSelf: TExpr[] = [{ k: "new", layout: e.layout, init: undefined, args: [], stack: false }];
         const x = expand(c, init, withSelf.concat(args), "obj", true);
         if (x !== undefined) return x;
       }
-      return { k: "new", layout: e.layout, init: init, args: args };
+      return { k: "new", layout: e.layout, init: init, args: args, stack: e.stack };
     }
     case "prop":
       return { k: "prop", obj: mapExpr(c, e.obj), layout: e.layout, name: e.name, rep: e.rep };
@@ -376,7 +376,7 @@ function mapExpr(c: Copy, e: TExpr): TExpr {
     }
     case "closure":
       c.closure = true;
-      return { k: "closure", fn: e.fn, caps: mapExprs(c, e.caps), body: mapStmts(c, e.body) };
+      return { k: "closure", fn: e.fn, caps: mapExprs(c, e.caps), body: mapStmts(c, e.body), stack: e.stack };
     case "fcall": {
       const f = mapExpr(c, e.f);
       return { k: "fcall", f: f, type: e.type, args: mapExprs(c, e.args) };

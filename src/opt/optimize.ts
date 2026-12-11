@@ -6,6 +6,7 @@
 
 import { TProgram } from "../tir.ts";
 import { devirtualize } from "./devirt.ts";
+import { analyzeEscapes } from "./escape.ts";
 import { inline } from "./inline.ts";
 import { exprsOf } from "./walk.ts";
 
@@ -13,4 +14,6 @@ export function optimize(prog: TProgram): void {
   devirtualize(exprsOf(prog));
   // Inlining uses the methods that devirtualization has found
   inline(prog);
+  // Escape analysis sees the inlined bodies in their callers
+  analyzeEscapes(prog);
 }

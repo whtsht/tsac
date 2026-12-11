@@ -200,7 +200,7 @@ export function checkArrow(
   fn.env = ctx.caps;
   if (untyped) return errorResult();
   return {
-    e: { k: "closure", fn: fn, caps: ctx.values, body: body },
+    e: { k: "closure", fn: fn, caps: ctx.values, body: body, stack: false },
     ty: [{ k: "fn", params: params, ret: ret }],
     rep: "fn",
   };

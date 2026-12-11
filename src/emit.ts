@@ -60,6 +60,9 @@ interface EmitState {
   // While the body of an inline node is emitted: the C variable that receives the returned value (empty
   // for a void body) and the label at the end of the body, to which a return statement jumps
   inlineRet: { v: string; label: string } | undefined;
+  // Declarations of the storage of the objects and function values that the C function being emitted
+  // keeps in its frame (see src/opt/escape.ts)
+  slots: string[];
 }
 
 function cType(rep: Rep): string {
@@ -266,23 +269,35 @@ function fieldName(name: string): string {
   return "p_" + name;
 }
 
-// Number of the C struct `TsObj_<n>` and the shape `tsac_shape_<n>` of a layout
+// Number of the C struct `TsObj_<n>` and the shape `tsac_shape_<n>` of a layout. The struct starts with
+// a member of type TsObject, or of the struct of the base class for a derived class. Code reads the
+// shape through TsObject and the properties of a base class through its struct, and C allows these
+// accesses to an object in a C variable (see src/opt/escape.ts) only when its type contains those types.
 function layoutNumber(st: EmitState, layout: Layout): number {
   const known = st.layouts.get(layout.id);
   if (known !== undefined) return known;
+  const base = layout.cls === undefined ? undefined : layout.cls.base;
+  let members = " TsObject base;";
+  let inherited = 0;
+  if (base !== undefined) {
+    members = " TsObj_" + layoutNumber(st, base.layout) + " base;";
+    inherited = base.layout.fields.length;
+  }
   const n = st.layouts.size;
   st.layouts.set(layout.id, n);
   const struct = "TsObj_" + n;
-  let members = "";
   const entries: string[] = [];
+  let i = 0;
   for (const f of layout.fields) {
-    members += " " + cType(f.rep) + " " + fieldName(f.name) + ";";
+    if (i >= inherited) members += " " + cType(f.rep) + " " + fieldName(f.name) + ";";
+    i += 1;
     const tag = isNullableRep(f.rep) ? pointerTag(baseRep(f.rep)) : "0";
     entries.push(
-      "{" + propName(st, f.name) + ", offsetof(" + struct + ", " + fieldName(f.name) + "), " + tag + "}",
+      "{" + propName(st, f.name) + ", offsetof(" + struct + ", " + fieldPath(layout, f.name) + "), " + tag +
+        "}",
     );
   }
-  st.layoutDecls.push("typedef struct { const TsShape* shape;" + members + " } " + struct + ";");
+  st.layoutDecls.push("typedef struct {" + members + " } " + struct + ";");
   // A class without properties has an empty layout, and C has no empty arrays
   let fields = "NULL";
   if (entries.length > 0) {
@@ -320,6 +335,13 @@ function classNumber(st: EmitState, cls: ClassDesc): number {
       toString + "};",
   );
   return n;
+}
+
+// The member designator of property name in the struct of layout
+function fieldPath(layout: Layout, name: string): string {
+  const base = layout.cls === undefined ? undefined : layout.cls.base;
+  if (base !== undefined && hasField(base.layout, name)) return "base." + fieldPath(base.layout, name);
+  return fieldName(name);
 }
 
 // The layout of the class among cls and its base classes that declares property name
@@ -464,10 +486,22 @@ function elemOrUndefined(arr: string, elem: Rep, k: string): string {
 }
 
 // A new object of the layout, with its properties uninitialized
-function objNew(st: EmitState, layout: Layout): string {
+function objNew(st: EmitState, layout: Layout, stack: boolean): string {
   const n = layoutNumber(st, layout);
+  // The compound literal sets the properties to zero, as the garbage collector does for new memory
+  if (stack) {
+    const v = slot(st, "TsObj_" + n);
+    return "(" + v + " = (TsObj_" + n + "){&tsac_shape_" + n + "}, (TsObject*)&" + v + ")";
+  }
   return "tsac_obj_new(sizeof(TsObj_" + n + "), &tsac_shape_" + n + ", " +
     (layoutHasPointers(layout) ? "true" : "false") + ")";
+}
+
+// A new variable in the frame of the C function being emitted
+function slot(st: EmitState, ctype: string): string {
+  const v = temp(st);
+  st.slots.push(ctype + " " + v + ";");
+  return v;
 }
 
 // `target op= value`, or `target += value` on strings when op is undefined
@@ -865,7 +899,7 @@ function expr(st: EmitState, e: TExpr): string {
         vals.push(t);
       }
       const o = temp(st);
-      code += "TsObj_" + n + "* " + o + " = (TsObj_" + n + "*)" + objNew(st, e.layout) + "; ";
+      code += "TsObj_" + n + "* " + o + " = (TsObj_" + n + "*)" + objNew(st, e.layout, e.stack) + "; ";
       let i = 0;
       for (const init of e.inits) {
         const f = e.layout.fields[init.field];
@@ -879,7 +913,7 @@ function expr(st: EmitState, e: TExpr): string {
       // before the assignment
       const s = sequence(st, e.args);
       const o = temp(st);
-      let code = "({ " + s.decls + "TsObject* " + o + " = " + objNew(st, e.layout) + "; ";
+      let code = "({ " + s.decls + "TsObject* " + o + " = " + objNew(st, e.layout, e.stack) + "; ";
       const init = e.init;
       if (init !== undefined) code += init.cname + "(" + [o].concat(s.vals).join(", ") + "); ";
       return code + o + "; })";
@@ -954,7 +988,7 @@ function expr(st: EmitState, e: TExpr): string {
       return withDecls(s.decls, mathCall(e.fn, s.vals));
     }
     case "closure":
-      return closure(st, e.fn, e.caps, e.body);
+      return closure(st, e.fn, e.caps, e.body, e.stack);
     case "fcall": {
       // The function value is evaluated once, before the arguments
       const f = temp(st);
@@ -1017,7 +1051,7 @@ function envStruct(fn: FuncSym): string {
 
 // A new function value of the arrow function whose C function is fn. A function without captured values
 // has one static function value.
-function closure(st: EmitState, fn: FuncSym, caps: TExpr[], body: TStmt[]): string {
+function closure(st: EmitState, fn: FuncSym, caps: TExpr[], body: TStmt[], stack: boolean): string {
   const env = fn.env ?? [];
   let known = false;
   for (const a of st.arrows) {
@@ -1046,6 +1080,10 @@ function closure(st: EmitState, fn: FuncSym, caps: TExpr[], body: TStmt[]): stri
   const struct = envStruct(fn);
   let code = "({ " + struct + "* " + t + " = (" + struct + "*)tsac_func_new(sizeof(" + struct +
     "), (void (*)(void))" + fn.cname + ", " + (pointers ? "true" : "false") + "); ";
+  if (stack) {
+    const v = slot(st, struct);
+    code = "({ " + struct + "* " + t + " = &" + v + "; " + v + ".base.fn = (void (*)(void))" + fn.cname + "; ";
+  }
   for (let i = 0; i < caps.length; i++) {
     const v = env[i];
     const c = caps[i];
@@ -1268,7 +1306,7 @@ function intrinsicBody(st: EmitState, fn: FuncSym, code: TIntrinsic): void {
       const n = layoutNumber(st, code.layout);
       const struct = "TsObj_" + n;
       line(st, "TsCommandOutput r = tsac_sys_run_command(" + params.join(", ") + ");");
-      line(st, struct + "* o = (" + struct + "*)" + objNew(st, code.layout) + ";");
+      line(st, struct + "* o = (" + struct + "*)" + objNew(st, code.layout, false) + ";");
       line(st, "o->" + fieldName("code") + " = r.code;");
       line(st, "o->" + fieldName("stdout") + " = r.out;");
       line(st, "o->" + fieldName("stderr") + " = r.err;");
@@ -1317,6 +1355,22 @@ function signature(fn: FuncSym): string {
     (params.length === 0 ? "void" : params.join(", ")) + ")";
 }
 
+// The body of a C function is emitted into a separate list of lines, which endFrame appends after the
+// opening line, so that the opening line can declare the frame variables that the body uses
+function beginFrame(st: EmitState): string[] {
+  const outer = st.out;
+  st.out = [];
+  return outer;
+}
+
+function endFrame(st: EmitState, outer: string[], header: string): void {
+  const body = st.out;
+  st.out = outer;
+  line(st, header + " {" + (st.slots.length === 0 ? "" : " " + st.slots.join(" ")));
+  st.slots = [];
+  for (const l of body) st.out.push(l);
+}
+
 export function emitC(prog: TProgram): string {
   const st: EmitState = {
     out: [],
@@ -1331,12 +1385,13 @@ export function emitC(prog: TProgram): string {
     arrows: [],
     arrowsDone: 0,
     inlineRet: undefined,
+    slots: [],
   };
   // The garbage collector scans global variables, so the values they hold stay alive
   for (const g of prog.globals) line(st, "static " + cType(repOfType(g.declared)) + " " + g.cname + ";");
   for (const f of prog.funcs) {
     line(st, "");
-    line(st, signature(f.sym) + " {");
+    const outer = beginFrame(st);
     if (f.intrinsic !== undefined) {
       intrinsicBody(st, f.sym, f.intrinsic);
     } else {
@@ -1345,11 +1400,13 @@ export function emitC(prog: TProgram): string {
       st.indent -= 1;
       block(st, f.body);
     }
+    endFrame(st, outer, signature(f.sym));
     line(st, "}");
   }
   line(st, "");
-  line(st, "void tsac_main(void) {");
+  const mainOuter = beginFrame(st);
   block(st, prog.main);
+  endFrame(st, mainOuter, "void tsac_main(void)");
   line(st, "}");
   // Emitting the body of an arrow function can reach further arrow functions
   while (st.arrowsDone < st.arrows.length) {
@@ -1357,7 +1414,7 @@ export function emitC(prog: TProgram): string {
     st.arrowsDone += 1;
     if (a === undefined) break;
     line(st, "");
-    line(st, signature(a.fn) + " {");
+    const arrowOuter = beginFrame(st);
     st.indent += 1;
     let i = 0;
     for (const v of a.fn.env ?? []) {
@@ -1367,6 +1424,7 @@ export function emitC(prog: TProgram): string {
     paramCells(st, a.fn);
     st.indent -= 1;
     block(st, a.body);
+    endFrame(st, arrowOuter, signature(a.fn));
     line(st, "}");
   }
   // String literals are collected while the code is emitted, so the header is assembled last

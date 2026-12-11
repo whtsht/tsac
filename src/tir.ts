@@ -221,11 +221,12 @@ export type TExpr =
   // representation of the element type.
   | { k: "arrfn"; fn: ArrFn; elem: Rep; args: TExpr[] }
   // Object literal: the values are evaluated in source order and stored into the fields of layout
-  // with the given positions
-  | { k: "objlit"; layout: Layout; inits: { field: number; value: TExpr }[] }
+  // with the given positions. For objlit, new and closure, stack is set by the optimizer (see
+  // src/opt/escape.ts) when the value is stored in the frame of the C function instead of the heap.
+  | { k: "objlit"; layout: Layout; inits: { field: number; value: TExpr }[]; stack: boolean }
   // `new C(args)`: allocates an instance of class C, whose layout is given, and calls the constructor
   // init, if any, with the instance followed by args. The arguments are evaluated first, in order.
-  | { k: "new"; layout: Layout; init: FuncSym | undefined; args: TExpr[] }
+  | { k: "new"; layout: Layout; init: FuncSym | undefined; args: TExpr[]; stack: boolean }
   // Property read; see LValue for layout
   | { k: "prop"; obj: TExpr; layout: Layout | undefined; name: string; rep: Rep }
   // A Map operation (see MapFn); args are evaluated in order. stringKeys tells whether the map's keys
@@ -244,7 +245,7 @@ export type TExpr =
   // An arrow function: a new function value whose C function is fn, with the body body, and whose
   // captured values are caps, in the order of fn.env. For a cell variable of fn.env, the function value
   // holds the cell of the variable that caps reads.
-  | { k: "closure"; fn: FuncSym; caps: TExpr[]; body: TStmt[] }
+  | { k: "closure"; fn: FuncSym; caps: TExpr[]; body: TStmt[]; stack: boolean }
   // A call of the function value f with the parameter types and the return type of type; f is evaluated
   // before the arguments
   | { k: "fcall"; f: TExpr; type: FnMember; args: TExpr[] }

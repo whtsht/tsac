@@ -203,7 +203,7 @@ export function checkObjectLit(
     i += 1;
   }
   return {
-    e: { k: "objlit", layout: layoutOf(cx, obj), inits: inits },
+    e: { k: "objlit", layout: layoutOf(cx, obj), inits: inits, stack: false },
     ty: [{ k: "obj", obj: obj }],
     rep: "obj",
   };

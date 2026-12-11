@@ -1147,7 +1147,7 @@ export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, generic: ClassS
     invalidateCall(cx, env, ctor);
   }
   return {
-    e: { k: "new", layout: layoutOf(cx, cls.obj), init: ctor, args: args },
+    e: { k: "new", layout: layoutOf(cx, cls.obj), init: ctor, args: args, stack: false },
     ty: [{ k: "obj", obj: cls.obj }],
     rep: "obj",
   };

@@ -4,6 +4,9 @@
 
 #include "tsac.h"
 
+// GC_INIT expands the heap to this size. With the collector's default of 64 KiB, it collects many times
+// while the heap grows. The environment variable GC_INITIAL_HEAP_SIZE can still select a larger heap.
+#define GC_INITIAL_HEAP_SIZE ((size_t)64 << 20)
 #include <gc.h>
 #include <stdio.h>
 #include <stdlib.h>

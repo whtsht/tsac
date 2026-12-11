@@ -14,6 +14,7 @@
 // Maps are TsMap pointers; their keys are TsMapKey unions and their values TsValue structs.
 
 import { rangeOf } from "./opt/range.ts";
+import { exprsOfStmts } from "./opt/walk.ts";
 import { numberToString } from "./sys.ts";
 import {
   ArithOp,
@@ -46,6 +47,10 @@ import {
 interface EmitState {
   // The integer ranges of variables and properties (see src/opt/range.ts)
   ranges: Map<string, IntRange>;
+  // The int32_t parameters of the function being emitted that its body does not assign, by C name. Their
+  // C parameters keep the doubles that the callers pass, which double arithmetic reads without a
+  // conversion from int32_t.
+  fixedParams: Map<string, boolean>;
   out: string[];
   indent: number;
   nextTemp: number;
@@ -773,6 +778,7 @@ function expr(st: EmitState, e: TExpr): string {
     case "null":
       return "TSAC_NULL";
     case "var":
+      if (st.fixedParams.has(e.sym.cname)) return paramName(st, e.sym);
       return isIntVar(st, e.sym) ? "((double)" + e.sym.cname + ")" : varRef(e.sym);
     case "assign": {
       const target = e.target;
@@ -1506,23 +1512,40 @@ function zeroValue(rep: Rep): string {
   return "NULL";
 }
 
-// The C parameter that passes the value of p; the value of a cell variable is stored in its cell
-function paramName(p: VarSym): string {
-  return p.cell ? "arg_" + p.cname : p.cname;
+// The C parameter that passes the value of p. The value of a cell variable is stored in its cell, and
+// the value of an int32_t variable is converted from the double that callers pass, so that the C
+// parameter types follow the declared types of the parameters, as the vtable slots require.
+function paramName(st: EmitState, p: VarSym): string {
+  return p.cell || isIntVar(st, p) ? "arg_" + p.cname : p.cname;
 }
 
-// Declares the cells of the parameters of fn that are cell variables
+// Declares the cells of the parameters of fn that are cell variables and the int32_t variables of the
+// parameters that hold only int32_t integers
 function paramCells(st: EmitState, fn: FuncSym): void {
   for (const p of fn.params) {
-    if (p.cell) line(st, declare(p, paramName(p)));
+    if (p.cell) line(st, declare(p, paramName(st, p)));
+    if (isIntVar(st, p)) line(st, "int32_t " + p.cname + " = (int32_t)" + paramName(st, p) + ";");
   }
 }
 
-function signature(fn: FuncSym): string {
+function fixedParams(st: EmitState, fn: FuncSym, body: TStmt[]): Map<string, boolean> {
+  const out: Map<string, boolean> = new Map();
+  for (const p of fn.params) {
+    if (isIntVar(st, p)) out.set(p.cname, true);
+  }
+  for (const e of exprsOfStmts(body)) {
+    if ((e.k === "assign" || e.k === "compound" || e.k === "update") && e.target.k === "var") {
+      out.delete(e.target.sym.cname);
+    }
+  }
+  return out;
+}
+
+function signature(st: EmitState, fn: FuncSym): string {
   const params: string[] = [];
   // The C function of an arrow function takes the function value, which holds the captured values
   if (fn.env !== undefined) params.push("TsFunc* self");
-  for (const p of fn.params) params.push(cType(repOfType(p.declared)) + " " + paramName(p));
+  for (const p of fn.params) params.push(cType(repOfType(p.declared)) + " " + paramName(st, p));
   // A method takes the parameters of the method that added its vtable slot
   const slot = fn.vslot;
   if (slot !== undefined) {
@@ -1567,6 +1590,7 @@ export function emitC(prog: TProgram): string {
     inlineRet: undefined,
     slots: [],
     ranges: prog.ranges,
+    fixedParams: new Map(),
   };
   // The garbage collector scans global variables, so the values they hold stay alive
   for (const g of prog.globals) line(st, "static " + cType(repOfType(g.declared)) + " " + g.cname + ";");
@@ -1579,9 +1603,11 @@ export function emitC(prog: TProgram): string {
       st.indent += 1;
       paramCells(st, f.sym);
       st.indent -= 1;
+      st.fixedParams = fixedParams(st, f.sym, f.body);
       block(st, f.body);
+      st.fixedParams = new Map();
     }
-    endFrame(st, outer, signature(f.sym));
+    endFrame(st, outer, signature(st, f.sym));
     line(st, "}");
   }
   line(st, "");
@@ -1605,7 +1631,7 @@ export function emitC(prog: TProgram): string {
     paramCells(st, a.fn);
     st.indent -= 1;
     block(st, a.body);
-    endFrame(st, arrowOuter, signature(a.fn));
+    endFrame(st, arrowOuter, signature(st, a.fn));
     line(st, "}");
   }
   // String literals are collected while the code is emitted, so the header is assembled last
@@ -1618,8 +1644,8 @@ export function emitC(prog: TProgram): string {
     header += "// Property names in shapes: " + names.join(", ") + "\n";
   }
   // The vtables in the layout declarations refer to the functions
-  for (const f of prog.funcs) header += signature(f.sym) + ";\n";
-  for (const a of st.arrows) header += signature(a.fn) + ";\n";
+  for (const f of prog.funcs) header += signature(st, f.sym) + ";\n";
+  for (const a of st.arrows) header += signature(st, a.fn) + ";\n";
   if (prog.funcs.length + st.arrows.length > 0) header += "\n";
   for (const d of st.layoutDecls) header += d + "\n";
   if (st.layoutDecls.length > 0) header += "\n";

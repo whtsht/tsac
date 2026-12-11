@@ -4,7 +4,10 @@
 // range of int32_t, so that the emitter can store such variables in int32_t and compute with integers
 // where the result is the same as with doubles. It looks at the whole program without considering the
 // order of the statements: the range of a variable or a property is the union of the ranges of the
-// values assigned to it. A property is identified by its name, so the range of a property covers its
+// values assigned to it. The arguments of the calls of a function are assigned to its parameters. A
+// method call that is not devirtualized can run every method of its vtable slot, and the functions of
+// arrow functions are called through function values, whose parameters the analysis does not track.
+// A property is identified by its name, so the range of a property covers its
 // values in every class and object type. The sound type system guarantees that the assignments in the
 // program are the only writes of a number property, except for the objects that the runtime creates,
 // whose properties are excluded.
@@ -14,7 +17,7 @@
 // for the variable of a counting loop `for (...; i < bound; i += c)` whose only assignment in the loop
 // is the update: the condition bounds the value of the update.
 
-import { IntRange, LValue, repOfType, TExpr, TProgram, TStmt, VarSym } from "../tir.ts";
+import { FuncSym, IntRange, LValue, repOfType, TExpr, TProgram, TStmt, VarSym } from "../tir.ts";
 import { exprsOfStmts } from "./walk.ts";
 
 const INT_MIN = -2147483648;
@@ -36,6 +39,8 @@ interface Analysis {
   // The local variables that the analysis considers, by C name
   locals: Map<string, boolean>;
   growths: Map<string, number>;
+  // The methods of each vtable slot, by the C name of the method that added the slot
+  slots: Map<string, FuncSym[]>;
   changed: boolean;
   // While the analysis runs, a variable or a property without a range has no value yet; afterwards it
   // has no range
@@ -48,6 +53,7 @@ export function analyzeRanges(prog: TProgram): Map<string, IntRange> {
     none: new Map(),
     locals: new Map(),
     growths: new Map(),
+    slots: new Map(),
     changed: true,
     final: false,
   };
@@ -55,6 +61,15 @@ export function analyzeRanges(prog: TProgram): Map<string, IntRange> {
     const code = f.intrinsic;
     if (code !== undefined && code.k === "command") {
       for (const field of code.layout.fields) a.none.set("." + field.name, true);
+    }
+    if (code === undefined) {
+      for (const p of f.sym.params) declare(a, p);
+    }
+    const slot = f.sym.vslot;
+    if (slot !== undefined) {
+      const methods = a.slots.get(slot.root.cname) ?? [];
+      methods.push(f.sym);
+      a.slots.set(slot.root.cname, methods);
     }
   }
   while (a.changed) {
@@ -77,6 +92,7 @@ export function rangeOf(ranges: Map<string, IntRange>, e: TExpr): IntRange | und
     none: new Map(),
     locals: new Map(),
     growths: new Map(),
+    slots: new Map(),
     changed: false,
     final: true,
   };
@@ -136,7 +152,7 @@ function write(a: Analysis, key: string | undefined, r: IntRange | undefined): v
   a.ranges.set(key, cur === undefined ? r : { lo: Math.min(cur.lo, r.lo), hi: Math.max(cur.hi, r.hi) });
 }
 
-// A local variable of the C function that the analysis can store in an int32_t: not a parameter, a
+// A local variable or a parameter of the C function that the analysis can store in an int32_t: not a
 // global, a cell or a variable of an arrow function that holds a captured value (these are not declared
 // by a statement)
 function declare(a: Analysis, v: VarSym): string | undefined {
@@ -379,6 +395,17 @@ function exprs(a: Analysis, es: TExpr[]): void {
   for (const e of es) expr(a, e);
 }
 
+// Records that each function of fns is called with args, which start at its parameter first
+function passArgs(a: Analysis, fns: FuncSym[], args: TExpr[], first: number): void {
+  for (const fn of fns) {
+    for (let i = 0; i < args.length; i++) {
+      const p = fn.params[first + i];
+      const arg = args[i];
+      if (p !== undefined && arg !== undefined) write(a, varKey(a, p), exprRange(a, arg));
+    }
+  }
+}
+
 function lvalue(a: Analysis, lv: LValue): void {
   if (lv.k === "prop") expr(a, lv.obj);
   if (lv.k === "elem") {
@@ -472,10 +499,27 @@ function expr(a: Analysis, e: TExpr): void {
     case "mapfn":
     case "math":
     case "log":
+      exprs(a, e.args);
+      return;
     case "call":
-    case "method":
+      exprs(a, e.args);
+      passArgs(a, [e.fn], e.args, 0);
+      return;
+    case "method": {
+      exprs(a, e.args);
+      const slot = e.fn.vslot;
+      const fns = e.direct !== undefined
+        ? [e.direct]
+        : slot === undefined
+        ? undefined
+        : a.slots.get(slot.root.cname);
+      if (fns !== undefined) passArgs(a, fns, e.args, 0);
+      return;
+    }
     case "new":
       exprs(a, e.args);
+      // The constructor's first parameter is the new object
+      if (e.init !== undefined) passArgs(a, [e.init], e.args, 1);
       return;
     case "arrlit":
       exprs(a, e.elems);

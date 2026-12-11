@@ -14,8 +14,8 @@
 //
 // A counter that grows in every iteration of a loop would get a larger range in each round of the
 // analysis. A variable is therefore no longer an integer once its range has grown too often, except
-// for the variable of a counting loop `for (...; i < bound; i += c)` whose only assignment in the loop
-// is the update: the condition bounds the value of the update.
+// for the variable of a counting loop `for (...; i < bound; i += c)` or `while (i < bound) { ...; i += c }`
+// whose only assignment in the loop is the update: the condition bounds the value of the update.
 
 import { FuncSym, IntRange, LValue, repOfType, TExpr, TProgram, TStmt, VarSym } from "../tir.ts";
 import { exprsOfStmts } from "./walk.ts";
@@ -299,7 +299,26 @@ function stmt(a: Analysis, s: TStmt): void {
       stmts(a, s.then);
       stmts(a, s.els);
       return;
-    case "while":
+    case "while": {
+      expr(a, s.cond);
+      // A statement of the body that updates the counter runs once in each iteration, as the update
+      // of a for statement does
+      let counted: { key: string; range: IntRange | undefined } | undefined = undefined;
+      let at = -1;
+      for (let i = 0; i < s.body.length && counted === undefined; i++) {
+        const u = s.body[i];
+        if (u === undefined || u.k !== "expr") continue;
+        counted = countedUpdate(a, s.cond, u.e, s.body.slice(0, i).concat(s.body.slice(i + 1)));
+        at = i;
+      }
+      for (let i = 0; i < s.body.length; i++) {
+        const b = s.body[i];
+        if (b === undefined) continue;
+        if (counted !== undefined && i === at) write(a, counted.key, counted.range);
+        else stmt(a, b);
+      }
+      return;
+    }
     case "dowhile":
       expr(a, s.cond);
       stmts(a, s.body);
@@ -349,8 +368,9 @@ function stmt(a: Analysis, s: TStmt): void {
 }
 
 // For the update of a counting loop `for (...; i < bound; i += c)` (or `<=`, or `>` and `>=` with
-// `i -= c`, or ++ and --) that is the only assignment to i in the condition and the body: i and the
-// range of its updated value, which the condition limits
+// `i -= c`, or ++ and --) that is the only assignment to i in the condition and the body (the other
+// statements of the body of a while statement): i and the range of its updated value, which the
+// condition limits. The step c is a literal or a variable whose range has the sign of the direction.
 function countedUpdate(
   a: Analysis,
   cond: TExpr | undefined,
@@ -358,22 +378,25 @@ function countedUpdate(
   body: TStmt[],
 ): { key: string; range: IntRange | undefined } | undefined {
   let target: LValue | undefined = undefined;
-  let step = 0;
+  let step: IntRange | undefined = undefined;
   if (update.k === "update") {
     target = update.target;
-    step = update.op === "++" ? 1 : -1;
+    step = update.op === "++" ? { lo: 1, hi: 1 } : { lo: -1, hi: -1 };
   } else if (update.k === "compound" && (update.op === "+" || update.op === "-")) {
+    // A literal or a variable as the step cannot assign the counter
     const c = update.value;
-    if (c.k !== "num" || Math.floor(c.v) !== c.v || c.v < 1 || c.v > 65536) return undefined;
+    const r = c.k === "num" || c.k === "var" ? exprRange(a, c) : undefined;
+    if (r === undefined) return undefined;
     target = update.target;
-    step = update.op === "+" ? c.v : -c.v;
+    step = update.op === "+" ? r : { lo: -r.hi, hi: -r.lo };
   }
   if (target === undefined || target.k !== "var" || cond === undefined || cond.k !== "cmp") return undefined;
   const key = varKey(a, target.sym);
   const l = cond.l;
-  if (key === undefined || l.k !== "var" || l.sym.cname !== key) return undefined;
-  const up = step > 0 && (cond.op === "<" || cond.op === "<=");
-  const down = step < 0 && (cond.op === ">" || cond.op === ">=");
+  if (key === undefined || step === undefined || l.k !== "var" || l.sym.cname !== key) return undefined;
+  if (isEmpty(step)) return { key: key, range: EMPTY };
+  const up = step.lo >= 0 && (cond.op === "<" || cond.op === "<=");
+  const down = step.hi <= 0 && (cond.op === ">" || cond.op === ">=");
   if (!up && !down) return undefined;
   const checked: TExpr[] = [cond];
   for (const x of exprsOfStmts(body)) checked.push(x);
@@ -387,8 +410,8 @@ function countedUpdate(
   if (bound === undefined || cur === undefined) return { key: key, range: undefined };
   if (isEmpty(bound) || isEmpty(cur)) return { key: key, range: EMPTY };
   // Before the update, cur.lo <= i < bound.hi (or <= for <=), and the reverse for a decreasing loop
-  if (up) return { key: key, range: fits(cur.lo + step, bound.hi - (cond.op === "<" ? 1 : 0) + step) };
-  return { key: key, range: fits(bound.lo + (cond.op === ">" ? 1 : 0) + step, cur.hi + step) };
+  if (up) return { key: key, range: fits(cur.lo + step.lo, bound.hi - (cond.op === "<" ? 1 : 0) + step.hi) };
+  return { key: key, range: fits(bound.lo + (cond.op === ">" ? 1 : 0) + step.lo, cur.hi + step.hi) };
 }
 
 function exprs(a: Analysis, es: TExpr[]): void {

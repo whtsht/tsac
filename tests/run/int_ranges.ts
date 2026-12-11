@@ -104,3 +104,43 @@ function pick(k: number): number {
   return 9;
 }
 console.log("inline", (pick(1) + pick(3)) % 4);
+
+// While loops whose counter grows by a variable step
+const sieved = new Array<boolean | undefined>(40).fill(true);
+let marks = 0;
+for (let i = 2; i <= 40; i += 1) {
+  let k = i + i;
+  while (k <= 40) {
+    sieved[k - 1] = false;
+    marks += 1;
+    k += i;
+  }
+}
+console.log("while step", marks, sieved[2], sieved[3]);
+let fractional = 0;
+let fstep = 0.5;
+while (fractional < 3) {
+  fractional += fstep;
+  fstep = 1;
+}
+console.log("while fraction", fractional);
+let wide = 2147483600;
+let wstep = 1;
+while (wide < 2147483647) {
+  wide += wstep;
+  wstep = 60;
+}
+console.log("while overflow", wide, wide % 7);
+let back = 10;
+let bstep = 3;
+while (back < 20) {
+  back += bstep;
+  bstep = bstep === 3 ? -1 : 3;
+}
+console.log("while negative step", back);
+let twiceUpdated = 0;
+while (twiceUpdated < 10) {
+  twiceUpdated += 3;
+  twiceUpdated = twiceUpdated * 1.5;
+}
+console.log("while two updates", twiceUpdated);

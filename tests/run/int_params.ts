@@ -72,3 +72,49 @@ function at(xs: number[], i: number): number {
 }
 const xs = [10, 20, 30];
 console.log("at", at(xs, 0), at(xs, 2));
+
+// Comparisons limit the parameters of recursive functions
+class Board {
+  placed: number[];
+  constructor() {
+    this.placed = [];
+  }
+  place(c: number): number {
+    const zero = (): number => 0;
+    this.placed.push(c);
+    if (c === 7) {
+      return c + zero();
+    }
+    return this.place(c + 1) + zero();
+  }
+  count(n: number): number {
+    let total = 1;
+    if (n !== 0) {
+      const n1 = n - 1;
+      for (let i = n1; i >= 0; i -= 1) total += this.count(n1) + i;
+    }
+    return total;
+  }
+}
+const board = new Board();
+console.log("recursion", board.place(0), board.placed.length, board.count(4));
+
+// A comparison limits a variable only where it holds
+function limited(x: number, y: number): number {
+  const zero = (): number => 0;
+  let out = 0;
+  if (x < 3) out += x;
+  else out += x * 0.5;
+  if (!(y >= 10)) return out + y + zero();
+  if (x > y && y !== 10) out -= y;
+  return out + zero();
+}
+console.log("limited", limited(1, 4), limited(9, 12), limited(5, 10), limited(20, 11));
+
+// A comparison with a variable that is assigned later limits nothing
+function reassigned(x: number): number {
+  const zero = (): number => 0;
+  if (x === 1) x = 0.5;
+  return x + zero();
+}
+console.log("reassigned", reassigned(1), reassigned(2));

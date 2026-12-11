@@ -16,17 +16,23 @@
 // analysis. A variable is therefore no longer an integer once its range has grown too often, except
 // for the variable of a counting loop `for (...; i < bound; i += c)` or `while (i < bound) { ...; i += c }`
 // whose only assignment in the loop is the update: the condition bounds the value of the update.
+//
+// A variable that is not assigned after its declaration keeps its value, so a comparison of it limits
+// its range in the code that runs only when the comparison holds or only when it fails: the branches of
+// an if statement, and the statements after an if statement one of whose branches ends with a jump.
 
-import { FuncSym, IntRange, LValue, repOfType, TExpr, TProgram, TStmt, VarSym } from "../tir.ts";
-import { exprsOfStmts } from "./walk.ts";
+import { CmpOp, FuncSym, IntRange, LValue, repOfType, TExpr, TProgram, TStmt, VarSym } from "../tir.ts";
+import { exprsOf, exprsOfStmts } from "./walk.ts";
 
 const INT_MIN = -2147483648;
 const INT_MAX = 2147483647;
 // The maximum lengths of arrays and strings (TSAC_ARR_MAX_LEN and TSAC_STR_MAX_LEN in the runtime)
 const ARR_MAX_LEN = 134217728;
 const STR_MAX_LEN = 536870888;
-// The number of times that the range of a variable or a property may grow
-const GROWTH_LIMIT = 4;
+// The number of times that the range of a variable or a property may grow. The parameter of a recursive
+// function whose calls change it by one, until a comparison stops the recursion, grows once in each
+// round of the analysis, as in the Queens and Permute benchmarks (8 and 7 rounds).
+const GROWTH_LIMIT = 10;
 
 // The range of no value, for a variable or a property that has not been assigned yet
 const EMPTY: IntRange = { lo: 1, hi: 0 };
@@ -41,22 +47,44 @@ interface Analysis {
   growths: Map<string, number>;
   // The methods of each vtable slot, by the C name of the method that added the slot
   slots: Map<string, FuncSym[]>;
+  // The variables that an assignment writes after their declaration, by C name
+  assigned: Map<string, boolean>;
+  // The comparisons that hold where the analysis is
+  facts: Fact[];
   changed: boolean;
   // While the analysis runs, a variable or a property without a range has no value yet; afterwards it
   // has no range
   final: boolean;
 }
 
-export function analyzeRanges(prog: TProgram): Map<string, IntRange> {
-  const a: Analysis = {
-    ranges: new Map(),
+// The variable key, which is not assigned after its declaration, compares with op to a value in r
+interface Fact {
+  key: string;
+  op: CmpOp;
+  r: IntRange;
+}
+
+function newAnalysis(ranges: Map<string, IntRange>, final: boolean): Analysis {
+  return {
+    ranges: ranges,
     none: new Map(),
     locals: new Map(),
     growths: new Map(),
     slots: new Map(),
-    changed: true,
-    final: false,
+    assigned: new Map(),
+    facts: [],
+    changed: !final,
+    final: final,
   };
+}
+
+export function analyzeRanges(prog: TProgram): Map<string, IntRange> {
+  const a = newAnalysis(new Map(), false);
+  for (const e of exprsOf(prog)) {
+    if ((e.k === "assign" || e.k === "compound" || e.k === "update") && e.target.k === "var") {
+      a.assigned.set(e.target.sym.cname, true);
+    }
+  }
   for (const f of prog.funcs) {
     const code = f.intrinsic;
     if (code !== undefined && code.k === "command") {
@@ -87,16 +115,7 @@ export function analyzeRanges(prog: TProgram): Map<string, IntRange> {
 // The range of the value of e with the ranges that the analysis has found, or undefined when e may be a
 // number that is not an int32_t integer (or is not a number)
 export function rangeOf(ranges: Map<string, IntRange>, e: TExpr): IntRange | undefined {
-  const a: Analysis = {
-    ranges: ranges,
-    none: new Map(),
-    locals: new Map(),
-    growths: new Map(),
-    slots: new Map(),
-    changed: false,
-    final: true,
-  };
-  return exprRange(a, e);
+  return exprRange(newAnalysis(ranges, true), e);
 }
 
 function isEmpty(r: IntRange): boolean {
@@ -211,7 +230,13 @@ function exprRange(a: Analysis, e: TExpr): IntRange | undefined {
       return undefined;
     case "var": {
       const key = varKey(a, e.sym);
-      return key === undefined ? undefined : lookup(a, key);
+      const r = key === undefined ? undefined : lookup(a, key);
+      if (r === undefined) return undefined;
+      let out = r;
+      for (const f of a.facts) {
+        if (f.key === key) out = refine(out, f);
+      }
+      return out;
     }
     case "prop":
       return e.rep === "f64" ? lookup(a, "." + e.name) : undefined;
@@ -277,8 +302,96 @@ function addReturned(out: TExpr[], body: TStmt[]): void {
   }
 }
 
+// The range r of a variable limited to the values for which fact holds
+function refine(r: IntRange, fact: Fact): IntRange {
+  let lo = r.lo;
+  let hi = r.hi;
+  const v = fact.r;
+  if (fact.op === "<" || fact.op === "<=") hi = Math.min(hi, fact.op === "<" ? v.hi - 1 : v.hi);
+  if (fact.op === ">" || fact.op === ">=") lo = Math.max(lo, fact.op === ">" ? v.lo + 1 : v.lo);
+  if (fact.op === "===") {
+    lo = Math.max(lo, v.lo);
+    hi = Math.min(hi, v.hi);
+  }
+  if (fact.op === "!==" && v.lo === v.hi) {
+    if (lo === v.lo) lo += 1;
+    if (hi === v.lo) hi -= 1;
+  }
+  return lo > hi ? EMPTY : { lo: lo, hi: hi };
+}
+
+// The comparison that holds when `l op r` fails. Both operands are integers where facts are used, so
+// neither is NaN.
+function negated(op: CmpOp): CmpOp {
+  if (op === "<") return ">=";
+  if (op === "<=") return ">";
+  if (op === ">") return "<=";
+  if (op === ">=") return "<";
+  return op === "===" ? "!==" : "===";
+}
+
+// The comparison `r op' l` that is equivalent to `l op r`
+function swapped(op: CmpOp): CmpOp {
+  if (op === "<") return ">";
+  if (op === "<=") return ">=";
+  if (op === ">") return "<";
+  if (op === ">=") return "<=";
+  return op;
+}
+
+// Adds the facts that hold where cond has the value holds
+function addFacts(a: Analysis, cond: TExpr, holds: boolean): void {
+  if (cond.k === "not") {
+    addFacts(a, cond.e, !holds);
+  } else if ((cond.k === "and" && holds) || (cond.k === "or" && !holds)) {
+    addFacts(a, cond.l, holds);
+    addFacts(a, cond.r, holds);
+  } else if (cond.k === "cmp") {
+    const op = holds ? cond.op : negated(cond.op);
+    addFact(a, cond.l, op, cond.r);
+    addFact(a, cond.r, swapped(op), cond.l);
+  }
+}
+
+function addFact(a: Analysis, x: TExpr, op: CmpOp, other: TExpr): void {
+  if (x.k !== "var" || !a.locals.has(x.sym.cname) || a.assigned.has(x.sym.cname)) return;
+  const r = exprRange(a, other);
+  if (r !== undefined && !isEmpty(r)) a.facts.push({ key: x.sym.cname, op: op, r: r });
+}
+
+function dropFacts(a: Analysis, count: number): void {
+  while (a.facts.length > count) a.facts.pop();
+}
+
+// Whether control leaves body at its end instead of reaching the statement after it
+function jumps(body: TStmt[]): boolean {
+  const last = body[body.length - 1];
+  if (last === undefined) return false;
+  const k = last.k;
+  return k === "return" || k === "throw" || k === "throwobj" || k === "break" || k === "continue";
+}
+
 function stmts(a: Analysis, body: TStmt[]): void {
-  for (const s of body) stmt(a, s);
+  stmtsWithUpdate(a, body, -1, undefined);
+}
+
+// Records the assignments in body, where the statement at index at, if counted is given, is the update
+// of a counting loop with that range
+function stmtsWithUpdate(
+  a: Analysis,
+  body: TStmt[],
+  at: number,
+  counted: { key: string; range: IntRange | undefined } | undefined,
+): void {
+  const count = a.facts.length;
+  for (let i = 0; i < body.length; i++) {
+    const s = body[i];
+    if (s === undefined) continue;
+    if (counted !== undefined && i === at) write(a, counted.key, counted.range);
+    else stmt(a, s);
+    if (s.k === "if" && jumps(s.then) !== jumps(s.els)) addFacts(a, s.cond, jumps(s.els));
+  }
+  dropFacts(a, count);
 }
 
 function stmt(a: Analysis, s: TStmt): void {
@@ -294,11 +407,17 @@ function stmt(a: Analysis, s: TStmt): void {
     case "expr":
       expr(a, s.e);
       return;
-    case "if":
+    case "if": {
       expr(a, s.cond);
+      const count = a.facts.length;
+      addFacts(a, s.cond, true);
       stmts(a, s.then);
+      dropFacts(a, count);
+      addFacts(a, s.cond, false);
       stmts(a, s.els);
+      dropFacts(a, count);
       return;
+    }
     case "while": {
       expr(a, s.cond);
       // A statement of the body that updates the counter runs once in each iteration, as the update
@@ -311,12 +430,7 @@ function stmt(a: Analysis, s: TStmt): void {
         counted = countedUpdate(a, s.cond, u.e, s.body.slice(0, i).concat(s.body.slice(i + 1)));
         at = i;
       }
-      for (let i = 0; i < s.body.length; i++) {
-        const b = s.body[i];
-        if (b === undefined) continue;
-        if (counted !== undefined && i === at) write(a, counted.key, counted.range);
-        else stmt(a, b);
-      }
+      stmtsWithUpdate(a, s.body, at, counted);
       return;
     }
     case "dowhile":

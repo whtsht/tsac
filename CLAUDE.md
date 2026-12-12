@@ -59,5 +59,5 @@ The owner reads every PR. Write for a reviewer who has not seen the work:
   an existing test, unless the task is to change them.
 - Work on a branch and open a pull request to `main`. Never merge it; the owner merges.
 - Write all text in English: commit messages, PR titles and descriptions, comments and documents.
-- Commit messages: an imperative subject line; a body that explains the mechanism and names the programs or
-  benchmarks it affects; no links to Claude sessions.
+- Commit messages: one imperative line that says what the commit does, with no body. Make each commit one
+  change that this line describes.

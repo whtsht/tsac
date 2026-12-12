@@ -31,6 +31,13 @@ Every change: `deno task gate` passes.
 | performance      | `deno task bench`: geometric mean verdict `faster`; every benchmark reported `slower` is explained in the PR |
 | feature, bug fix | a new test in `tests/run`, `tests/throw`, `tests/cast` or `tests/reject` that fails before the change        |
 
+## Workflow
+
+Tasks come from GitHub issues. Use the skills in `.claude/skills/`: `tsac-perf` for performance work,
+`tsac-bugfix` for bugs, and `tsac-review` before every pull request. The hooks in `.claude/settings.json`
+enforce these rules: they stop changes to protected files and to `main` that the owner has not approved, and
+they keep Claude from finishing before `deno task gate` passes.
+
 ## Pull requests
 
 The owner reads every PR. Write for a reviewer who has not seen the work:

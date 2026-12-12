@@ -34,9 +34,9 @@ Every change: `deno task gate` passes.
 ## Workflow
 
 Tasks come from GitHub issues. Use the skills in `.claude/skills/`: `tsac-perf` for performance work,
-`tsac-bugfix` for bugs, and `tsac-review` before every pull request. The hooks in `.claude/settings.json`
-enforce these rules: they stop changes to protected files and to `main` that the owner has not approved, and
-they keep Claude from finishing before `deno task gate` passes.
+`tsac-bugfix` for bugs, `tsac-issue` to file a bug as an issue, and `tsac-review` before every pull request.
+The hooks in `.claude/settings.json` enforce these rules: they stop changes to protected files and to `main`
+that the owner has not approved, and they keep Claude from finishing before `deno task gate` passes.
 
 ## Pull requests
 

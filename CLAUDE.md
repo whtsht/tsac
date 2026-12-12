@@ -13,6 +13,7 @@ Deno 2, a C compiler (`cc`), `libgc-dev`, `clang-format`, and `lld` for `deno ta
 | command                          | what it checks                                                                 |
 | -------------------------------- | ------------------------------------------------------------------------------ |
 | `deno task check`                | fmt, lint, type check, clang-format of `runtime/`                              |
+| `deno task gate`                 | `check` and `test`; records the pass that the Stop hook requires               |
 | `deno task test`                 | unit tests, e2e tests (Deno's output is the expected output), self-hosting     |
 | `deno task cdiff [--base <rev>]` | which files' generated C differs from the base revision; diffs in `out/cdiff/` |
 | `deno task bench [--base <rev>]` | AWFY benchmarks, base vs working tree; table and `out/bench/result.json`       |
@@ -21,7 +22,7 @@ The base revision defaults to the merge base of HEAD and `origin/main`.
 
 ## Gates
 
-Every change: `deno task check` and `deno task test` pass.
+Every change: `deno task gate` passes.
 
 | change           | additional gate                                                                                              |
 | ---------------- | ------------------------------------------------------------------------------------------------------------ |

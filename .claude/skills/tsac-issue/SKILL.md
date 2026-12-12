@@ -10,9 +10,9 @@ concepts and the example program, not with the names that the source code uses.
 
 ## Format
 
-**Title.** What goes wrong and in what kind of program, with the names of the example, such as "Escape
-analysis allocates an argument on the stack although a subclass of `Box<Dog>` called through `Box<Animal>`
-stores it". No names that only tsac's source uses.
+**Title.** One line of about 90 characters or fewer that a reader understands without the body: which part of
+tsac does what wrong, and in what kind of program, in general words. No names from the example program and no
+type arguments such as `Box<Animal>`; the body shows them. No names that only tsac's source uses.
 
 **Body.**
 

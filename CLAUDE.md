@@ -6,7 +6,8 @@ runtime is in `runtime/` and links with Boehm GC (`-lgc`).
 
 ## Setup
 
-Deno 2, a C compiler (`cc`), `libgc-dev`, `clang-format`, and `lld` for `deno task bench`.
+Deno 2, a C compiler (`cc`), `libgc-dev`, `clang-format`, `lld` for `deno task bench`, and `valgrind` for the
+`tsac-perf` skill.
 
 ## Commands
 

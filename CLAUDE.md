@@ -6,7 +6,7 @@ runtime is in `runtime/` and links with Boehm GC (`-lgc`).
 
 ## Setup
 
-Deno 2, a C compiler (`cc`), `libgc-dev` and `clang-format`.
+Deno 2, a C compiler (`cc`), `libgc-dev`, `clang-format`, and `lld` for `deno task bench`.
 
 ## Commands
 
@@ -35,7 +35,7 @@ The owner reads every PR. Write for a reviewer who has not seen the work:
 
 - Open with one to three sentences: what changes and why.
 - `## Changes`: one line per change.
-- `## Evidence`: what a reviewer needs to judge the change. For each result, say what was compared, what
+- `## Verification`: what a reviewer needs to judge the change. For each result, say what was compared, what
   outcome would show that the change works, and what came out. Explain a table in a sentence before it.
 - Leave out that the gates passed, where or how the work was run, anything the diff or the commit messages
   already explain, and links to Claude sessions.

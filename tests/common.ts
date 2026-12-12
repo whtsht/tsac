@@ -8,10 +8,34 @@ export interface Outcome {
   stderr: string;
 }
 
-export async function run(cmd: string, args: string[]): Promise<Outcome> {
-  const out = await new Deno.Command(cmd, { args: args, cwd: root, env: { NO_COLOR: "1" } }).output();
+export async function run(cmd: string, args: string[], cwd: string = root): Promise<Outcome> {
+  const out = await new Deno.Command(cmd, { args: args, cwd: cwd, env: { NO_COLOR: "1" } }).output();
   const dec = new TextDecoder();
   return { code: out.code, stdout: dec.decode(out.stdout), stderr: dec.decode(out.stderr) };
+}
+
+// Resolves rev, or the merge base of HEAD and origin/main without one, to a commit hash.
+export async function resolveBase(rev: string | undefined): Promise<string> {
+  const r = rev === undefined
+    ? await run("git", ["merge-base", "HEAD", "origin/main"])
+    : await run("git", ["rev-parse", "--verify", rev + "^{commit}"]);
+  if (r.code !== 0) throw new Error("cannot resolve the base revision:\n" + r.stderr);
+  return r.stdout.trim();
+}
+
+// Checks out commit in a git worktree under out/base/ and returns its root, ending with "/". An existing
+// worktree of the commit is reused.
+export async function checkoutBase(commit: string): Promise<string> {
+  const dir = root + "out/base/" + commit + "/";
+  try {
+    Deno.statSync(dir + "src/main.ts");
+    return dir;
+  } catch {
+    // Not checked out yet
+  }
+  const r = await run("git", ["worktree", "add", "--detach", "--force", dir, commit]);
+  if (r.code !== 0) throw new Error("git worktree add failed:\n" + r.stderr);
+  return dir;
 }
 
 // The path in dir of the output for the test file

@@ -47,8 +47,8 @@ The owner reads every PR. Write for a reviewer who has not seen the work:
   source in the PR. An approach without a source needs the owner's approval first.
 - Add no code that the change does not need. Revert an optimization whose gain is within noise.
 - Do not edit `benchmarks/awfy/`, `tests/common.ts`, `tests/runner.ts`, `tests/selfhost.ts`, `tests/cdiff.ts`,
-  `benchmarks/bench.ts`, or the `// error:` / `// exit:` header of an existing test, unless the task is to
-  change them.
+  `benchmarks/bench.ts`, `.claude/hooks/`, `.claude/settings.json`, or the `// error:` / `// exit:` header of
+  an existing test, unless the task is to change them.
 - Work on a branch and open a pull request to `main`. Never merge it; the owner merges.
 - Write all text in English: commit messages, PR titles and descriptions, comments and documents.
 - Commit messages: an imperative subject line; a body that explains the mechanism and names the programs or

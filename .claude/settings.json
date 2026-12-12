@@ -1,5 +1,16 @@
 {
   "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|MultiEdit|Write|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "deno run --allow-read --allow-run=git --allow-write --allow-env \"${CLAUDE_PROJECT_DIR}/.claude/hooks/guard.ts\""
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [

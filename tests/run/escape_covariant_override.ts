@@ -1,7 +1,3 @@
-// A method call through Box<Animal> runs DogBox.keep when the receiver is a DogBox, which Box<Animal>
-// accepts by covariance. DogBox.keep keeps its argument, so the argument must not be kept in the frame of
-// the caller, where each iteration of the loop would overwrite it.
-
 class Animal {}
 class Dog extends Animal {}
 class Holder {

@@ -6,8 +6,8 @@ runtime is in `runtime/` and links with Boehm GC (`-lgc`).
 
 ## Setup
 
-Deno 2, a C compiler (`cc`), `libgc-dev`, `clang-format`, `lld` for `deno task bench`, and `valgrind` for the
-`tsac-perf` skill.
+Deno 2, a C compiler (`cc`), `libgc-dev`, `clang-format`, `lld` for `deno task bench`, and `valgrind` for
+profiling in the `survey-perf` agent and the `impl` skill.
 
 ## Commands
 
@@ -33,22 +33,15 @@ Every change: `deno task gate` passes.
 
 ## Workflow
 
-Tasks come from GitHub issues. Use the skills in `.claude/skills/`: `tsac-perf-propose` to find performance
-work and draft issues for it, `tsac-perf` to implement a performance issue, `tsac-bugfix` for bugs,
-`tsac-issue` to file a bug or a performance change as an issue, and `tsac-review` before every pull request.
-The hooks in `.claude/settings.json` enforce these rules: they stop changes to protected files and to `main`
-that the owner has not approved, and they keep Claude from finishing before `deno task gate` passes.
+Tasks come from GitHub issues. An issue with the `idea` label records a problem or a change noticed during
+other work. Use the skills in `.claude/skills/`: `propose` to investigate an idea and rewrite it into an
+issue, and `impl` to implement an issue and open a pull request. The hooks in `.claude/settings.json` enforce
+these rules: they stop changes to protected files and to `main` that the owner has not approved, and they keep
+Claude from finishing before `deno task gate` passes.
 
 ## Pull requests
 
-The owner reads every PR. Write for a reviewer who has not seen the work:
-
-- Open with one to three sentences: what changes and why.
-- `## Changes`: one line per change.
-- `## Verification`: what a reviewer needs to judge the change. For each result, say what was compared, what
-  outcome would show that the change works, and what came out. Explain a table in a sentence before it.
-- Leave out that the gates passed, where or how the work was run, anything the diff or the commit messages
-  already explain, and links to Claude sessions.
+The Pull request section of the `impl` skill gives the format of a pull request description.
 
 ## Rules
 

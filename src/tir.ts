@@ -245,9 +245,17 @@ export type TExpr =
   | { k: "call"; fn: FuncSym; args: TExpr[] }
   // A call of method fn, whose receiver is args[0]. It runs the method in slot fn.vslot of the vtable of
   // the receiver's class: fn or a method that overrides it. cls is the class of the receiver's static
-  // type. direct is set by the optimizer (see src/opt/devirt.ts) to the method that every possible
-  // class of the receiver has in that slot, which is then called directly.
-  | { k: "method"; fn: FuncSym; args: TExpr[]; cls: ClassDesc; direct: FuncSym | undefined }
+  // type. The optimizer (see src/opt/devirt.ts) sets targets to the methods that the call can run, and
+  // direct to the method that every possible class of the receiver has in that slot, which is then
+  // called directly.
+  | {
+    k: "method";
+    fn: FuncSym;
+    args: TExpr[];
+    cls: ClassDesc;
+    targets: FuncSym[];
+    direct: FuncSym | undefined;
+  }
   // An arrow function: a new function value whose C function is fn, with the body body, and whose
   // captured values are caps, in the order of fn.env. For a cell variable of fn.env, the function value
   // holds the cell of the variable that caps reads.

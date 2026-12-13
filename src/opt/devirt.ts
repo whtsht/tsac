@@ -55,7 +55,8 @@ export function devirtualize(prog: TProgram): void {
 function createdTargets(fn: FuncSym, cls: ClassDesc, created: Map<string, ClassDesc>): FuncSym[] {
   const slot = fn.vslot;
   if (slot === undefined) return [];
-  const roots = staticClasses(cls);
+  const roots = new Map<string, boolean>();
+  for (const s of cls.covariantSources) roots.set(s.layout.id, true);
   const out: FuncSym[] = [];
   for (const c of created.values()) {
     if (!roots.has(c.layout.id)) continue;
@@ -63,13 +64,6 @@ function createdTargets(fn: FuncSym, cls: ClassDesc, created: Map<string, ClassD
     if (m === undefined) return [];
     out.push(m);
   }
-  return out;
-}
-
-// The layout ids of the classes whose instances a value of the instance type of cls can hold
-function staticClasses(cls: ClassDesc): Map<string, boolean> {
-  const out = new Map<string, boolean>();
-  for (const s of cls.covariantSources) out.set(s.layout.id, true);
   return out;
 }
 

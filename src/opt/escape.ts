@@ -462,9 +462,9 @@ function flow(f: Frame, e: TExpr, dst: string): void {
       const methods = slot === undefined ? undefined : f.sums.slots.get(slot.root.cname);
       const fns = e.direct !== undefined
         ? [e.direct]
-        : methods === undefined
+        : slot === undefined || methods === undefined
         ? undefined
-        : methods.concat(createdTargets(e.fn, e.cls, f.sums.created));
+        : methods.concat(createdTargets(slot.index, e.cls, f.sums.created));
       if (fns === undefined) flows(f, e.args, ESCAPE);
       else callArgs(f, fns, e.args, 0);
       return;

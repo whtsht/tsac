@@ -36,15 +36,13 @@ export function createdClasses(exprs: TExpr[]): Map<string, ClassDesc> {
   return created;
 }
 
-// The methods that the created classes that a receiver of static class cls can have run for the slot of
-// fn
-export function createdTargets(fn: FuncSym, cls: ClassDesc, created: Map<string, ClassDesc>): FuncSym[] {
+// The methods in the vtable slot index of the created classes that a receiver of static class cls can
+// have
+export function createdTargets(index: number, cls: ClassDesc, created: Map<string, ClassDesc>): FuncSym[] {
   const out: FuncSym[] = [];
-  const slot = fn.vslot;
-  if (slot === undefined) return out;
   const roots = staticClasses(cls);
   for (const c of created.values()) {
-    const m = c.vtable[slot.index];
+    const m = c.vtable[index];
     if (m !== undefined && derivesFromAny(c, roots)) out.push(m);
   }
   return out;

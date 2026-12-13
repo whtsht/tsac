@@ -1,6 +1,3 @@
-// A PuppyBox reaches show through the property b of a Holder<Animal> that is a Holder<Puppy>, although
-// no Box<Puppy> is converted to Box<Animal>; devirtualization must keep the call b.name() through the
-// vtable (see recordCovariantSources in src/checker/variance.ts)
 class Animal {}
 class Dog extends Animal {}
 class Puppy extends Dog {}

@@ -22,27 +22,17 @@ export function devirtualize(prog: TProgram): void {
   for (const e of exprs) {
     if (e.k === "new" && e.layout.cls !== undefined) created.set(e.layout.id, e.layout.cls);
   }
-  // The methods of each vtable slot, by the C name of the method that added the slot
-  const slots = new Map<string, FuncSym[]>();
-  for (const fn of prog.funcs) {
-    const slot = fn.sym.vslot;
-    if (slot !== undefined) {
-      const methods = slots.get(slot.root.cname) ?? [];
-      methods.push(fn.sym);
-      slots.set(slot.root.cname, methods);
-    }
-  }
+  const bySlotRoot = methodsBySlotRoot(prog);
   for (const e of exprs) {
     if (e.k !== "method") continue;
-    const run = createdTargets(e.fn, e.cls, created);
-    e.direct = run[0];
-    for (const m of run) {
+    const createdRun = createdTargets(e.fn, e.cls, created);
+    e.direct = createdRun[0];
+    for (const m of createdRun) {
       if (m !== e.direct) e.direct = undefined;
     }
-    // The methods of the slot are kept, in case run misses a class of the receiver
     const slot = e.fn.vslot;
-    const own = slot === undefined ? undefined : slots.get(slot.root.cname);
-    e.targets = own === undefined ? run : own.concat(run);
+    const slotMethods = slot === undefined ? undefined : bySlotRoot.get(slot.root.cname);
+    e.possibleCallees = slotMethods === undefined ? createdRun : slotMethods.concat(createdRun);
   }
   const flow = classFlow(prog, exprs, created);
   for (const e of exprs) {
@@ -50,13 +40,24 @@ export function devirtualize(prog: TProgram): void {
   }
 }
 
-// The methods that the created classes that a receiver of static class cls can have run for the slot of
-// fn, one for each class; none when one of them has no method in the slot
+function methodsBySlotRoot(prog: TProgram): Map<string, FuncSym[]> {
+  const out = new Map<string, FuncSym[]>();
+  for (const fn of prog.funcs) {
+    const slot = fn.sym.vslot;
+    if (slot !== undefined) {
+      const methods = out.get(slot.root.cname) ?? [];
+      methods.push(fn.sym);
+      out.set(slot.root.cname, methods);
+    }
+  }
+  return out;
+}
+
 function createdTargets(fn: FuncSym, cls: ClassDesc, created: Map<string, ClassDesc>): FuncSym[] {
   const slot = fn.vslot;
   if (slot === undefined) return [];
   const roots = new Map<string, boolean>();
-  for (const s of cls.covariantSources) roots.set(s.layout.id, true);
+  for (const s of cls.instanceClasses) roots.set(s.layout.id, true);
   const out: FuncSym[] = [];
   for (const c of created.values()) {
     if (!roots.has(c.layout.id)) continue;
@@ -165,7 +166,7 @@ function flowStep(f: Flow, e: TExpr): void {
     const self = e.init.params[0];
     if (self !== undefined) flowInto(f, self.cname, classesOf(f, e));
   } else if (e.k === "method") {
-    flowArgs(f, e.direct !== undefined ? [e.direct] : e.targets, e.args, 0);
+    flowArgs(f, e.direct !== undefined ? [e.direct] : e.possibleCallees, e.args, 0);
   }
 }
 

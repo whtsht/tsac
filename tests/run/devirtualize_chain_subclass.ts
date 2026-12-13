@@ -1,5 +1,3 @@
-// A Sub<Dog> reaches show through Sub<Animal>, a subclass of Box<Animal>; devirtualization must keep the
-// call b.name() through the vtable (see recordCovariantSources in src/checker/variance.ts)
 class Animal {}
 class Dog extends Animal {}
 class Box<T> {

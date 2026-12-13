@@ -1,5 +1,3 @@
-// A PuppyBox reaches show through Box<Dog>, an instance of Box that has no class; devirtualization must
-// keep the call b.name() through the vtable (see recordCovariantSources in src/checker/variance.ts)
 class Animal {}
 class Dog extends Animal {}
 class Puppy extends Dog {}

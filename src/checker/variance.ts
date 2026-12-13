@@ -176,29 +176,31 @@ export function reportCovariantUses(cx: Cx): void {
   cx.instance = saved;
 }
 
-// Records each class c as a source of the class of every instance type that a value of c's instance
-// type can be converted to, for the optimizer (see src/opt/devirt.ts). The conversions are chains of
-// steps to the base class or to another instance type of the same generic class that accepts it
-// covariantly. A chain can pass through instance types that have no class and through conversions that
-// the program does not make, since an object can also reach a value through a property of a covariant
-// instance.
-export function recordCovariantSources(cx: Cx): void {
+export function recordInstanceClasses(cx: Cx): void {
   for (const c of cx.classes.values()) {
-    const seen = new Map<number, boolean>();
-    const todo: ObjType[] = [c.obj];
-    for (let o = todo.pop(); o !== undefined; o = todo.pop()) {
-      if (seen.has(o.id)) continue;
-      seen.set(o.id, true);
+    for (const o of convertibleInstanceTypes(cx, c.obj)) {
       const t = cx.classes.get(o.id);
-      if (t !== undefined) t.desc.covariantSources.push(c.desc);
-      if (o.base !== undefined) todo.push(o.base);
-      const g = o.generic === undefined ? undefined : cx.genericClasses.get(o.generic.id);
-      if (g === undefined) continue;
-      for (const i of g.instances.values()) {
-        if (derivesFrom(o, i)) todo.push(i);
-      }
+      if (t !== undefined) t.desc.instanceClasses.push(c.desc);
     }
   }
+}
+
+function convertibleInstanceTypes(cx: Cx, obj: ObjType): ObjType[] {
+  const out: ObjType[] = [];
+  const seen = new Map<number, boolean>();
+  const todo: ObjType[] = [obj];
+  for (let o = todo.pop(); o !== undefined; o = todo.pop()) {
+    if (seen.has(o.id)) continue;
+    seen.set(o.id, true);
+    out.push(o);
+    if (o.base !== undefined) todo.push(o.base);
+    const g = o.generic === undefined ? undefined : cx.genericClasses.get(o.generic.id);
+    if (g === undefined) continue;
+    for (const i of g.instances.values()) {
+      if (derivesFrom(o, i)) todo.push(i);
+    }
+  }
+  return out;
 }
 
 // The statements that start method f of the class instance cls, whose function has the parameters

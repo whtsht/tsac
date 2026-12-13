@@ -1,6 +1,3 @@
-// show(asDog(p), 0.25) runs Box<Puppy>.twice through a call that names Box<Animal>.twice, whose vtable slot
-// has another root method; the range analysis must give 0.25 to x of Box<Puppy>.twice (see
-// src/opt/range.ts). The arrow function keeps twice from being inlined.
 class Animal {}
 class Dog extends Animal {}
 class Puppy extends Dog {}

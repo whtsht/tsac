@@ -372,7 +372,14 @@ function mapExpr(c: Copy, e: TExpr): TExpr {
         const x = expand(c, direct, args, repOf(e), false);
         if (x !== undefined) return x;
       }
-      return { k: "method", fn: e.fn, args: args, cls: e.cls, targets: e.targets, direct: direct };
+      return {
+        k: "method",
+        fn: e.fn,
+        args: args,
+        cls: e.cls,
+        possibleCallees: e.possibleCallees,
+        direct: direct,
+      };
     }
     case "closure":
       c.closure = true;

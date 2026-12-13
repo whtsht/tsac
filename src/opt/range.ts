@@ -635,7 +635,7 @@ function expr(a: Analysis, e: TExpr): void {
       return;
     case "method": {
       exprs(a, e.args);
-      passArgs(a, e.direct !== undefined ? [e.direct] : e.targets, e.args, 0);
+      passArgs(a, e.direct !== undefined ? [e.direct] : e.possibleCallees, e.args, 0);
       return;
     }
     case "new":

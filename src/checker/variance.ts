@@ -183,24 +183,19 @@ export function reportCovariantUses(cx: Cx): void {
 // conversions that the checker has found, because a property read through a covariant instance gives a
 // value of another instance type without one.
 export function recordCovariantSources(cx: Cx): void {
-  const types: ObjType[] = [];
-  for (const g of cx.genericClasses.values()) {
-    for (const o of g.instances.values()) types.push(o);
-  }
   for (const c of cx.classes.values()) {
-    const reached = new Map<number, ObjType>();
+    const reached = new Map<number, boolean>();
     const todo: ObjType[] = [c.obj];
     for (let x = todo.pop(); x !== undefined; x = todo.pop()) {
-      for (const u of types) {
-        if (!reached.has(u.id) && derivesFrom(x, u)) {
-          reached.set(u.id, u);
+      for (const g of cx.genericClasses.values()) {
+        for (const u of g.instances.values()) {
+          if (reached.has(u.id) || !derivesFrom(x, u)) continue;
+          reached.set(u.id, true);
           todo.push(u);
+          const t = cx.classes.get(u.id);
+          if (t !== undefined) t.desc.covariantSources.push(c.desc);
         }
       }
-    }
-    for (const id of reached.keys()) {
-      const t = cx.classes.get(id);
-      if (t !== undefined) t.desc.covariantSources.push(c.desc);
     }
   }
 }

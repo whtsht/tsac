@@ -179,13 +179,15 @@ function flowStep(f: Flow, e: TExpr): void {
     if (self !== undefined) flowInto(f, self.cname, classesOf(f, e));
   } else if (e.k === "method") {
     const slot = e.fn.vslot;
-    if (e.direct !== undefined) flowArgs(f, [e.direct], e.args, 0);
-    else if (slot !== undefined) {
-      // A method of another instantiation of a generic class has another root, and runs for an object
-      // that reaches the receiver by covariance
-      flowArgs(f, f.slots.get(slot.root.cname) ?? [], e.args, 0);
-      flowArgs(f, createdMethods(e.fn, e.cls, f.created), e.args, 0);
-    }
+    const fns = e.direct !== undefined
+      ? [e.direct]
+      : slot === undefined
+      ? undefined
+      : f.slots.get(slot.root.cname);
+    if (fns !== undefined) flowArgs(f, fns, e.args, 0);
+    // A method of another instantiation of a generic class has another root, and runs for an object
+    // that reaches the receiver by covariance
+    flowArgs(f, createdMethods(e.fn, e.cls, f.created), e.args, 0);
   }
 }
 

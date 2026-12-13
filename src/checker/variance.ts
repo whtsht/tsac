@@ -192,7 +192,7 @@ export function recordCovariantSources(cx: Cx): void {
     const todo: ObjType[] = [c.obj];
     for (let x = todo.pop(); x !== undefined; x = todo.pop()) {
       for (const u of types) {
-        if (!reached.has(u.id) && u !== c.obj && derivesFrom(x, u)) {
+        if (!reached.has(u.id) && derivesFrom(x, u)) {
           reached.set(u.id, u);
           todo.push(u);
         }

@@ -34,17 +34,23 @@ export function devirtualize(prog: TProgram): void {
 // The method that every created class that a receiver of static class cls can have runs for the slot of
 // fn, or undefined when they run different methods or no such class is created
 function singleTarget(fn: FuncSym, cls: ClassDesc, created: Map<string, ClassDesc>): FuncSym | undefined {
+  const methods = createdMethods(fn, cls, created);
+  return methods.length === 1 ? methods[0] : undefined;
+}
+
+// The methods that the created classes that a receiver of static class cls can have run for the slot of fn
+function createdMethods(fn: FuncSym, cls: ClassDesc, created: Map<string, ClassDesc>): FuncSym[] {
   const slot = fn.vslot;
-  if (slot === undefined) return undefined;
+  if (slot === undefined) return [];
   const roots = staticClasses(cls);
-  let target: FuncSym | undefined = undefined;
+  const out = new Map<string, FuncSym>();
   for (const c of created.values()) {
-    if (!derivesFromAny(c, roots)) continue;
     const m = c.vtable[slot.index];
-    if (m === undefined || (target !== undefined && m !== target)) return undefined;
-    target = m;
+    if (m !== undefined && derivesFromAny(c, roots)) out.set(m.cname, m);
   }
-  return target;
+  const methods: FuncSym[] = [];
+  for (const m of out.values()) methods.push(m);
+  return methods;
 }
 
 // The layout ids of cls and of the instances converted to it by covariance, directly or through other
@@ -84,6 +90,7 @@ interface Flow {
   tracked: Map<string, boolean>;
   // The methods of each vtable slot, by the C name of the method that added the slot
   slots: Map<string, FuncSym[]>;
+  created: Map<string, ClassDesc>;
   changed: boolean;
 }
 
@@ -93,6 +100,7 @@ function classFlow(prog: TProgram, exprs: TExpr[], created: Map<string, ClassDes
     unknown: new Map(),
     tracked: new Map(),
     slots: new Map(),
+    created: created,
     changed: true,
   };
   const decls: { key: string; init: TExpr }[] = [];
@@ -175,12 +183,13 @@ function flowStep(f: Flow, e: TExpr): void {
     if (self !== undefined) flowInto(f, self.cname, classesOf(f, e));
   } else if (e.k === "method") {
     const slot = e.fn.vslot;
-    const fns = e.direct !== undefined
-      ? [e.direct]
-      : slot === undefined
-      ? undefined
-      : f.slots.get(slot.root.cname);
-    if (fns !== undefined) flowArgs(f, fns, e.args, 0);
+    if (e.direct !== undefined) flowArgs(f, [e.direct], e.args, 0);
+    else if (slot !== undefined) {
+      // A method of another instantiation of a generic class has another root, and runs for an object
+      // that reaches the receiver by covariance
+      flowArgs(f, f.slots.get(slot.root.cname) ?? [], e.args, 0);
+      flowArgs(f, createdMethods(e.fn, e.cls, f.created), e.args, 0);
+    }
   }
 }
 

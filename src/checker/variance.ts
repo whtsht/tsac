@@ -19,7 +19,7 @@
 
 import { Expr, Method } from "../ast.ts";
 import { TStmt, VarSym } from "../tir.ts";
-import { classInstanceOf, findProp, ObjType, Type, typeToString } from "../types.ts";
+import { classInstanceOf, derivesFrom, findProp, ObjType, Type, typeToString } from "../types.ts";
 import { ClassSym, Cx, report } from "./context.ts";
 import { isThis } from "./class.ts";
 import { layoutOf } from "./resolve.ts";
@@ -176,13 +176,31 @@ export function reportCovariantUses(cx: Cx): void {
   cx.instance = saved;
 }
 
-// Copies the covariant conversions found between instance types to their classes, for the optimizer
-// (see src/opt/devirt.ts). Instance types without a declared class have no instances.
+// Records, for the optimizer (see src/opt/devirt.ts), each class whose instances a value of the instance
+// type of another class can hold: a class from whose instance type a chain of steps leads to it, each
+// step going to a base class or to another instance type of the same generic class that accepts it by
+// covariance. The chains go through every instance type, with a class or not, and do not depend on the
+// conversions that the checker has found, because a property read through a covariant instance gives a
+// value of another instance type without one.
 export function recordCovariantSources(cx: Cx): void {
-  for (const cls of cx.classes.values()) {
-    for (const s of cls.obj.covariantSources) {
-      const src = cx.classes.get(s.id);
-      if (src !== undefined) cls.desc.covariantSources.push(src.desc);
+  const types: ObjType[] = [];
+  for (const g of cx.genericClasses.values()) {
+    for (const o of g.instances.values()) types.push(o);
+  }
+  for (const c of cx.classes.values()) {
+    const reached = new Map<number, ObjType>();
+    const todo: ObjType[] = [c.obj];
+    for (let x = todo.pop(); x !== undefined; x = todo.pop()) {
+      for (const u of types) {
+        if (!reached.has(u.id) && u !== c.obj && derivesFrom(x, u)) {
+          reached.set(u.id, u);
+          todo.push(u);
+        }
+      }
+    }
+    for (const id of reached.keys()) {
+      const t = cx.classes.get(id);
+      if (t !== undefined) t.desc.covariantSources.push(c.desc);
     }
   }
 }

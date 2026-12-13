@@ -59,9 +59,9 @@ export interface ClassDesc {
   // The toString method that the instances run when they are converted to a string; undefined for
   // Object.prototype.toString, which gives "[object Object]"
   toString: FuncSym | undefined;
-  // For an instance of a generic class: the other instances of the class whose values may be converted
-  // to its instance type by covariance (see src/checker/variance.ts). Such a value keeps the vtable of
-  // its own class, which is not derived from this one.
+  // For an instance of a generic class: the classes not derived from it whose instances a value of its
+  // instance type may hold through covariance (see recordCovariantSources in src/checker/variance.ts).
+  // Such an instance keeps the vtable of its own class.
   covariantSources: ClassDesc[];
 }
 

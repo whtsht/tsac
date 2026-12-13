@@ -1,0 +1,103 @@
+---
+name: impl
+description: Implement an issue of tsac, review the code, and open a pull request for it. Give it the issue number.
+---
+
+# Implementing an issue
+
+The domain of the issue is bug, for a bug or a missing feature, or perf, for the speed of the generated code,
+as in the `propose` skill.
+
+## Steps
+
+1. **Branch.** Read the issue with `gh issue view <n>`, and create a branch from `main`.
+2. **Implement** by the section of the domain below.
+3. **Review the code** by the Code review section below.
+4. **Write the description** of the pull request in `out/pr/<n>.md`, by the Pull request section below.
+5. **Proofread** the description with the `proofread` skill.
+6. **Open the pull request** to `main` with `gh pr create --title ... --body-file ...`. Fetch the posted body
+   with `gh pr view --json body` and compare it with the description.
+
+Post as a new idea each problem or change that you or an agent notices outside this issue, with
+`gh issue create --label idea --title ... --body ...`. The body says what was noticed and where it shows, with
+a program and its output or a `path:line`.
+
+## Bug
+
+Every line of the fix traces to a reproduced failure.
+
+1. **Reproduce.** Compile the program of the issue (`deno run -A src/main.ts bug.ts -o out/bug`), run it, and
+   run it with `deno run -A bug.ts`. Record both outputs and exit codes.
+2. **Failing test first.** Add the program as a test in `tests/run`, `tests/throw`, `tests/cast` or
+   `tests/reject` (see the header of `tests/runner.ts` for which). Confirm that it fails, and commit it alone
+   before the fix.
+3. **Root cause.** Find the first stage that goes wrong: parser, checker, TIR, optimizer or emitter output, or
+   runtime. Compare the generated C (`--emit-c`) with what the program needs. Fix it there, not where the
+   symptom shows. A guard that hides the symptom is not a fix.
+4. **Fix** with the smallest change. Then `deno task gate`; the new test passes and no other test fails.
+5. **Reach.** `deno task cdiff` lists which programs the fix changes. Check that each listed change is
+   explained by the fix. For a missing feature, only the programs that use the feature may change. When
+   another program changes, report it on the issue, mentioning `@whtsht`, and stop.
+
+## Perf
+
+One change, one measurement, then keep or revert. Never claim a gain from reading code.
+
+1. **Target.** Take the benchmark or the kind of program to speed up, and the technique and its source, from
+   the issue.
+2. **Locate the cost.** Compile the benchmark (`deno task bench` leaves binaries in `out/bench/`, or compile
+   `benchmarks/awfy/harness.ts` yourself) and find the hot functions with
+   `valgrind --tool=callgrind <binary> <Benchmark> 1 <inner>` and `callgrind_annotate`. Read their C with
+   `--emit-c`. Use callgrind only to find where time goes, never to measure a gain.
+3. **Hypothesis.** Write one sentence: which mechanism, in which generated C function, costs what, and how the
+   technique removes it.
+4. **Implement the smallest change** that applies the technique. Add a test in `tests/run` that exercises the
+   cases where the optimization must not apply (the boundaries of its precondition), written from the
+   technique's precondition, not copied from the benchmark.
+5. **Gate.** `deno task gate`, then `deno task bench`. Keep the change only if the geometric mean is `faster`.
+   Explain every benchmark reported `slower`: check with `deno task cdiff` whether its generated C changed; if
+   it did not, say so. Otherwise revert the change in full, so that no code stays for a gain within noise.
+6. **Log** every attempt, kept or reverted, in one comment on the issue that starts with `## Attempts` and
+   holds a table, one row per attempt: hypothesis, source, verdict of the target, geometric mean, kept or
+   reverted. Before the first attempt, read that comment if it exists; otherwise create it. After each
+   attempt, edit it in place with `gh api -X PATCH repos/whtsht/tsac/issues/comments/<id> -f body=...`, adding
+   a row and never removing one.
+
+If two attempts based on the same assumption fail, write the assumption down in the `Attempts` comment and,
+before a third attempt, check whether the cost it assumes really exists.
+
+## Code review
+
+Run the agents one at a time, in this order. Each stage reviews the commits of the work,
+`$(git merge-base HEAD origin/main)..HEAD`, so commit the work before each run. Give each agent only what the
+stage names, not your own reasoning. For an agent that takes a diff, save it with
+`git diff <range> > out/review/diff.patch`.
+
+1. **Smaller change.** Start `minimize-diff` with the path of the diff. Apply each diff that it reports to the
+   working tree, and run `deno task test` and `deno task cdiff --base HEAD`. Keep the diff and commit it when
+   the tests pass and `cdiff` lists no file other than `src/main.ts`. Otherwise discard it with
+   `git restore .`. Start the agent again. Repeat until it reports nothing, or until it has run three times.
+2. **Comments.** Start `remove-comments` with the path of the diff. Remove each comment that it reports, and
+   make each code change that it names. Run `deno task gate`, and commit. Start the agent again. Repeat until
+   it reports nothing, or until it has run three times.
+3. **Regressions.** Start `check-regressions` with the range. Compile and run each program that it reports
+   with tsac and with Deno. Drop a program whose difference does not reproduce, or that hits a deliberate
+   difference from JavaScript (`tests/cast/`) or a feature that tsac rejects with a diagnostic. Run each
+   remaining program with the compiler of the base revision, built in a `git worktree` under `out/`. Fix each
+   program that the base compiler runs as Deno does, with a test for it, and start the agent again. Repeat
+   until no program remains that the change caused. Post each program that the base compiler also runs wrongly
+   as a new idea.
+
+## Pull request
+
+The owner reads every pull request. Write for a reviewer who has not seen the work.
+
+- Open with one to three sentences: what changes and why.
+- `## Changes`: one line per change.
+- `## Verification`: what a reviewer needs to judge the change. For each result, say what was compared, what
+  outcome would show that the change works, and what came out. Explain a table in a sentence before it.
+  - For a bug: the program, Deno's output, tsac's output before and after, and the `cdiff` summary.
+  - For perf: the `bench` table, the `cdiff` summary, the source of the technique, and one line for each
+    reverted attempt with its reason.
+- Leave out that the gates passed, where or how the work was run, anything the diff or the commit messages
+  already explain, and links to Claude sessions.

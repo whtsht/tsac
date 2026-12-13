@@ -52,10 +52,9 @@ issue, written with this skill, and the first issue links to it.
    `git worktree` under `out/`.
 2. **Find the cause** in the source, and check each step of it in the generated C (`--emit-c`).
 3. **Draft** the issue in `out/issue/<name>.md`, with the title on the first line.
-4. **Review.** Start the `tsac-issue-reader` and `tsac-fact-checker` subagents in parallel, each with only the
+4. **Review.** Start the `tsac-doc-reader` and `tsac-fact-checker` subagents in parallel, each with only the
    path of the draft. Do not pass your own reasoning. Fix each place that the reader cannot follow and each
-   claim that the fact checker refutes or cannot verify. Compare the reader's summary of the bug with what you
-   meant; a difference is a place to fix. Run each subagent once. Run the fact checker again only when the
-   fixes add factual claims, on those claims.
+   claim that the fact checker refutes or cannot verify. Run each subagent once. Run the fact checker again
+   only when the fixes add factual claims, on those claims.
 5. **Post** with `gh issue create --title ... --body-file ...`, or `gh issue edit` for an existing issue.
    Fetch the posted body with `gh issue view --json body` and compare it with the draft.

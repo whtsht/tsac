@@ -21,7 +21,19 @@
 // its range in the code that runs only when the comparison holds or only when it fails: the branches of
 // an if statement, and the statements after an if statement one of whose branches ends with a jump.
 
-import { CmpOp, FuncSym, IntRange, LValue, repOfType, TExpr, TProgram, TStmt, VarSym } from "../tir.ts";
+import {
+  ClassDesc,
+  CmpOp,
+  FuncSym,
+  IntRange,
+  LValue,
+  repOfType,
+  TExpr,
+  TProgram,
+  TStmt,
+  VarSym,
+} from "../tir.ts";
+import { createdClasses, createdTargets } from "./devirt.ts";
 import { exprsOf, exprsOfStmts } from "./walk.ts";
 
 const INT_MIN = -2147483648;
@@ -47,6 +59,8 @@ interface Analysis {
   growths: Map<string, number>;
   // The methods of each vtable slot, by the C name of the method that added the slot
   slots: Map<string, FuncSym[]>;
+  // The classes that `new` creates, by layout id
+  created: Map<string, ClassDesc>;
   // The variables that an assignment writes after their declaration, by C name
   assigned: Map<string, boolean>;
   // The comparisons that hold where the analysis is
@@ -71,6 +85,7 @@ function newAnalysis(ranges: Map<string, IntRange>, final: boolean): Analysis {
     locals: new Map(),
     growths: new Map(),
     slots: new Map(),
+    created: new Map(),
     assigned: new Map(),
     facts: [],
     changed: !final,
@@ -80,7 +95,9 @@ function newAnalysis(ranges: Map<string, IntRange>, final: boolean): Analysis {
 
 export function analyzeRanges(prog: TProgram): Map<string, IntRange> {
   const a = newAnalysis(new Map(), false);
-  for (const e of exprsOf(prog)) {
+  const all = exprsOf(prog);
+  a.created = createdClasses(all);
+  for (const e of all) {
     if ((e.k === "assign" || e.k === "compound" || e.k === "update") && e.target.k === "var") {
       a.assigned.set(e.target.sym.cname, true);
     }
@@ -651,6 +668,9 @@ function expr(a: Analysis, e: TExpr): void {
         ? undefined
         : a.slots.get(slot.root.cname);
       if (fns !== undefined) passArgs(a, fns, e.args, 0);
+      // A receiver of an instance of a generic class can refer to an object of another instance, whose
+      // methods are not in the slot of e.fn
+      if (e.direct === undefined) passArgs(a, createdTargets(e.fn, e.cls, a.created) ?? [], e.args, 0);
       return;
     }
     case "new":

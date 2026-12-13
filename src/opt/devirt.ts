@@ -17,11 +17,7 @@ import { exprsOf } from "./walk.ts";
 
 export function devirtualize(prog: TProgram): void {
   const exprs = exprsOf(prog);
-  // The classes that `new` creates, by layout id
-  const created = new Map<string, ClassDesc>();
-  for (const e of exprs) {
-    if (e.k === "new" && e.layout.cls !== undefined) created.set(e.layout.id, e.layout.cls);
-  }
+  const created = createdClasses(exprs);
   for (const e of exprs) {
     if (e.k === "method") e.direct = singleTarget(e.fn, e.cls, created);
   }
@@ -31,20 +27,45 @@ export function devirtualize(prog: TProgram): void {
   }
 }
 
+// The classes that `new` creates, by layout id
+export function createdClasses(exprs: TExpr[]): Map<string, ClassDesc> {
+  const created = new Map<string, ClassDesc>();
+  for (const e of exprs) {
+    if (e.k === "new" && e.layout.cls !== undefined) created.set(e.layout.id, e.layout.cls);
+  }
+  return created;
+}
+
 // The method that every created class that a receiver of static class cls can have runs for the slot of
 // fn, or undefined when they run different methods or no such class is created
 function singleTarget(fn: FuncSym, cls: ClassDesc, created: Map<string, ClassDesc>): FuncSym | undefined {
+  const methods = createdTargets(fn, cls, created);
+  if (methods === undefined) return undefined;
+  const target = methods[0];
+  for (const m of methods) {
+    if (m !== target) return undefined;
+  }
+  return target;
+}
+
+// The methods that the created classes that a receiver of static class cls can have run for the slot of
+// fn, or undefined when one of them has no method in the slot
+export function createdTargets(
+  fn: FuncSym,
+  cls: ClassDesc,
+  created: Map<string, ClassDesc>,
+): FuncSym[] | undefined {
   const slot = fn.vslot;
   if (slot === undefined) return undefined;
   const roots = staticClasses(cls);
-  let target: FuncSym | undefined = undefined;
+  const out: FuncSym[] = [];
   for (const c of created.values()) {
     if (!derivesFromAny(c, roots)) continue;
     const m = c.vtable[slot.index];
-    if (m === undefined || (target !== undefined && m !== target)) return undefined;
-    target = m;
+    if (m === undefined) return undefined;
+    out.push(m);
   }
-  return target;
+  return out;
 }
 
 // The layout ids of cls and of the instances converted to it by covariance, directly or through other

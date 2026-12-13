@@ -190,7 +190,7 @@ export function recordCovariantSources(cx: Cx): void {
       if (seen.has(o.id)) continue;
       seen.set(o.id, true);
       const t = cx.classes.get(o.id);
-      if (t !== undefined && t !== c) t.desc.covariantSources.push(c.desc);
+      if (t !== undefined) t.desc.covariantSources.push(c.desc);
       if (o.base !== undefined) todo.push(o.base);
       const g = o.generic === undefined ? undefined : cx.genericClasses.get(o.generic.id);
       if (g === undefined) continue;

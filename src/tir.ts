@@ -59,8 +59,8 @@ export interface ClassDesc {
   // The toString method that the instances run when they are converted to a string; undefined for
   // Object.prototype.toString, which gives "[object Object]"
   toString: FuncSym | undefined;
-  // The other classes whose instances a value of this class's instance type can hold, through base
-  // classes and covariant instances of generic classes (see src/checker/variance.ts). An instance of a
+  // The classes whose instances a value of this class's instance type can hold, through base classes
+  // and covariant instances of generic classes (see src/checker/variance.ts). An instance of a
   // covariant instance keeps the vtable of its own class, which is not derived from this one.
   covariantSources: ClassDesc[];
 }

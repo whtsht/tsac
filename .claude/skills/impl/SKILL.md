@@ -36,8 +36,7 @@ Every line of the fix traces to a reproduced failure.
    symptom shows. A guard that hides the symptom is not a fix.
 4. **Fix** with the smallest change. Then `deno task gate`; the new test passes and no other test fails.
 5. **Reach.** `deno task cdiff` lists which programs the fix changes. Check that each listed change is
-   explained by the fix. For a missing feature, only the programs that use the feature may change. When
-   another program changes, report it on the issue, mentioning `@whtsht`, and stop.
+   explained by the fix.
 
 ## Perf
 

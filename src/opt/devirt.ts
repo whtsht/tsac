@@ -27,7 +27,6 @@ export function devirtualize(prog: TProgram): void {
   }
 }
 
-// The classes that `new` creates, by layout id
 export function createdClasses(exprs: TExpr[]): Map<string, ClassDesc> {
   const created = new Map<string, ClassDesc>();
   for (const e of exprs) {
@@ -36,13 +35,15 @@ export function createdClasses(exprs: TExpr[]): Map<string, ClassDesc> {
   return created;
 }
 
-// The methods in the vtable slot index of the created classes that a receiver of static class cls can
-// have
-export function createdTargets(index: number, cls: ClassDesc, created: Map<string, ClassDesc>): FuncSym[] {
+export function createdTargets(
+  slotIndex: number,
+  staticCls: ClassDesc,
+  created: Map<string, ClassDesc>,
+): FuncSym[] {
   const out: FuncSym[] = [];
-  const roots = staticClasses(cls);
+  const roots = staticClasses(staticCls);
   for (const c of created.values()) {
-    const m = c.vtable[index];
+    const m = c.vtable[slotIndex];
     if (m !== undefined && derivesFromAny(c, roots)) out.push(m);
   }
   return out;

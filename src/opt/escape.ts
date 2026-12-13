@@ -16,10 +16,8 @@
 // after the call returns: whether the parameter escapes in the analysis of the function's own frame.
 // Summaries start with no parameter escaping and are recomputed until they no longer change, so that
 // recursive functions get summaries that hold for their own calls. A method call that is not
-// devirtualized uses the summaries of every method of the slot and of the methods that the created
-// classes of the receiver run for the call, since a receiver converted by covariance from another
-// instance of a generic class runs a method of another slot. The runtime implements intrinsic functions,
-// whose parameters escape.
+// devirtualized uses the summaries of every method of the slot, and the runtime implements intrinsic
+// functions, whose parameters escape.
 //
 // Each allocation in the frame has one storage location, which it overwrites each time it runs. It runs
 // again only in a later iteration of the innermost loop that contains it, so every variable that it
@@ -46,8 +44,7 @@ interface Summaries {
   escapes: Map<string, boolean[]>;
   // The methods of each vtable slot, by the C name of the method that added the slot
   slots: Map<string, FuncSym[]>;
-  // The classes that `new` creates, by layout id
-  created: Map<string, ClassDesc>;
+  createdClasses: Map<string, ClassDesc>;
   // Set for the last analysis of the frames, which moves allocations to the frames
   final: boolean;
 }
@@ -73,7 +70,7 @@ export function analyzeEscapes(prog: TProgram): void {
   const sums: Summaries = {
     escapes: new Map(),
     slots: new Map(),
-    created: createdClasses(exprsOf(prog)),
+    createdClasses: createdClasses(exprsOf(prog)),
     final: false,
   };
   for (const fn of prog.funcs) {
@@ -320,6 +317,16 @@ function callArgs(f: Frame, fns: FuncSym[], args: TExpr[], first: number): void 
   }
 }
 
+function methodTargets(sums: Summaries, e: TExpr & { k: "method" }): FuncSym[] | undefined {
+  if (e.direct !== undefined) return [e.direct];
+  const slot = e.fn.vslot;
+  if (slot === undefined) return undefined;
+  const slotMethods = sums.slots.get(slot.root.cname);
+  if (slotMethods === undefined) return undefined;
+  const covariantOverrides = createdTargets(slot.index, e.cls, sums.createdClasses);
+  return slotMethods.concat(covariantOverrides);
+}
+
 // Records where the value of e and the values of its operands flow
 function flow(f: Frame, e: TExpr, dst: string): void {
   switch (e.k) {
@@ -458,13 +465,7 @@ function flow(f: Frame, e: TExpr, dst: string): void {
       callArgs(f, [e.fn], e.args, 0);
       return;
     case "method": {
-      const slot = e.fn.vslot;
-      const methods = slot === undefined ? undefined : f.sums.slots.get(slot.root.cname);
-      const fns = e.direct !== undefined
-        ? [e.direct]
-        : slot === undefined || methods === undefined
-        ? undefined
-        : methods.concat(createdTargets(slot.index, e.cls, f.sums.created));
+      const fns = methodTargets(f.sums, e);
       if (fns === undefined) flows(f, e.args, ESCAPE);
       else callArgs(f, fns, e.args, 0);
       return;

@@ -58,7 +58,7 @@ function createdTargets(fn: FuncSym, cls: ClassDesc, created: Map<string, ClassD
   const roots = staticClasses(cls);
   const out: FuncSym[] = [];
   for (const c of created.values()) {
-    if (!derivesFromAny(c, roots)) continue;
+    if (!roots.has(c.layout.id)) continue;
     const m = c.vtable[slot.index];
     if (m === undefined) return [];
     out.push(m);
@@ -66,24 +66,12 @@ function createdTargets(fn: FuncSym, cls: ClassDesc, created: Map<string, ClassD
   return out;
 }
 
-// The layout ids of cls and of the instances converted to it by covariance, directly or through other
-// instances
+// The layout ids of cls and of the classes whose instances a value of its instance type can hold
 function staticClasses(cls: ClassDesc): Map<string, boolean> {
   const out = new Map<string, boolean>();
-  const todo: ClassDesc[] = [cls];
-  for (let c = todo.pop(); c !== undefined; c = todo.pop()) {
-    if (out.has(c.layout.id)) continue;
-    out.set(c.layout.id, true);
-    for (const s of c.covariantSources) todo.push(s);
-  }
+  out.set(cls.layout.id, true);
+  for (const s of cls.covariantSources) out.set(s.layout.id, true);
   return out;
-}
-
-function derivesFromAny(c: ClassDesc, roots: Map<string, boolean>): boolean {
-  for (let d: ClassDesc | undefined = c; d !== undefined; d = d.base) {
-    if (roots.has(d.layout.id)) return true;
-  }
-  return false;
 }
 
 // The classes of the values that variables and properties can hold. The analysis looks at the whole

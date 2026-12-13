@@ -1,6 +1,3 @@
-// A call through the vtable that names the method of one instance of a generic class runs the method of
-// another instance, which a covariant receiver refers to; that method's parameter receives the fraction
-// (see src/opt/range.ts)
 class Animal {}
 class Dog extends Animal {}
 class Box<T> {

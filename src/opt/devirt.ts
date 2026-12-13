@@ -17,7 +17,7 @@ import { exprsOf } from "./walk.ts";
 
 export function devirtualize(prog: TProgram): void {
   const exprs = exprsOf(prog);
-  const created = createdClasses(exprs);
+  const created = createdClassesByLayoutId(exprs);
   for (const e of exprs) {
     if (e.k === "method") e.direct = singleTarget(e.fn, e.cls, created);
   }
@@ -27,8 +27,7 @@ export function devirtualize(prog: TProgram): void {
   }
 }
 
-// The classes that `new` creates, by layout id
-export function createdClasses(exprs: TExpr[]): Map<string, ClassDesc> {
+export function createdClassesByLayoutId(exprs: TExpr[]): Map<string, ClassDesc> {
   const created = new Map<string, ClassDesc>();
   for (const e of exprs) {
     if (e.k === "new" && e.layout.cls !== undefined) created.set(e.layout.id, e.layout.cls);
@@ -48,8 +47,6 @@ function singleTarget(fn: FuncSym, cls: ClassDesc, created: Map<string, ClassDes
   return target;
 }
 
-// The methods that the created classes that a receiver of static class cls can have run for the slot of
-// fn, or undefined when one of them has no method in the slot
 export function createdTargets(
   fn: FuncSym,
   cls: ClassDesc,

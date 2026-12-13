@@ -17,11 +17,7 @@ import { exprsOf } from "./walk.ts";
 
 export function devirtualize(prog: TProgram): void {
   const exprs = exprsOf(prog);
-  // The classes that `new` creates, by layout id
-  const created = new Map<string, ClassDesc>();
-  for (const e of exprs) {
-    if (e.k === "new" && e.layout.cls !== undefined) created.set(e.layout.id, e.layout.cls);
-  }
+  const created = createdClasses(exprs);
   for (const e of exprs) {
     if (e.k === "method") e.direct = singleTarget(e.fn, e.cls, created);
   }
@@ -29,6 +25,29 @@ export function devirtualize(prog: TProgram): void {
   for (const e of exprs) {
     if (e.k === "method" && e.direct === undefined) e.direct = flowTarget(flow, e.fn, e.args[0]);
   }
+}
+
+// The classes that `new` creates, by layout id
+export function createdClasses(exprs: TExpr[]): Map<string, ClassDesc> {
+  const created = new Map<string, ClassDesc>();
+  for (const e of exprs) {
+    if (e.k === "new" && e.layout.cls !== undefined) created.set(e.layout.id, e.layout.cls);
+  }
+  return created;
+}
+
+// The methods that the created classes that a receiver of static class cls can have run for the slot of
+// fn
+export function createdTargets(fn: FuncSym, cls: ClassDesc, created: Map<string, ClassDesc>): FuncSym[] {
+  const out: FuncSym[] = [];
+  const slot = fn.vslot;
+  if (slot === undefined) return out;
+  const roots = staticClasses(cls);
+  for (const c of created.values()) {
+    const m = c.vtable[slot.index];
+    if (m !== undefined && derivesFromAny(c, roots)) out.push(m);
+  }
+  return out;
 }
 
 // The method that every created class that a receiver of static class cls can have runs for the slot of

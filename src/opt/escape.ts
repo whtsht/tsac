@@ -16,14 +16,18 @@
 // after the call returns: whether the parameter escapes in the analysis of the function's own frame.
 // Summaries start with no parameter escaping and are recomputed until they no longer change, so that
 // recursive functions get summaries that hold for their own calls. A method call that is not
-// devirtualized uses the summaries of every method of the slot, and the runtime implements intrinsic
-// functions, whose parameters escape.
+// devirtualized uses the summaries of every method of the slot and of the methods that the created
+// classes of the receiver run for the call, since a receiver converted by covariance from another
+// instance of a generic class runs a method of another slot. The runtime implements intrinsic functions,
+// whose parameters escape.
 //
 // Each allocation in the frame has one storage location, which it overwrites each time it runs. It runs
 // again only in a later iteration of the innermost loop that contains it, so every variable that it
 // flows into must be declared in the body of that loop, and must not keep the previous iteration's value.
 
-import { FuncSym, LValue, TExpr, TProgram, TStmt, VarSym } from "../tir.ts";
+import { ClassDesc, FuncSym, LValue, TExpr, TProgram, TStmt, VarSym } from "../tir.ts";
+import { createdClasses, createdTargets } from "./devirt.ts";
+import { exprsOf } from "./walk.ts";
 
 // The destination of a value: a variable by C name, ESCAPE, or USE for a use that keeps it in the frame
 const ESCAPE = "!";
@@ -42,6 +46,8 @@ interface Summaries {
   escapes: Map<string, boolean[]>;
   // The methods of each vtable slot, by the C name of the method that added the slot
   slots: Map<string, FuncSym[]>;
+  // The classes that `new` creates, by layout id
+  created: Map<string, ClassDesc>;
   // Set for the last analysis of the frames, which moves allocations to the frames
   final: boolean;
 }
@@ -64,7 +70,12 @@ interface Frame {
 }
 
 export function analyzeEscapes(prog: TProgram): void {
-  const sums: Summaries = { escapes: new Map(), slots: new Map(), final: false };
+  const sums: Summaries = {
+    escapes: new Map(),
+    slots: new Map(),
+    created: createdClasses(exprsOf(prog)),
+    final: false,
+  };
   for (const fn of prog.funcs) {
     const escapes: boolean[] = [];
     for (let i = 0; i < fn.sym.params.length; i++) escapes.push(fn.intrinsic !== undefined);
@@ -448,11 +459,12 @@ function flow(f: Frame, e: TExpr, dst: string): void {
       return;
     case "method": {
       const slot = e.fn.vslot;
+      const methods = slot === undefined ? undefined : f.sums.slots.get(slot.root.cname);
       const fns = e.direct !== undefined
         ? [e.direct]
-        : slot === undefined
+        : methods === undefined
         ? undefined
-        : f.sums.slots.get(slot.root.cname);
+        : methods.concat(createdTargets(e.fn, e.cls, f.sums.created));
       if (fns === undefined) flows(f, e.args, ESCAPE);
       else callArgs(f, fns, e.args, 0);
       return;

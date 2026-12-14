@@ -52,7 +52,7 @@ static _Noreturn void cast_failed(const char *actual, const char *actual_suffix,
   char msg[512];
   snprintf(msg, sizeof msg, "'as' failed: a value of type '%s%s' is not of type '%s'", actual, actual_suffix,
            target);
-  zelk_throw("TypeError", msg);
+  throw("TypeError", msg);
 }
 
 static _Noreturn void array_cast_failed(TsArray *a, const char *target) {
@@ -119,6 +119,6 @@ TsString *zelk_str_from_val(TsValue v) {
   case ZELK_TAG_STRING:
     return v.u.str;
   default:
-    zelk_internal_error("string conversion of an array, an object, a map or a function");
+    internal_error("string conversion of an array, an object, a map or a function");
   }
 }

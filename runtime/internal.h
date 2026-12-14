@@ -22,11 +22,11 @@ struct TsMap {
 
 #define ZELK_MAP_MAX_CAPACITY 16777216u
 
-_Noreturn void zelk_throw(const char *kind, const char *message);
+static _Noreturn void throw(const char *kind, const char *message);
 
-int zelk_format_number(double v, char *buf);
+static int format_number(double v, char *buf);
 
-static inline void *zelk_gc_alloc(size_t size, bool has_pointers) {
+static inline void *gc_alloc(size_t size, bool has_pointers) {
   void *p = has_pointers ? GC_MALLOC(size) : GC_MALLOC_ATOMIC(size);
   if (p == NULL) {
     fputs("zelk: out of memory\n", stderr);
@@ -35,35 +35,35 @@ static inline void *zelk_gc_alloc(size_t size, bool has_pointers) {
   return p;
 }
 
-static inline TsString *zelk_str_alloc(uint64_t len) {
-  if (len > ZELK_STR_MAX_LEN) zelk_throw("RangeError", "Invalid string length");
-  TsString *s = zelk_gc_alloc(sizeof(TsString) + (size_t)len * sizeof(uint16_t), false);
+static inline TsString *str_alloc(uint64_t len) {
+  if (len > ZELK_STR_MAX_LEN) throw("RangeError", "Invalid string length");
+  TsString *s = gc_alloc(sizeof(TsString) + (size_t)len * sizeof(uint16_t), false);
   s->len = (uint32_t)len;
   return s;
 }
 
-static inline double zelk_to_integer(double x) { return isnan(x) ? 0 : trunc(x); }
+static inline double to_integer(double x) { return isnan(x) ? 0 : trunc(x); }
 
-static inline uint32_t zelk_relative_pos(double pos, uint32_t len) {
-  double p = zelk_to_integer(pos);
+static inline uint32_t relative_pos(double pos, uint32_t len) {
+  double p = to_integer(pos);
   if (p < 0) p += (double)len;
   if (p < 0) return 0;
   return p > (double)len ? len : (uint32_t)p;
 }
 
-extern TsString zelk_str_empty;
+static TsString str_empty;
 
-void zelk_out_bytes(const char *s, size_t n);
-void zelk_out_flush(void);
+static void out_bytes(const char *s, size_t n);
+static void out_flush(void);
 
-_Noreturn void zelk_internal_error(const char *what);
-void zelk_install_stack_overflow_handler(void);
+static _Noreturn void internal_error(const char *what);
+static void install_stack_overflow_handler(void);
 
-uint32_t zelk_next_code_point(TsString *s, uint32_t *i);
-size_t zelk_put_utf8(uint32_t c, char *buf);
-char *zelk_utf8_encode(TsString *s, size_t *len);
-TsString *zelk_utf8_decode(const unsigned char *b, size_t n, bool strip_bom);
+static uint32_t next_code_point(TsString *s, uint32_t *i);
+static size_t put_utf8(uint32_t c, char *buf);
+static char *utf8_encode(TsString *s, size_t *len);
+static TsString *utf8_decode(const unsigned char *b, size_t n, bool strip_bom);
 
-void zelk_host_init(int argc, char **argv);
+static void host_init(int argc, char **argv);
 
 #endif

@@ -1,23 +1,23 @@
 #include "internal.h"
 
 TsArray *zelk_arr_new(uint32_t len, size_t elem_size, bool has_pointers, const char *elem_type) {
-  TsArray *a = zelk_gc_alloc(sizeof(TsArray), true);
+  TsArray *a = gc_alloc(sizeof(TsArray), true);
   a->len = len;
   a->cap = len;
   a->elem_size = (uint32_t)elem_size;
   a->has_pointers = has_pointers;
   a->elem_type = elem_type;
   a->props = NULL;
-  a->data = len == 0 ? NULL : zelk_gc_alloc((size_t)len * elem_size, has_pointers);
+  a->data = len == 0 ? NULL : gc_alloc((size_t)len * elem_size, has_pointers);
   return a;
 }
 
 static void *arr_slot_for_push(TsArray *a) {
-  if (a->len >= ZELK_ARR_MAX_LEN) zelk_throw("RangeError", "Invalid array length");
+  if (a->len >= ZELK_ARR_MAX_LEN) throw("RangeError", "Invalid array length");
   if (a->len == a->cap) {
     uint64_t cap = (uint64_t)a->cap + a->cap / 2 + 16;
     if (cap > ZELK_ARR_MAX_LEN) cap = ZELK_ARR_MAX_LEN;
-    void *data = zelk_gc_alloc((size_t)cap * a->elem_size, a->has_pointers);
+    void *data = gc_alloc((size_t)cap * a->elem_size, a->has_pointers);
     if (a->len > 0) memcpy(data, a->data, (size_t)a->len * a->elem_size);
     a->data = data;
     a->cap = (uint32_t)cap;
@@ -75,7 +75,7 @@ static TsArray *arr_copy(TsArray *a, uint32_t from, uint32_t len, uint32_t n) {
 }
 
 TsArray *zelk_arr_concat(TsArray *a, TsArray *b) {
-  if ((uint64_t)a->len + b->len > ZELK_ARR_MAX_LEN) zelk_throw("RangeError", "Invalid array length");
+  if ((uint64_t)a->len + b->len > ZELK_ARR_MAX_LEN) throw("RangeError", "Invalid array length");
   TsArray *r = arr_copy(a, 0, a->len, a->len + b->len);
   if (b->len > 0) {
     memcpy((char *)r->data + (size_t)a->len * a->elem_size, b->data, (size_t)b->len * a->elem_size);
@@ -84,19 +84,19 @@ TsArray *zelk_arr_concat(TsArray *a, TsArray *b) {
 }
 
 TsArray *zelk_arr_slice(TsArray *a, double start, double end) {
-  uint32_t from = zelk_relative_pos(start, a->len);
-  uint32_t to = zelk_relative_pos(end, a->len);
+  uint32_t from = relative_pos(start, a->len);
+  uint32_t to = relative_pos(end, a->len);
   uint32_t len = from < to ? to - from : 0;
   return arr_copy(a, from, len, len);
 }
 
 TsString *zelk_arr_join(TsArray *a, TsString *sep) {
   TsString **elems = ZELK_ARR_DATA(a, TsString *);
-  if (a->len == 0) return &zelk_str_empty;
+  if (a->len == 0) return &str_empty;
   if (a->len == 1) return elems[0];
   uint64_t len = (uint64_t)sep->len * (a->len - 1);
   for (uint32_t i = 0; i < a->len; i++) len += elems[i]->len;
-  TsString *r = zelk_str_alloc(len);
+  TsString *r = str_alloc(len);
   uint16_t *p = r->data;
   for (uint32_t i = 0; i < a->len; i++) {
     if (i > 0) {
@@ -111,7 +111,7 @@ TsString *zelk_arr_join(TsArray *a, TsString *sep) {
 
 uint32_t zelk_arr_checked_index(TsArray *a, double i) {
   int64_t k = zelk_arr_index(a, i);
-  if (k < 0) zelk_internal_error("read of an element that does not exist");
+  if (k < 0) internal_error("read of an element that does not exist");
   return (uint32_t)k;
 }
 
@@ -162,7 +162,7 @@ void *zelk_arr_get_ptr_slow(TsArray *a, double i) {
 }
 
 static _Noreturn void unsupported_length(void) {
-  zelk_out_flush();
+  out_flush();
   fprintf(stderr, "zelk: unsupported: an array length above %u\n", ZELK_ARR_MAX_LEN);
   exit(1);
 }
@@ -189,7 +189,7 @@ static void store_holes(TsArray *a, uint32_t from, uint32_t to) {
 static void grow_with_holes(TsArray *a, uint64_t len) {
   if (len > ZELK_ARR_MAX_LEN) unsupported_length();
   if (len > a->cap) {
-    void *data = zelk_gc_alloc((size_t)len * a->elem_size, a->has_pointers);
+    void *data = gc_alloc((size_t)len * a->elem_size, a->has_pointers);
     if (a->len > 0) memcpy(data, a->data, (size_t)a->len * a->elem_size);
     a->data = data;
     a->cap = (uint32_t)len;
@@ -232,7 +232,7 @@ void zelk_arr_set_nf64_slow(TsArray *a, double i, double d) { zelk_arr_set_slow(
 
 static uint32_t valid_length(double len) {
   if (!(len >= 0 && len < 4294967296.0 && (double)(uint32_t)len == len)) {
-    zelk_throw("RangeError", "Invalid array length");
+    throw("RangeError", "Invalid array length");
   }
   return (uint32_t)len;
 }
@@ -256,8 +256,8 @@ void zelk_arr_set_length(TsArray *a, double len) {
 
 #define DEFINE_FILL(NAME, T)                                                                                 \
   TsArray *zelk_arr_fill_##NAME(TsArray *a, T v, double start, double end) {                                 \
-    uint32_t from = zelk_relative_pos(start, a->len);                                                        \
-    uint32_t to = zelk_relative_pos(end, a->len);                                                            \
+    uint32_t from = relative_pos(start, a->len);                                                             \
+    uint32_t to = relative_pos(end, a->len);                                                                 \
     T *d = ZELK_ARR_DATA(a, T);                                                                              \
     for (uint32_t k = from; k < to; k++) d[k] = v;                                                           \
     return a;                                                                                                \
@@ -269,8 +269,8 @@ DEFINE_FILL(ptr, void *)
 DEFINE_FILL(val, TsValue)
 
 TsArray *zelk_arr_fill_nbool(TsArray *a, TsValue v, double start, double end) {
-  uint32_t from = zelk_relative_pos(start, a->len);
-  uint32_t to = zelk_relative_pos(end, a->len);
+  uint32_t from = relative_pos(start, a->len);
+  uint32_t to = relative_pos(end, a->len);
   if (from < to) memset(ZELK_ARR_DATA(a, uint8_t) + from, zelk_nbool_from_val(v), to - from);
   return a;
 }

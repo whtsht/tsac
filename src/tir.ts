@@ -166,11 +166,6 @@ export function strFnRep(fn: StrFn): Rep {
 
 export type ArrFn = "includes" | "pop" | "concat" | "slice" | "fill";
 
-function arrFnRep(fn: ArrFn): Rep {
-  if (fn === "includes") return "bool";
-  return "arr";
-}
-
 export type MapFn = "new" | "copy" | "get" | "set" | "has" | "delete" | "size";
 
 export function mapFnRep(fn: MapFn): Rep {
@@ -378,7 +373,7 @@ export function repOf(e: TExpr): Rep {
     case "mapfn":
       return mapFnRep(e.fn);
     case "arrfn":
-      return e.fn === "pop" ? orUndefinedRep(e.elem) : arrFnRep(e.fn);
+      return e.fn === "pop" ? orUndefinedRep(e.elem) : e.fn === "includes" ? "bool" : "arr";
     case "var":
       return repOfType(e.sym.declared);
     case "assign":

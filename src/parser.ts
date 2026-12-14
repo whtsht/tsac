@@ -520,14 +520,14 @@ function parseArrow(st: ParseState): Expr {
       const ppos = cur(st).pos;
       const rest = parseRestMark(st);
       const name = bindingName(st);
-      const optional = parseOptionalMark(st, rest, sawOptional, ppos);
-      if (optional) sawOptional = true;
+      const optional = parseOptionalMark(st, rest);
       let type: TypeNode | undefined = undefined;
       if (!st.failed && isPunct(st, ":")) {
         st.i += 1;
         type = parseType(st);
       }
       const init = parseDefault(st, optional, rest);
+      sawOptional = checkParamOrder(st, sawOptional, optional, rest || init !== undefined, ppos);
       params.push({ name: name, type: type, optional: optional, rest: rest, init: init, pos: ppos });
       if (rest && !st.failed && !isPunct(st, ")")) {
         err(st, ppos, "A rest parameter must be last in a parameter list.");
@@ -1065,14 +1065,14 @@ function parseParams(st: ParseState): Param[] {
     const ppos = cur(st).pos;
     const rest = parseRestMark(st);
     const pname = bindingName(st);
-    const optional = parseOptionalMark(st, rest, sawOptional, ppos);
-    if (optional) sawOptional = true;
+    const optional = parseOptionalMark(st, rest);
     if (!st.failed && !isPunct(st, ":")) {
       err(st, cur(st).pos, "parameter '" + pname + "' needs a type annotation");
     }
     expectPunct(st, ":");
     const ptype = parseType(st);
     const init = parseDefault(st, optional, rest);
+    sawOptional = checkParamOrder(st, sawOptional, optional, rest || init !== undefined, ppos);
     params.push({ name: pname, type: ptype, optional: optional, rest: rest, init: init, pos: ppos });
     if (rest && !st.failed && !isPunct(st, ")")) {
       err(st, ppos, "A rest parameter must be last in a parameter list.");
@@ -1089,15 +1089,25 @@ function parseRestMark(st: ParseState): boolean {
   return true;
 }
 
-function parseOptionalMark(st: ParseState, rest: boolean, sawOptional: boolean, pos: number): boolean {
-  if (st.failed) return false;
-  if (!isPunct(st, "?")) {
-    if (sawOptional && !rest) err(st, pos, "A required parameter cannot follow an optional parameter.");
-    return false;
-  }
+function parseOptionalMark(st: ParseState, rest: boolean): boolean {
+  if (st.failed || !isPunct(st, "?")) return false;
   if (rest) err(st, cur(st).pos, "A rest parameter cannot be optional.");
   st.i += 1;
   return true;
+}
+
+// Returns whether a parameter marked with '?' has been seen, including this one.
+function checkParamOrder(
+  st: ParseState,
+  sawOptional: boolean,
+  optional: boolean,
+  hasDefault: boolean,
+  pos: number,
+): boolean {
+  if (!st.failed && sawOptional && !optional && !hasDefault) {
+    err(st, pos, "A required parameter cannot follow an optional parameter.");
+  }
+  return sawOptional || optional;
 }
 
 function parseDefault(st: ParseState, optional: boolean, rest: boolean): Expr | undefined {
@@ -1226,7 +1236,7 @@ function parseClass(st: ParseState): ClassDecl {
       const sig: Signature = { typeParams: methodTypeParams, params: params, ret: ret, pos: m.pos };
       missingImplementation(st, overloads, overloadName === m.text && overloadStatic === isStatic);
       if (!st.failed && !isPunct(st, "{")) {
-        expectSemicolon(st);
+          expectSemicolon(st);
         overloads.push(sig);
         overloadName = m.text;
         overloadStatic = isStatic;

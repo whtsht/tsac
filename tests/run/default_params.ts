@@ -31,6 +31,11 @@ function middle(a: string = "a", b: string): string {
 }
 console.log("middle", middle(undefined, "b"), middle("x", "y"));
 
+function afterOptional(a?: number, b: string = "b"): string {
+  return (a ?? 0) + b;
+}
+console.log("after optional", afterOptional(), afterOptional(1), afterOptional(1, "c"));
+
 function captured(n: number = 3): () => number {
   return () => n * 2;
 }

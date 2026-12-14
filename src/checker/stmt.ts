@@ -115,12 +115,16 @@ function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
     );
   }
   sym.declared = declared;
-  sym.ready = true;
-  const order = cx.topOrder.get(sym.id);
-  if (order !== undefined) cx.topDone = order + 1;
+  markReady(cx, sym);
   setVar(env, sym, assignmentReduced(declared, init.ty));
   out.push({ k: "decl", sym: sym, init: coerceTo(init, declared) });
   return env;
+}
+
+function markReady(cx: Cx, sym: VarSym): void {
+  sym.ready = true;
+  const order = cx.topOrder.get(sym.id);
+  if (order !== undefined) cx.topDone = order + 1;
 }
 
 function checkStaticProp(cx: Cx, p: StaticProp, sym: VarSym, env: Env, out: TStmt[]): void {
@@ -129,18 +133,14 @@ function checkStaticProp(cx: Cx, p: StaticProp, sym: VarSym, env: Env, out: TStm
   const declared = annotated !== undefined ? annotated : widen(init.ty);
   checkAssignable(cx, p.init.pos, init.ty, declared);
   sym.declared = declared;
-  sym.ready = true;
-  const order = cx.topOrder.get(sym.id);
-  if (order !== undefined) cx.topDone = order + 1;
+  markReady(cx, sym);
   setVar(env, sym, assignmentReduced(declared, init.ty));
   out.push({ k: "decl", sym: sym, init: coerceTo(init, declared) });
 }
 
 function checkUninitDecl(cx: Cx, sym: VarSym, declared: Type, env: Env, out: TStmt[]): Env {
   sym.declared = declared;
-  sym.ready = true;
-  const order = cx.topOrder.get(sym.id);
-  if (order !== undefined) cx.topDone = order + 1;
+  markReady(cx, sym);
   if (acceptsUndefined(declared)) {
     setVar(env, sym, assignmentReduced(declared, UNDEFINED));
     out.push({
@@ -261,9 +261,7 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
       const b = cx.scope.names.get(s.name);
       if (b !== undefined && b.k === "class" && b.cls.decl === s) {
         checkBaseReady(cx, b.cls);
-        b.cls.sym.ready = true;
-        const order = cx.topOrder.get(b.cls.sym.id);
-        if (order !== undefined) cx.topDone = order + 1;
+        markReady(cx, b.cls.sym);
         for (const p of s.staticProps) {
           const sym = b.cls.staticProps.get(p.name);
           if (sym !== undefined) checkStaticProp(cx, p, sym, env, out);

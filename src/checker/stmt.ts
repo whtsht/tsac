@@ -1,4 +1,4 @@
-import { Expr, StaticProp, Stmt, VarDecl } from "../ast.ts";
+import { ArrowParam, Expr, FuncDecl, StaticProp, Stmt, VarDecl } from "../ast.ts";
 import { numberToString } from "../sys.ts";
 import { hasSideEffect, repOfType, TExpr, TStmt, VarSym } from "../tir.ts";
 import {
@@ -9,6 +9,7 @@ import {
   isLiteralTypeTsc,
   Narrowing,
   onlyMap,
+  removeUndefined,
   Type,
   typeEquals,
   typesComparable,
@@ -69,6 +70,7 @@ function checkBlock(cx: Cx, stmts: Stmt[], env: Env, out: TStmt[]): Env {
 
 function checkInScope(cx: Cx, s: Scope, stmts: Stmt[], env: Env, out: TStmt[]): Env {
   predeclare(cx, s, stmts, false);
+  declareNestedFunctions(cx, stmts, out);
   let cur = env;
   for (const st of stmts) cur = checkStmt(cx, st, cur, out);
   popScope(cx, s);
@@ -119,6 +121,55 @@ function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
   markReady(cx, sym);
   setVar(env, sym, assignmentReduced(declared, init.ty));
   out.push({ k: "decl", sym: sym, init: coerceTo(init, declared) });
+  return env;
+}
+
+function nestedFunctionSym(cx: Cx, f: FuncDecl): VarSym | undefined {
+  const b = cx.scope.names.get(f.name);
+  if (b === undefined || b.k !== "var" || b.sym.declPos !== f.pos) return undefined;
+  return b.sym;
+}
+
+// Declares a variable for each function that the block declares, before the block's statements, as Lua
+// declares the variable of `local function f` before it creates the function (Lua 5.4 Reference Manual,
+// 3.4.11), so that the functions can call themselves and each other. The parser has moved each
+// declaration to where the function is created (hoistFunctions).
+export function declareNestedFunctions(cx: Cx, stmts: Stmt[], out: TStmt[]): void {
+  for (const s of stmts) {
+    if (s.kind !== "FuncDecl") continue;
+    const sym = nestedFunctionSym(cx, s);
+    if (sym === undefined) continue;
+    if (s.typeParams.length > 0) {
+      report(cx, s.pos, "generic nested function declarations are not supported");
+      continue;
+    }
+    sym.declared = resolveType(cx, { kind: "TFunc", params: s.params, ret: s.ret, pos: s.pos });
+    sym.ready = true;
+    cx.assigned.set("" + sym.declPos, true);
+    out.push({ k: "decl", sym: sym, init: undefined });
+  }
+}
+
+function checkNestedFunction(cx: Cx, f: FuncDecl, env: Env, out: TStmt[]): Env {
+  const sym = nestedFunctionSym(cx, f);
+  if (sym === undefined || f.typeParams.length > 0) return env;
+  const params: ArrowParam[] = [];
+  for (const p of f.params) {
+    params.push({ name: p.name, type: p.type, optional: p.optional, rest: p.rest, init: p.init, pos: p.pos });
+  }
+  const arrow: Expr = {
+    kind: "Arrow",
+    params: params,
+    ret: f.ret,
+    body: f.body,
+    expr: undefined,
+    pos: f.pos,
+  };
+  const r = checkValue(cx, arrow, env, sym.declared);
+  out.push({
+    k: "expr",
+    e: { k: "assign", target: { k: "var", sym: sym }, value: coerceTo(r, sym.declared) },
+  });
   return env;
 }
 
@@ -255,7 +306,7 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
     case "VarDecl":
       return checkVarDecl(cx, s, env, out);
     case "FuncDecl":
-      return env;
+      return checkNestedFunction(cx, s, env, out);
     case "TypeDecl":
       return env;
     case "ClassDecl": {
@@ -726,6 +777,47 @@ function stmtHasReturn(s: Stmt): boolean {
     default:
       return false;
   }
+}
+
+// Gives each parameter that has a default value and receives undefined that value, as ECMA-262
+// IteratorBindingInitialization does for a SingleNameBinding with an Initializer: the parameter's name is
+// bound to a new variable of the parameter's type, which TypeScript's ES5 emit does in place with
+// `if (p === void 0) { p = init; }`. The new variable's type is the parameter's type without undefined.
+export function bindDefaults(
+  cx: Cx,
+  syms: VarSym[],
+  inits: (Expr | undefined)[],
+  env: Env,
+  out: TStmt[],
+): Env {
+  for (let i = 0; i < inits.length; i++) {
+    const value = inits[i];
+    const incoming = syms[i];
+    if (value === undefined || incoming === undefined) continue;
+    const t = removeUndefined(incoming.declared);
+    const init = checkValue(cx, value, env, t);
+    checkAssignable(cx, value.pos, init.ty, t);
+    if (!hasMember(incoming.declared, "undef")) continue;
+    const sym = newVarSym(cx, incoming.name, false, false, incoming.declPos);
+    sym.declared = t;
+    sym.ready = true;
+    const rep = repOfType(t);
+    const arg: Checked = { e: { k: "var", sym: incoming }, ty: t, rep: repOfType(incoming.declared) };
+    out.push({
+      k: "decl",
+      sym: sym,
+      init: {
+        k: "cond",
+        cond: { k: "isundef", e: { k: "var", sym: incoming } },
+        then: coerceTo(init, t),
+        els: coerce(arg, rep),
+        rep: rep,
+      },
+    });
+    setVar(env, sym, t);
+    cx.scope.names.set(incoming.name, { k: "var", sym: sym });
+  }
+  return env;
 }
 
 export function checkFunctionEnd(

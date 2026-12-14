@@ -112,6 +112,9 @@ export const CHAIN_BASE = "?.";
 export interface ArrowParam {
   name: string;
   type: TypeNode | undefined;
+  optional: boolean;
+  rest: boolean;
+  init: Expr | undefined;
   pos: number;
 }
 
@@ -131,10 +134,15 @@ export interface VarList {
   decls: VarDecl[];
 }
 
+// optional is true for a parameter marked with '?'. A caller can also omit the argument of a parameter
+// with a default value (init) that no required parameter follows. rest is true for the last parameter
+// when it is marked with '...'.
 export interface Param {
   name: string;
   type: TypeNode;
   optional: boolean;
+  rest: boolean;
+  init: Expr | undefined;
   pos: number;
 }
 
@@ -172,6 +180,7 @@ export interface ClassField {
   pos: number;
 }
 
+// overloads are the overload signatures that precede the method's implementation.
 export interface Method {
   kind: "method" | "get" | "set";
   name: string;
@@ -180,7 +189,15 @@ export interface Method {
   params: Param[];
   ret: TypeNode;
   body: Stmt[];
+  overloads: Signature[];
   override: boolean;
+  pos: number;
+}
+
+export interface Signature {
+  typeParams: TypeParam[];
+  params: Param[];
+  ret: TypeNode;
   pos: number;
 }
 

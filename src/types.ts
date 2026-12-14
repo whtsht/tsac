@@ -7,7 +7,7 @@ export type Member =
   | { k: "arr"; elem: Type }
   | { k: "map"; key: Type; value: Type }
   | { k: "obj"; obj: ObjType }
-  | { k: "fn"; params: FnParam[]; ret: Type | undefined }
+  | { k: "fn"; params: FnParam[]; rest: boolean; ret: Type | undefined }
   | { k: "null" }
   | { k: "undef" }
   | { k: "unknown" }
@@ -34,9 +34,12 @@ export interface TypeParamInfo {
 
 export type Type = Member[];
 
+// The type of an optional parameter includes undefined. When a function type's rest is true, its last
+// parameter is a rest parameter of an array type, which is optional.
 export interface FnParam {
   name: string;
   type: Type;
+  optional: boolean;
 }
 
 interface Prop {
@@ -361,11 +364,13 @@ function memberEquals(a: Member, b: Member): boolean {
 }
 
 function fnEquals(a: Member & { k: "fn" }, b: Member & { k: "fn" }): boolean {
-  if (a.params.length !== b.params.length) return false;
+  if (a.params.length !== b.params.length || a.rest !== b.rest) return false;
   for (let i = 0; i < a.params.length; i++) {
     const p = a.params[i];
     const q = b.params[i];
-    if (p === undefined || q === undefined || !typeEquals(p.type, q.type)) return false;
+    if (p === undefined || q === undefined || p.optional !== q.optional || !typeEquals(p.type, q.type)) {
+      return false;
+    }
   }
   const r = a.ret;
   const t = b.ret;
@@ -471,6 +476,14 @@ export function hasMember(t: Type, k: MemberKind): boolean {
     if (m.k === k) return true;
   }
   return false;
+}
+
+export function removeUndefined(t: Type): Type {
+  const out: Member[] = [];
+  for (const m of t) {
+    if (m.k !== "undef") out.push(m);
+  }
+  return out;
 }
 
 export function removeNullish(t: Type): Type {
@@ -749,7 +762,12 @@ function fnToString(m: Member & { k: "fn" }): string {
 
 function paramsToString(m: Member & { k: "fn" }): string {
   const params: string[] = [];
-  for (const p of m.params) params.push(p.name + ": " + typeToString(p.type));
+  for (let i = 0; i < m.params.length; i++) {
+    const p = m.params[i];
+    if (p === undefined) break;
+    const rest = m.rest && i === m.params.length - 1;
+    params.push((rest ? "..." : "") + p.name + (p.optional && !rest ? "?: " : ": ") + typeToString(p.type));
+  }
   return params.join(", ");
 }
 

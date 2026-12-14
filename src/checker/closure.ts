@@ -8,6 +8,8 @@ import {
   Type,
   typeEquals,
   typeToString,
+  UNDEFINED,
+  union,
   UNKNOWN,
   widen,
 } from "../types.ts";
@@ -27,11 +29,12 @@ import {
   Scope,
 } from "./context.ts";
 import { assignedKeys, invalidateAll, newEnv, varType } from "./env.ts";
+import { packRest } from "./call.ts";
 import { checkExpr, checkValue } from "./expr.ts";
 import { checkThis } from "./class.ts";
 import { isConstantSym, newVarSym, predeclare } from "./names.ts";
-import { checkAssignable, invarianceNote, resolveType } from "./resolve.ts";
-import { checkFunctionEnd, checkStmt } from "./stmt.ts";
+import { checkAssignable, checkRestType, invarianceNote, resolveType } from "./resolve.ts";
+import { bindDefaults, checkFunctionEnd, checkStmt, declareNestedFunctions } from "./stmt.ts";
 
 export function onlyFn(t: Type): FnMember | undefined {
   const only = t[0];
@@ -65,6 +68,8 @@ export function checkArrow(
   const syms: VarSym[] = [];
   const seen: string[] = [];
   let matches = context !== undefined && e.params.length <= context.params.length;
+  const contextRest = context !== undefined && context.rest ? context.params.length - 1 : -1;
+  let rest = false;
   for (let i = 0; i < e.params.length; i++) {
     const p = e.params[i];
     if (p === undefined) break;
@@ -72,17 +77,34 @@ export function checkArrow(
     seen.push(p.name);
     const given = context === undefined ? undefined : context.params[i];
     let ty: Type = UNKNOWN;
-    if (p.type !== undefined) ty = resolveType(cx, p.type);
-    else if (given !== undefined) ty = given.type;
-    else report(cx, p.pos, "Parameter '" + p.name + "' implicitly has an 'any' type.");
-    if (given === undefined || !typeEquals(ty, given.type)) matches = false;
-    params.push({ name: p.name, type: ty });
+    if (p.type !== undefined) {
+      ty = resolveType(cx, p.type);
+      if (p.rest) checkRestType(cx, ty, p.pos);
+      if (p.optional || p.init !== undefined) ty = union(ty, UNDEFINED);
+    } else if (given !== undefined) {
+      ty = p.optional ? union(given.type, UNDEFINED) : given.type;
+    } else if (p.init !== undefined) {
+      report(cx, p.pos, "parameter '" + p.name + "' needs a type annotation or an expected function type");
+    } else {
+      report(cx, p.pos, "Parameter '" + p.name + "' implicitly has an 'any' type.");
+    }
+    if (given === undefined || !typeEquals(ty, given.type) || p.rest !== (i === contextRest)) matches = false;
+    params.push({ name: p.name, type: ty, optional: p.optional || p.rest || p.init !== undefined });
+    if (!p.optional && !p.rest && p.init === undefined) {
+      for (const q of params) q.optional = false;
+    }
+    rest = p.rest;
     const sym = newVarSym(cx, p.name, false, false, p.pos);
     sym.declared = ty;
     sym.ready = true;
     syms.push(sym);
   }
   if (context !== undefined && matches) {
+    for (let i = 0; i < params.length; i++) {
+      const p = params[i];
+      const given = context.params[i];
+      if (p !== undefined && given !== undefined) p.optional = given.optional;
+    }
     for (let i = e.params.length; i < context.params.length; i++) {
       const p = context.params[i];
       if (p === undefined) break;
@@ -92,6 +114,7 @@ export function checkArrow(
       sym.ready = true;
       syms.push(sym);
     }
+    rest = context.rest;
   }
   let ret: Type | undefined = undefined;
   let inferred = false;
@@ -116,7 +139,9 @@ export function checkArrow(
   const fn: FuncSym = {
     name: "(arrow function)",
     params: syms,
-    required: syms.length,
+    required: requiredCount(params),
+    rest: rest,
+    overloads: [],
     ret: ret,
     cname: "arrow" + n,
     vslot: undefined,
@@ -138,11 +163,15 @@ export function checkArrow(
   const body: TStmt[] = [];
   let inner = newEnv();
   assignedKeys(env, inner);
+  const inits: (Expr | undefined)[] = [];
+  for (const p of e.params) inits.push(p.init);
+  inner = bindDefaults(cx, syms, inits, inner, body);
   const stmts = e.body;
   const value = e.expr;
   if (stmts !== undefined) {
     if (untyped) cx.dry += 1;
     predeclare(cx, scope, stmts, false);
+    declareNestedFunctions(cx, stmts, body);
     for (const s of stmts) inner = checkStmt(cx, s, inner, body);
     checkFunctionEnd(cx, inner, stmts, ret, e.pos, body);
     if (untyped) cx.dry -= 1;
@@ -169,9 +198,18 @@ export function checkArrow(
   if (untyped) return errorResult();
   return {
     e: { k: "closure", fn: fn, caps: ctx.values, body: body, stack: false },
-    ty: [{ k: "fn", params: params, ret: ret }],
+    ty: [{ k: "fn", params: params, rest: rest, ret: ret }],
     rep: "fn",
   };
+}
+
+function requiredCount(params: FnParam[]): number {
+  let n = 0;
+  for (const p of params) {
+    if (p.optional) break;
+    n += 1;
+  }
+  return n;
 }
 
 export function captureVar(cx: Cx, b: Binding & { k: "var" }, crossed: number): Binding {
@@ -242,7 +280,7 @@ function invokeError(t: Type): string | undefined {
   return undefined;
 }
 
-export function checkFnCall(cx: Cx, f: Checked, args: Expr[], pos: number, env: Env): Checked {
+export function checkFnCall(cx: Cx, f: Checked, given: Expr[], pos: number, env: Env): Checked {
   const ft = onlyFn(removeNullish(f.ty));
   if (ft === undefined) {
     report(cx, pos, "This expression is not callable.");
@@ -253,12 +291,18 @@ export function checkFnCall(cx: Cx, f: Checked, args: Expr[], pos: number, env: 
     report(cx, pos, nullish);
     return errorResult();
   }
-  if (!arityOk(cx, pos, args.length, ft.params.length, ft.params.length)) return errorResult();
+  const required = requiredCount(ft.params);
+  const args = ft.rest ? packRest(cx, given, ft.params.length, required, pos) : given;
+  if (args === undefined || !arityOk(cx, pos, args.length, required, ft.params.length)) return errorResult();
   const out: TExpr[] = [];
-  for (let i = 0; i < args.length; i++) {
+  for (let i = 0; i < ft.params.length; i++) {
     const a = args[i];
     const p = ft.params[i];
-    if (a === undefined || p === undefined) break;
+    if (p === undefined) break;
+    if (a === undefined) {
+      out.push(coerceTo({ e: { k: "undef" }, ty: UNDEFINED, rep: "val" }, p.type));
+      continue;
+    }
     const r = checkValue(cx, a, env, p.type);
     if (!failed(r) && !assignable(r.ty, p.type)) {
       report(

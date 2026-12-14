@@ -39,6 +39,7 @@ import { invalidateCall } from "./env.ts";
 import { checkBinding } from "./expr.ts";
 import { isImported, lookup, namespaceMember, newVarSym } from "./names.ts";
 import {
+  checkRestType,
   declareTypeParams,
   layoutOf,
   mentionsParam,
@@ -66,24 +67,28 @@ export function newFuncSym(
     sym.declared = self;
     sym.ready = true;
     syms.push(sym);
-    required += 1;
+    required = 1;
   }
   for (const p of params) {
     if (seen.includes(p.name)) report(cx, p.pos, "Duplicate identifier '" + p.name + "'.");
     seen.push(p.name);
     const sym = newVarSym(cx, p.name, false, false, p.pos);
     const declared = resolveType(cx, p.type);
-    sym.declared = p.optional ? union(declared, UNDEFINED) : declared;
+    if (p.rest) checkRestType(cx, declared, p.pos);
+    sym.declared = p.optional || p.init !== undefined ? union(declared, UNDEFINED) : declared;
     sym.ready = true;
     syms.push(sym);
-    if (!p.optional) required += 1;
+    if (!p.optional && !p.rest && p.init === undefined) required = syms.length;
   }
+  const last = params[params.length - 1];
   let out: Type | undefined = undefined;
   if (ret !== undefined && !(ret.kind === "TPrim" && ret.name === "void")) out = resolveType(cx, ret);
   return {
     name: name,
     params: syms,
     required: required,
+    rest: last !== undefined && last.rest,
+    overloads: [],
     ret: out,
     cname: cname,
     vslot: undefined,
@@ -114,6 +119,7 @@ function ctorSym(
     fn.params.push(sym);
   }
   fn.required = init.required;
+  fn.rest = init.rest;
   return fn;
 }
 
@@ -184,6 +190,7 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
     const fn = newFuncSym(cx, gf.name, f.params, f.ret, prefix + memberCName(f), self, f.pos);
     cx.typeParams = bindings;
     fn.typeParams = own;
+    fn.overloads = declareOverloads(cx, f, fn, self, bindings, false);
     methods.set(key, fn);
     if (!concrete) {
       fn.vslot = gf.vslot;
@@ -247,6 +254,7 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
     if (ctor !== undefined && decl !== undefined) {
       cx.instanceBodies.push({
         fn: ctor,
+        params: decl.params,
         body: ctorBody(g.decl, decl, ctor),
         pos: decl.pos,
         bindings: bindings,
@@ -260,6 +268,7 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
       if (fn === undefined || fn.typeParams.length > 0) continue;
       cx.instanceBodies.push({
         fn: fn,
+        params: f.params,
         body: f.body,
         pos: f.pos,
         bindings: bindings,
@@ -272,6 +281,52 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
   cx.mod = savedMod;
   cx.typeParams = savedParams;
   return cls;
+}
+
+// Declares the overload signatures of a method. Besides the compatibility that tsc checks
+// (isImplementationCompatibleWithOverload), zelk requires that each parameter type of the implementation
+// accepts the signature's, so that a call converts each argument to the implementation's parameter type
+// without a run-time check.
+function declareOverloads(
+  cx: Cx,
+  m: Method,
+  impl: FuncSym,
+  self: Type,
+  scope: Map<string, Type>,
+  check: boolean,
+): FuncSym[] {
+  const out: FuncSym[] = [];
+  for (const s of m.overloads) {
+    if (m.typeParams.length > 0) {
+      report(cx, s.pos, "overload signatures of generic methods are not supported yet");
+      continue;
+    }
+    const own = declareTypeParams(cx, s.typeParams, scope);
+    const sig = newFuncSym(cx, impl.name, s.params, s.ret, impl.cname, self, s.pos);
+    cx.typeParams = scope;
+    sig.typeParams = own;
+    if (check && !overloadCompatible(sig, impl)) {
+      report(cx, s.pos, "This overload signature is not compatible with its implementation signature.");
+    }
+    out.push(sig);
+  }
+  return out;
+}
+
+function overloadCompatible(sig: FuncSym, impl: FuncSym): boolean {
+  if (sig.rest !== impl.rest || sig.required < impl.required) return false;
+  if (sig.rest ? sig.params.length !== impl.params.length : sig.params.length > impl.params.length) {
+    return false;
+  }
+  for (let i = 1; i < sig.params.length; i++) {
+    const p = sig.params[i];
+    const q = impl.params[i];
+    if (p === undefined || q === undefined || !assignable(p.declared, q.declared)) return false;
+  }
+  const r = sig.ret;
+  const s = impl.ret;
+  if (r === undefined) return true;
+  return s !== undefined && (assignable(r, s) || assignable(s, r));
 }
 
 function genericSrc(
@@ -323,6 +378,7 @@ export function instantiateFn(cx: Cx, fn: FuncSym, map: Map<number, Type>): Func
   for (const a of args) names.push(typeToString(a));
   cx.instanceBodies.push({
     fn: inst,
+    params: src.params,
     body: src.body,
     pos: src.pos,
     bindings: bindings,
@@ -406,6 +462,7 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
     const fn = newFuncSym(cx, c.name + "." + f.name, f.params, f.ret, cname + memberCName(f), self, f.pos);
     cx.typeParams = classScope;
     fn.typeParams = own;
+    fn.overloads = declareOverloads(cx, f, fn, self, classScope, true);
     methods.set(key, fn);
     const overridden = base === undefined ? undefined : findMethod(base, key);
     if (base !== undefined) checkOverrideKind(cx, c, f, base);
@@ -455,6 +512,8 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
       );
       continue;
     }
+    const sig = f.overloads[0];
+    if (sig !== undefined) report(cx, sig.pos, "overload signatures of static methods are not supported yet");
     const own = declareTypeParams(cx, f.typeParams, new Map());
     const fn = newFuncSym(
       cx,
@@ -566,8 +625,11 @@ function memberType(cls: ClassSym, key: string): Type | undefined {
   }
   if (key.slice(0, 4) === "get ") return fn.ret === undefined ? UNDEFINED : fn.ret;
   const params: FnParam[] = [];
-  for (const v of fn.params.slice(1)) params.push({ name: v.name, type: v.declared });
-  return [{ k: "fn", params: params, ret: fn.ret }];
+  for (let i = 1; i < fn.params.length; i++) {
+    const v = fn.params[i];
+    if (v !== undefined) params.push({ name: v.name, type: v.declared, optional: i >= fn.required });
+  }
+  return [{ k: "fn", params: params, rest: fn.rest, ret: fn.ret }];
 }
 
 function checkToString(cx: Cx, fn: FuncSym, typeParams: number, pos: number): void {
@@ -1043,7 +1105,10 @@ export function checkSuperCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): TE
   if (init === undefined) {
     if (!arityOk(cx, e.pos, e.args.length, 0, 0)) return undefined;
   } else {
-    const args = checkCallArgs(cx, e.args, e.pos, env, init.params.slice(1), init.required - 1);
+    // The constructor that the parser added passes its rest parameter's array on as it is.
+    const ctor = c.decl.ctor;
+    const packs = init.rest && (ctor === undefined || !ctor.synthesized);
+    const args = checkCallArgs(cx, e.args, e.pos, env, init.params.slice(1), init.required - 1, packs);
     if (args === undefined) return undefined;
     const self = lookup(cx, "this");
     if (self === undefined || self.k !== "var") return undefined;
@@ -1198,7 +1263,16 @@ export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, generic: ClassS
   let inferred = false;
   const gi = generic.init;
   if (e.typeArgs === undefined && generic.typeParams.length > 0 && gi !== undefined) {
-    const r = inferCall(cx, generic.typeParams, e.args, e.pos, env, gi.params.slice(1), gi.required - 1);
+    const r = inferCall(
+      cx,
+      generic.typeParams,
+      e.args,
+      e.pos,
+      env,
+      gi.params.slice(1),
+      gi.required - 1,
+      gi.rest,
+    );
     if (r === undefined) return errorResult();
     const inst = classOf(cx, substitute(cx, [{ k: "obj", obj: generic.obj }], r.map, e.pos));
     if (inst === undefined) return errorResult();
@@ -1216,7 +1290,7 @@ export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, generic: ClassS
   } else if (ctor === undefined) {
     if (!arityOk(cx, e.pos, e.args.length, 0, 0)) return errorResult();
   } else {
-    const checked = checkCallArgs(cx, e.args, e.pos, env, ctor.params.slice(1), ctor.required - 1);
+    const checked = checkCallArgs(cx, e.args, e.pos, env, ctor.params.slice(1), ctor.required - 1, ctor.rest);
     if (checked === undefined) return errorResult();
     args = checked;
     recordCall(cx, ctor, e.pos);

@@ -323,7 +323,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
           checkExpr(cx, e.value, env, false);
           return errorResult();
         }
-        const args = checkCallArgs(cx, [e.value], e.value.pos, env, tgt.fn.params.slice(1), 1);
+        const args = checkCallArgs(cx, [e.value], e.value.pos, env, tgt.fn.params.slice(1), 1, tgt.fn.rest);
         if (args === undefined) return errorResult();
         invalidateCall(cx, env, tgt.fn);
         const call: TExpr = {
@@ -482,7 +482,7 @@ function derivedIn(o: ObjType, t: Type): boolean {
   return false;
 }
 
-function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
+export function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
   const rejected: Checked = { e: { k: "num", v: 0 }, ty: target, rep: repOfType(target) };
   if (failed(r)) return rejected;
   if (mentionsObject(r.ty) || mentionsObject(target)) {

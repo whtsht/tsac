@@ -40,6 +40,7 @@ export interface GenericSrc {
 
 interface InstanceBody {
   fn: FuncSym;
+  params: Param[];
   body: Stmt[];
   pos: number;
   bindings: Map<string, Type>;

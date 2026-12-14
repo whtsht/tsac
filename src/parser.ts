@@ -19,6 +19,7 @@ import {
   Program,
   PropInit,
   PropSig,
+  Signature,
   StaticProp,
   Stmt,
   SwitchClause,
@@ -221,6 +222,7 @@ function parsePrimaryType(st: ParseState): TypeNode {
   const t = cur(st);
   if (t.kind === "punct" && t.text === "(" && isArrowAhead(st)) {
     const params = parseParams(st);
+    rejectInitializers(st, params);
     expectPunct(st, "=>");
     return { kind: "TFunc", params: params, ret: parseType(st), pos: t.pos };
   }
@@ -370,6 +372,7 @@ function parseObjectType(st: ParseState): TypeNode {
       }
       if (st.failed) break;
       const params = parseParams(st);
+      rejectInitializers(st, params);
       if (!st.failed && !isPunct(st, ":")) {
         err(
           st,
@@ -522,23 +525,33 @@ function parseArrow(st: ParseState): Expr {
   const pos = cur(st).pos;
   const params: ArrowParam[] = [];
   if (!isPunct(st, "(")) {
-    params.push({ name: bindingName(st), type: undefined, pos: pos });
+    params.push({
+      name: bindingName(st),
+      type: undefined,
+      optional: false,
+      rest: false,
+      init: undefined,
+      pos: pos,
+    });
   } else {
     st.i += 1;
+    let sawOptional = false;
     while (!st.failed && !isPunct(st, ")")) {
       const ppos = cur(st).pos;
-      if (isPunct(st, "...")) err(st, ppos, "rest parameters are not supported");
+      const rest = parseRestMark(st);
       const name = bindingName(st);
-      if (!st.failed && isPunct(st, "?")) {
-        err(st, cur(st).pos, "optional parameters of arrow functions are not supported");
-      }
+      const optional = parseOptionalMark(st, rest);
       let type: TypeNode | undefined = undefined;
       if (!st.failed && isPunct(st, ":")) {
         st.i += 1;
         type = parseType(st);
       }
-      if (!st.failed && isPunct(st, "=")) err(st, cur(st).pos, "default parameter values are not supported");
-      params.push({ name: name, type: type, pos: ppos });
+      const init = parseDefault(st, optional, rest);
+      sawOptional = checkParamOrder(st, sawOptional, optional, rest || init !== undefined, ppos);
+      params.push({ name: name, type: type, optional: optional, rest: rest, init: init, pos: ppos });
+      if (rest && !st.failed && !isPunct(st, ")")) {
+        err(st, ppos, "A rest parameter must be last in a parameter list.");
+      }
       if (!isPunct(st, ")")) expectPunct(st, ",");
     }
     expectPunct(st, ")");
@@ -1007,15 +1020,81 @@ function parseSubStatement(st: ParseState): Stmt {
 function parseBlock(st: ParseState): Stmt[] {
   expectPunct(st, "{");
   const body: Stmt[] = [];
+  const starts: number[] = [];
   while (!st.failed && !isPunct(st, "}")) {
     if (cur(st).kind === "eof") {
       err(st, cur(st).pos, "expected '}'");
       break;
     }
+    const start = st.i;
+    const before = body.length;
     parseStatementInto(st, false, body);
+    // A declaration of several variables is several statements; the first one spans its tokens.
+    for (let k = before; k < body.length; k++) starts.push(k === before ? start : st.i);
   }
+  starts.push(st.i);
   expectPunct(st, "}");
-  return body;
+  return hoistFunctions(st, body, starts);
+}
+
+// ECMA-262 creates the functions that a block declares when the block is entered
+// (BlockDeclarationInstantiation), so a statement can call a function declared after it. zelk creates
+// each function right before the first statement of the block that mentions its name, after the
+// variables that the statements before declare. A function that another function mentions is created
+// no later than that function. The token range of statement i is starts[i] to starts[i + 1].
+function hoistFunctions(st: ParseState, body: Stmt[], starts: number[]): Stmt[] {
+  const funcs: FuncDecl[] = [];
+  const own: number[] = [];
+  const at: (number | undefined)[] = [];
+  for (let i = 0; i < body.length; i++) {
+    const f = body[i];
+    if (f === undefined || f.kind !== "FuncDecl") continue;
+    if (mentions(st, starts, i, "this")) {
+      err(st, f.pos, "'this' implicitly has type 'any' because it does not have a type annotation.");
+    }
+    let first = i;
+    for (let j = 0; j < i && first === i; j++) {
+      const s = body[j];
+      if (s !== undefined && s.kind !== "FuncDecl" && mentions(st, starts, j, f.name)) first = j;
+    }
+    funcs.push(f);
+    own.push(i);
+    at.push(first);
+  }
+  if (funcs.length === 0) return body;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (let a = 0; a < funcs.length; a++) {
+      for (let b = 0; b < funcs.length; b++) {
+        const g = funcs[b];
+        const atA = at[a] ?? 0;
+        if (g !== undefined && atA < (at[b] ?? 0) && mentions(st, starts, own[a] ?? 0, g.name)) {
+          at[b] = atA;
+          changed = true;
+        }
+      }
+    }
+  }
+  const out: Stmt[] = [];
+  for (let i = 0; i < body.length; i++) {
+    for (let a = 0; a < funcs.length; a++) {
+      const f = funcs[a];
+      if (f !== undefined && at[a] === i) out.push(f);
+    }
+    const s = body[i];
+    if (s !== undefined && s.kind !== "FuncDecl") out.push(s);
+  }
+  return out;
+}
+
+function mentions(st: ParseState, starts: number[], i: number, name: string): boolean {
+  const end = starts[i + 1] ?? 0;
+  for (let j = starts[i] ?? 0; j < end; j++) {
+    const t = st.toks[j];
+    if (t !== undefined && t.kind === "ident" && t.text === name) return true;
+  }
+  return false;
 }
 
 function skipBlock(st: ParseState): number {
@@ -1089,26 +1168,72 @@ function parseParams(st: ParseState): Param[] {
   let sawOptional = false;
   while (!st.failed && !isPunct(st, ")")) {
     const ppos = cur(st).pos;
-    if (isPunct(st, "...")) err(st, ppos, "rest parameters are not supported");
+    const rest = parseRestMark(st);
     const pname = bindingName(st);
-    const optional = !st.failed && isPunct(st, "?");
-    if (optional) {
-      st.i += 1;
-      sawOptional = true;
-    } else if (!st.failed && sawOptional) {
-      err(st, ppos, "A required parameter cannot follow an optional parameter.");
-    }
+    const optional = parseOptionalMark(st, rest);
     if (!st.failed && !isPunct(st, ":")) {
       err(st, cur(st).pos, "parameter '" + pname + "' needs a type annotation");
     }
     expectPunct(st, ":");
     const ptype = parseType(st);
-    if (!st.failed && isPunct(st, "=")) err(st, cur(st).pos, "default parameter values are not supported");
-    params.push({ name: pname, type: ptype, optional: optional, pos: ppos });
+    const init = parseDefault(st, optional, rest);
+    sawOptional = checkParamOrder(st, sawOptional, optional, rest || init !== undefined, ppos);
+    params.push({ name: pname, type: ptype, optional: optional, rest: rest, init: init, pos: ppos });
+    if (rest && !st.failed && !isPunct(st, ")")) {
+      err(st, ppos, "A rest parameter must be last in a parameter list.");
+    }
     if (!isPunct(st, ")")) expectPunct(st, ",");
   }
   expectPunct(st, ")");
   return params;
+}
+
+function rejectInitializers(st: ParseState, params: Param[]): void {
+  for (const p of params) {
+    const init = p.init;
+    if (init !== undefined) {
+      err(
+        st,
+        init.pos,
+        "A parameter initializer is only allowed in a function or constructor implementation.",
+      );
+    }
+  }
+}
+
+function parseRestMark(st: ParseState): boolean {
+  if (!isPunct(st, "...")) return false;
+  st.i += 1;
+  return true;
+}
+
+function parseOptionalMark(st: ParseState, rest: boolean): boolean {
+  if (st.failed || !isPunct(st, "?")) return false;
+  if (rest) err(st, cur(st).pos, "A rest parameter cannot be optional.");
+  st.i += 1;
+  return true;
+}
+
+// Returns whether a parameter marked with '?' has been seen, including this one.
+function checkParamOrder(
+  st: ParseState,
+  sawOptional: boolean,
+  optional: boolean,
+  hasDefault: boolean,
+  pos: number,
+): boolean {
+  if (!st.failed && sawOptional && !optional && !hasDefault) {
+    err(st, pos, "A required parameter cannot follow an optional parameter.");
+  }
+  return sawOptional || optional;
+}
+
+function parseDefault(st: ParseState, optional: boolean, rest: boolean): Expr | undefined {
+  if (st.failed || !isPunct(st, "=")) return undefined;
+  if (optional) err(st, cur(st).pos, "Parameter cannot have question mark and initializer.");
+  if (rest) err(st, cur(st).pos, "A rest parameter cannot have an initializer.");
+  st.i += 1;
+  return parseAssign(st);
 }
 
 function parseFunctionBody(st: ParseState): Stmt[] {
@@ -1265,8 +1390,14 @@ function parseClassRest(st: ParseState, name: string, pos: number): ClassDecl {
   const statics: Method[] = [];
   const staticProps: StaticProp[] = [];
   let ctor: Constructor | undefined = undefined;
+  let overloads: Signature[] = [];
+  let overloadName = "";
+  let overloadStatic = false;
+  let afterSignature = false;
   st.inClass = true;
   while (!st.failed && !isPunct(st, "}")) {
+    missingImplementation(st, overloads, afterSignature);
+    afterSignature = false;
     if (isPunct(st, ";")) {
       st.i += 1;
       continue;
@@ -1337,6 +1468,17 @@ function parseClassRest(st: ParseState, name: string, pos: number): ClassDecl {
         expectPunct(st, ":");
         ret = parseType(st);
       }
+      const sig: Signature = { typeParams: methodTypeParams, params: params, ret: ret, pos: m.pos };
+      missingImplementation(st, overloads, overloadName === m.text && overloadStatic === isStatic);
+      if (kind === "method" && !st.failed && !isPunct(st, "{")) {
+        rejectInitializers(st, params);
+        expectSemicolon(st);
+        overloads.push(sig);
+        overloadName = m.text;
+        overloadStatic = isStatic;
+        afterSignature = true;
+        continue;
+      }
       const method: Method = {
         kind: kind,
         name: m.text,
@@ -1345,9 +1487,11 @@ function parseClassRest(st: ParseState, name: string, pos: number): ClassDecl {
         params: params,
         ret: ret,
         body: parseFunctionBody(st),
+        overloads: overloads,
         override: isOverride,
         pos: m.pos,
       };
+      overloads = [];
       if (isStatic) statics.push(method);
       else methods.push(method);
       continue;
@@ -1424,6 +1568,7 @@ function parseClassRest(st: ParseState, name: string, pos: number): ClassDecl {
       pos: m.pos,
     });
   }
+  missingImplementation(st, overloads, false);
   st.inClass = false;
   expectPunct(st, "}");
   let initialized = false;
@@ -1447,6 +1592,14 @@ function parseClassRest(st: ParseState, name: string, pos: number): ClassDecl {
   };
 }
 
+// The implementation of a method must immediately follow its overload signatures.
+function missingImplementation(st: ParseState, overloads: Signature[], follows: boolean): void {
+  const first = overloads[0];
+  if (first !== undefined && !follows) {
+    err(st, first.pos, "Function implementation is missing or not immediately following the declaration.");
+  }
+}
+
 // The type of a property without a type annotation, from its initializer, as TypeScript's
 // --isolatedDeclarations infers it: a literal gives its widened primitive type and an arrow function
 // with annotated parameters and return type gives its function type.
@@ -1460,7 +1613,14 @@ function typeOfInitializer(init: Expr | undefined): TypeNode | undefined {
   const params: Param[] = [];
   for (const p of init.params) {
     if (p.type === undefined) return undefined;
-    params.push({ name: p.name, type: p.type, optional: false, pos: p.pos });
+    params.push({
+      name: p.name,
+      type: p.type,
+      optional: p.optional || p.init !== undefined,
+      rest: p.rest,
+      init: undefined,
+      pos: p.pos,
+    });
   }
   return { kind: "TFunc", params: params, ret: init.ret, pos: pos };
 }
@@ -1681,16 +1841,7 @@ function parseStatement(st: ParseState, topLevel: boolean): Stmt {
       if (!topLevel) return rejectStmt(st, t.pos, "class declarations are only allowed at the top level");
       return parseClass(st);
     }
-    if (k === "function") {
-      if (!topLevel) {
-        return rejectStmt(
-          st,
-          t.pos,
-          "function declarations are only allowed at the top level (closures are not supported)",
-        );
-      }
-      return parseFunction(st);
-    }
+    if (k === "function") return parseFunction(st);
     if (k === "const" && next(st).kind === "ident" && next(st).text === "enum") {
       return rejectStmt(st, t.pos, "unsupported syntax: const enum");
     }

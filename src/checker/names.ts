@@ -137,12 +137,13 @@ export function predeclare(cx: Cx, scope: Scope, stmts: Stmt[], isTopLevel: bool
       }
       continue;
     }
-    if (s.kind !== "VarDecl") continue;
+    const nested = s.kind === "FuncDecl" && !isTopLevel;
+    if (s.kind !== "VarDecl" && !nested) continue;
     if (scope.names.has(s.name)) {
       report(cx, s.pos, "Cannot redeclare block-scoped variable '" + s.name + "'.");
       continue;
     }
-    const sym = newVarSym(cx, s.name, s.decl === "const", isTopLevel, s.pos);
+    const sym = newVarSym(cx, s.name, s.kind === "VarDecl" && s.decl === "const", isTopLevel, s.pos);
     scope.names.set(s.name, { k: "var", sym: sym });
     if (isTopLevel) cx.topOrder.set(sym.id, cx.topOrder.size);
   }

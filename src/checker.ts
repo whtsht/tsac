@@ -25,7 +25,7 @@ import {
   typeParamScope,
 } from "./checker/resolve.ts";
 import { checkIntrinsic } from "./checker/intrinsics.ts";
-import { bindDefaults, checkFunctionEnd, checkStmt } from "./checker/stmt.ts";
+import { bindDefaults, checkFunctionEnd, checkStmt, declareNestedFunctions } from "./checker/stmt.ts";
 
 function declareFunction(cx: Cx, top: Scope, f: FuncDecl, cname: string): void {
   if (top.names.has(f.name)) {
@@ -125,6 +125,7 @@ function checkBody(
   for (const p of params) inits.push(p.init);
   let env = bindDefaults(cx, fn.params.slice(fn.params.length - params.length), inits, newEnv(), body);
   predeclare(cx, scope, stmts, false);
+  declareNestedFunctions(cx, stmts, body);
   let supers = 0;
   for (const s of stmts) {
     const call = cx.ctor === undefined ? undefined : superCallOf(s);

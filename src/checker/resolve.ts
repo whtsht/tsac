@@ -611,11 +611,15 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
       const type = resolveTypeNode(cx, p.type);
       if (p.rest) checkRestType(cx, type, p.pos);
       rest = p.rest;
+      const optional = p.optional || p.init !== undefined;
       params.push({
         name: p.name,
-        type: p.optional ? union(type, UNDEFINED) : type,
-        optional: p.optional || p.rest,
+        type: optional ? union(type, UNDEFINED) : type,
+        optional: optional || p.rest,
       });
+      if (!optional && !p.rest) {
+        for (const q of params) q.optional = false;
+      }
     }
     const r = t.ret;
     const ret = r.kind === "TPrim" && r.name === "void" ? undefined : resolveTypeNode(cx, r);

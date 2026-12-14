@@ -917,15 +917,78 @@ function parseSubStatement(st: ParseState): Stmt {
 function parseBlock(st: ParseState): Stmt[] {
   expectPunct(st, "{");
   const body: Stmt[] = [];
+  const starts: number[] = [];
   while (!st.failed && !isPunct(st, "}")) {
     if (cur(st).kind === "eof") {
       err(st, cur(st).pos, "expected '}'");
       break;
     }
+    starts.push(st.i);
     body.push(parseStatement(st, false));
   }
+  starts.push(st.i);
   expectPunct(st, "}");
-  return body;
+  return hoistFunctions(st, body, starts);
+}
+
+// ECMA-262 creates the functions that a block declares when the block is entered
+// (BlockDeclarationInstantiation), so a statement can call a function declared after it. zelk creates
+// each function right before the first statement of the block that mentions its name, after the
+// variables that the statements before declare. A function that another function mentions is created
+// no later than that function. The token range of statement i is starts[i] to starts[i + 1].
+function hoistFunctions(st: ParseState, body: Stmt[], starts: number[]): Stmt[] {
+  const funcs: FuncDecl[] = [];
+  const own: number[] = [];
+  const at: (number | undefined)[] = [];
+  for (let i = 0; i < body.length; i++) {
+    const f = body[i];
+    if (f === undefined || f.kind !== "FuncDecl") continue;
+    if (mentions(st, starts, i, "this")) {
+      err(st, f.pos, "'this' implicitly has type 'any' because it does not have a type annotation.");
+    }
+    let first = i;
+    for (let j = 0; j < i && first === i; j++) {
+      const s = body[j];
+      if (s !== undefined && s.kind !== "FuncDecl" && mentions(st, starts, j, f.name)) first = j;
+    }
+    funcs.push(f);
+    own.push(i);
+    at.push(first);
+  }
+  if (funcs.length === 0) return body;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (let a = 0; a < funcs.length; a++) {
+      for (let b = 0; b < funcs.length; b++) {
+        const g = funcs[b];
+        const atA = at[a] ?? 0;
+        if (g !== undefined && atA < (at[b] ?? 0) && mentions(st, starts, own[a] ?? 0, g.name)) {
+          at[b] = atA;
+          changed = true;
+        }
+      }
+    }
+  }
+  const out: Stmt[] = [];
+  for (let i = 0; i < body.length; i++) {
+    for (let a = 0; a < funcs.length; a++) {
+      const f = funcs[a];
+      if (f !== undefined && at[a] === i) out.push(f);
+    }
+    const s = body[i];
+    if (s !== undefined && s.kind !== "FuncDecl") out.push(s);
+  }
+  return out;
+}
+
+function mentions(st: ParseState, starts: number[], i: number, name: string): boolean {
+  const end = starts[i + 1] ?? 0;
+  for (let j = starts[i] ?? 0; j < end; j++) {
+    const t = st.toks[j];
+    if (t !== undefined && t.kind === "ident" && t.text === name) return true;
+  }
+  return false;
 }
 
 function skipBlock(st: ParseState): number {
@@ -1426,16 +1489,7 @@ function parseStatement(st: ParseState, topLevel: boolean): Stmt {
       if (!topLevel) return rejectStmt(st, t.pos, "class declarations are only allowed at the top level");
       return parseClass(st);
     }
-    if (k === "function") {
-      if (!topLevel) {
-        return rejectStmt(
-          st,
-          t.pos,
-          "function declarations are only allowed at the top level (closures are not supported)",
-        );
-      }
-      return parseFunction(st);
-    }
+    if (k === "function") return parseFunction(st);
     if (k === "let" || k === "const") {
       if (k === "const" && next(st).kind === "ident" && next(st).text === "enum") {
         return rejectStmt(st, t.pos, "unsupported syntax: const enum");

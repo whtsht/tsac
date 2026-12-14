@@ -325,7 +325,6 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "function f(x): void {}",
       "function f(x: number) {}",
       "function f(x?: number, y: number): void {}",
-      "function f(): void { function g(): void {} }",
       "if (a) let x = 1;",
       "return 1;",
       "break;",

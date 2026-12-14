@@ -34,7 +34,7 @@ import { checkExpr, checkValue } from "./expr.ts";
 import { checkThis } from "./class.ts";
 import { isConstantSym, newVarSym, predeclare } from "./names.ts";
 import { checkAssignable, checkRestType, invarianceNote, resolveType } from "./resolve.ts";
-import { bindDefaults, checkFunctionEnd, checkStmt } from "./stmt.ts";
+import { bindDefaults, checkFunctionEnd, checkStmt, declareNestedFunctions } from "./stmt.ts";
 
 export function onlyFn(t: Type): FnMember | undefined {
   const only = t[0];
@@ -170,6 +170,7 @@ export function checkArrow(
   if (stmts !== undefined) {
     if (untyped) cx.dry += 1;
     predeclare(cx, scope, stmts, false);
+    declareNestedFunctions(cx, stmts, body);
     for (const s of stmts) inner = checkStmt(cx, s, inner, body);
     checkFunctionEnd(cx, inner, stmts, ret, e.pos, body);
     if (untyped) cx.dry -= 1;

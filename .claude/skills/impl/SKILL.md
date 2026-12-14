@@ -98,6 +98,16 @@ stage names, not your own reasoning. For an agent that takes a diff, save it wit
    program that the base compiler runs as Deno does, with a test for it, and start the agent again. Repeat
    until no program remains that the change caused. Post each program that the base compiler also runs wrongly
    as a new idea.
+4. **Protected files.** List the changes to the protected files that CLAUDE.md names, the changes to the
+   `// error:` / `// exit:` header of an existing test, and the removed tests:
+   `git diff --name-status <base> -- <protected paths>`,
+   `git diff --name-only --diff-filter=M -G '^// (error|exit):' <base> -- tests/run tests/throw tests/cast tests/reject`
+   and `git diff --name-only --diff-filter=D <base> -- tests/run tests/throw tests/cast tests/reject`, where
+   `<base>` is `$(git merge-base HEAD origin/main)`. When the list is empty, this stage ends. Otherwise save
+   the issue with `gh issue view <n> > out/review/issue.md`, and start `judge-protected` with the path of the
+   issue and the path of the diff. Restore each change that it judges not needed with
+   `git checkout <base> -- <path>`, run `deno task gate`, and commit. When the gate fails, stop. Name each
+   change that it judges needed, with its reason, in the `## Before merging` section of the description.
 
 ## Pull request
 
@@ -115,8 +125,8 @@ Fixes #<n>[, #<m>]. <One to three sentences: what was wrong and what changes.>
 <A table, and the `cdiff` summary in one line.>
 
 ## Before merging
-<Only what the owner must decide before merging, such as the order of merges. Leave the section out when
-there is nothing.>
+<Only what the owner must decide before merging, such as the order of merges and the changes to protected
+files. Leave the section out when there is nothing.>
 ```
 
 - For a bug, the table has one row per test: the path of the test, Deno's output, and tsac's output before and

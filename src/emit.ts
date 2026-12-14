@@ -850,15 +850,14 @@ function expr(st: EmitState, e: TExpr): string {
       const arrType = e.arrType === undefined ? "NULL" : cString(e.arrType);
       const target = cString(e.target);
       const cls = e.cls;
+      const rep = repOf(e.e);
       if (cls !== undefined) {
         const desc = "&tsac_class_" + classNumber(st, cls);
-        const rep = repOf(e.e);
         if (rep === "obj") return "tsac_check_obj(" + expr(st, e.e) + ", " + desc + ", " + target + ")";
         const checked = "tsac_check_instance(" + convert(expr(st, e.e), rep, "val") + ", " + mask + "u, " +
           arrType + ", " + desc + ", " + target + ")";
         return convert(checked, "val", rep);
       }
-      const rep = repOf(e.e);
       if (rep === "arr") return "tsac_check_arr(" + expr(st, e.e) + ", " + arrType + ", " + target + ")";
       if (isNullableRep(rep)) {
         return "((" + cType(rep) + ")tsac_check_nptr(" + expr(st, e.e) + ", " + pointerTag(baseRep(rep)) +

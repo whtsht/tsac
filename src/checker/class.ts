@@ -2,7 +2,6 @@ import { ClassDecl, Expr, Method, Param, Stmt, TypeNode } from "../ast.ts";
 import { ClassDesc, FuncSym, TExpr, VarSym } from "../tir.ts";
 import { findProp, ObjType, STRING, Type, typeEquals, typeToString, UNDEFINED, union } from "../types.ts";
 import {
-  acceptsUndefined,
   checkCallArgs,
   checkFuncCall,
   inferCall,
@@ -11,6 +10,7 @@ import {
   recordRead,
 } from "./call.ts";
 import {
+  acceptsUndefined,
   arityOk,
   Checked,
   ClassSym,

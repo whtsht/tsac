@@ -233,6 +233,10 @@ export function failed(r: Checked): boolean {
   return r.ty.length === 0 && r.e.k === "num";
 }
 
+export function acceptsUndefined(t: Type): boolean {
+  return hasMember(t, "undef") || hasMember(t, "unknown");
+}
+
 export function reportReceiver(cx: Cx, r: Checked, pos: number): boolean {
   const message = receiverError(r);
   if (message !== undefined) report(cx, pos, message);

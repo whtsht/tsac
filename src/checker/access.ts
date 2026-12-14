@@ -26,6 +26,7 @@ import {
   widen,
 } from "../types.ts";
 import {
+  acceptsUndefined,
   Checked,
   coerce,
   Cx,
@@ -136,7 +137,7 @@ export function checkTarget(cx: Cx, target: Expr, env: Env, reads: boolean): Tar
     if (obj.rep === "arr" && target.name === "length") {
       if (reportReceiver(cx, obj, target.pos)) return undefined;
       const elem = onlyArrayElem(obj.ty);
-      if (elem === undefined || !holesAllowed(elem)) {
+      if (elem === undefined || !acceptsUndefined(elem)) {
         report(
           cx,
           target.pos,
@@ -198,10 +199,6 @@ export function checkTarget(cx: Cx, target: Expr, env: Env, reads: boolean): Tar
   };
 }
 
-export function holesAllowed(elem: Type): boolean {
-  return hasMember(elem, "undef") || hasMember(elem, "unknown");
-}
-
 function elementTarget(cx: Cx, target: Expr & { kind: "Index" }, env: Env): Target | undefined {
   const obj = checkExpr(cx, target.object, env, false);
   const index = checkExpr(cx, target.index, env, false);
@@ -217,7 +214,7 @@ function elementTarget(cx: Cx, target: Expr & { kind: "Index" }, env: Env): Targ
     report(cx, target.index.pos, "an index must be of type 'number' (got '" + typeToString(index.ty) + "')");
     return undefined;
   }
-  if (!holesAllowed(elem)) {
+  if (!acceptsUndefined(elem)) {
     report(
       cx,
       target.pos,
@@ -410,7 +407,7 @@ export function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env): Check
     return errorResult();
   }
   const elemRep = elemRepOfType(elem);
-  if (hasMember(ty, "undef") || hasMember(ty, "unknown")) {
+  if (acceptsUndefined(ty)) {
     const read: TExpr = { k: "index", elem: elemRep, arr: obj.e, index: index.e, checked: false };
     const rep = repOfType(ty);
     return { e: coerce({ e: read, ty: ty, rep: orUndefinedRep(elemRep) }, rep), ty: ty, rep: rep };

@@ -17,10 +17,11 @@ import {
   UNKNOWN,
   widen,
 } from "../types.ts";
-import { acceptsUndefined, rejectUnknown } from "./call.ts";
+import { rejectUnknown } from "./call.ts";
 import { checkBaseReady, checkCtorEnd, classOf } from "./class.ts";
 import { checkCond, condValue, equalityExpr } from "./cond.ts";
 import {
+  acceptsUndefined,
   arityOk,
   Checked,
   coerce,

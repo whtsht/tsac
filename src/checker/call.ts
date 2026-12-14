@@ -33,6 +33,7 @@ import {
   widen,
 } from "../types.ts";
 import {
+  acceptsUndefined,
   arityOk,
   Binding,
   Checked,
@@ -57,7 +58,7 @@ import {
 } from "./env.ts";
 import { checkExpr, checkObjectOf, checkValue } from "./expr.ts";
 import { checkMapMethod } from "./map.ts";
-import { holesAllowed, memberOf, withConstraints } from "./access.ts";
+import { memberOf, withConstraints } from "./access.ts";
 import { invarianceNote, mentionsParam, resolveType, satisfies, substitute } from "./resolve.ts";
 import {
   addCall,
@@ -450,10 +451,6 @@ function mathFunction(name: string): MathFn | undefined {
   return undefined;
 }
 
-export function acceptsUndefined(t: Type): boolean {
-  return hasMember(t, "undef") || hasMember(t, "unknown");
-}
-
 export function rejectUnknown(cx: Cx, t: Type, pos: number, what: string): void {
   if (hasMember(t, "unknown")) {
     report(cx, pos, what + " a value of type 'unknown' is not supported (use typeof or 'as' first)");
@@ -723,7 +720,7 @@ export function checkNewArray(
     report(cx, a.pos, "the length of 'new Array(length)' must be of type 'number'");
     return errorResult();
   }
-  if (!holesAllowed(elem)) {
+  if (!acceptsUndefined(elem)) {
     report(
       cx,
       e.pos,

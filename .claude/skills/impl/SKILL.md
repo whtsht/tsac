@@ -89,15 +89,28 @@ stage names, not your own reasoning. For an agent that takes a diff, save it wit
 
 ## Pull request
 
-The owner reads every pull request. Write for a reviewer who has not seen the work.
+The owner reads every pull request. Write for a reviewer who has not seen the work. The issue explains the
+background, so do not repeat it. Keep the text to at most 300 words, not counting tables and code.
 
-- Open with one to three sentences: what changes and why.
-- `## Changes`: one line per change.
-- `## Verification`: what a reviewer needs to judge the change. For each result, say what was compared, what
-  outcome would show that the change works, and what came out. Explain a table in a sentence before it.
-  - For a bug: the program, Deno's output, tsac's output before and after, and the `cdiff` summary.
-  - For perf: the `bench` table, the `cdiff` summary, the source of the technique, and one line for each
-    reverted attempt with its reason.
+```
+Fixes #<n>[, #<m>]. <One to three sentences: what was wrong and what changes.>
+
+## Changes
+- `<path>`: <one line per change>
+
+## Verification
+<One sentence that explains the table.>
+<A table, and the `cdiff` summary in one line.>
+
+## Before merging
+<Only what the owner must decide before merging, such as the order of merges. Leave the section out when
+there is nothing.>
+```
+
+- For a bug, the table has one row per test: the path of the test, Deno's output, and tsac's output before and
+  after the change. Name the test by its path; do not paste the program.
+- For perf, the table is the `bench` table. Add the source of the technique, and one line for each reverted
+  attempt with its reason.
 - Put a closing keyword (`fixes`, `closes`, `resolves` and their other forms) only before the number of an
   issue that this pull request fixes. GitHub closes each issue named after such a keyword when the pull
   request is merged.

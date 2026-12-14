@@ -102,6 +102,12 @@ export interface VarDecl {
   pos: number;
 }
 
+// The declarations of a 'for' statement's initializer, such as `let i = 0, n = a.length`.
+export interface VarList {
+  kind: "VarList";
+  decls: VarDecl[];
+}
+
 export interface Param {
   name: string;
   type: TypeNode;
@@ -186,7 +192,7 @@ export type Stmt =
   | { kind: "DoWhile"; body: Stmt; cond: Expr; pos: number }
   | {
     kind: "For";
-    init: VarDecl | Expr | undefined;
+    init: VarList | Expr | undefined;
     cond: Expr | undefined;
     update: Expr | undefined;
     body: Stmt;

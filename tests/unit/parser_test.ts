@@ -91,7 +91,12 @@ function st(s: Stmt): string {
     case "DoWhile":
       return "(do " + st(s.body) + " " + ex(s.cond) + ")";
     case "For":
-      return "(for " + (s.init === undefined ? "_" : s.init.kind === "VarDecl" ? st(s.init) : ex(s.init)) +
+      return "(for " +
+        (s.init === undefined
+          ? "_"
+          : s.init.kind === "VarList"
+          ? s.init.decls.map(st).join(" ")
+          : ex(s.init)) +
         " " +
         (s.cond ? ex(s.cond) : "_") + " " + (s.update ? ex(s.update) : "_") + " " + st(s.body) + ")";
     case "ForOf":
@@ -238,6 +243,10 @@ Deno.test("statements", () => {
     p("for (let i = 0; i < n; i += 1) { continue; } for (;;) break;"),
     "(for (let i 0) (< i n) (+= i 1) {(continue)})\n(for _ _ _ (break))",
   );
+  assertEquals(
+    p("let a = 1, b: string = c; for (let i = 0, n = a; i < n; i++) {}"),
+    "(let a 1)\n(let b:string c)\n(for (let i 0) (let n a) (< i n) (++post i) {})",
+  );
   assertEquals(p("for (const v of xs) { while (v) break; }"), "(for-of const v xs {(while v (break))})");
   assertEquals(
     p("do { continue; } while (x < 1); do x += 1; while (y)"),
@@ -288,7 +297,6 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "[, 1];",
       "var x = 1;",
       "let x;",
-      "let a = 1, b = 2;",
       "x == y;",
       "x ** 2;",
       "a ? b;",

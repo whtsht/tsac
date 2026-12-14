@@ -24,6 +24,7 @@ import {
   TypeNode,
   TypeParam,
   VarDecl,
+  VarList,
 } from "./ast.ts";
 import { Diag } from "./diag.ts";
 import { INTRINSIC_MARK, Token, tokenize, tokenKey } from "./lexer.ts";
@@ -855,10 +856,21 @@ function parseObjectLit(st: ParseState): Expr {
   return { kind: "ObjectLit", props: props, pos: pos };
 }
 
-function parseVarDecl(st: ParseState): VarDecl {
+// One VarDecl for each variable of the declaration. A variable after the first is at the position of its
+// name, which identifies its declaration.
+function parseVarDecls(st: ParseState): VarDecl[] {
   const kw = cur(st);
   const decl = kw.text === "const" ? "const" : "let";
   st.i += 1;
+  const decls = [parseDeclarator(st, decl, kw.pos)];
+  while (!st.failed && isPunct(st, ",")) {
+    st.i += 1;
+    decls.push(parseDeclarator(st, decl, cur(st).pos));
+  }
+  return decls;
+}
+
+function parseDeclarator(st: ParseState, decl: "let" | "const", pos: number): VarDecl {
   if (isPunct(st, "{") || isPunct(st, "[")) {
     err(st, cur(st).pos, "destructuring is not supported");
   }
@@ -883,9 +895,6 @@ function parseVarDecl(st: ParseState): VarDecl {
       );
     }
   }
-  if (!st.failed && isPunct(st, ",")) {
-    err(st, cur(st).pos, "declaring multiple variables in one declaration is not supported");
-  }
   return {
     kind: "VarDecl",
     decl: decl,
@@ -893,7 +902,7 @@ function parseVarDecl(st: ParseState): VarDecl {
     type: type,
     init: init,
     exported: false,
-    pos: kw.pos,
+    pos: pos,
   };
 }
 
@@ -912,7 +921,7 @@ function parseBlock(st: ParseState): Stmt[] {
       err(st, cur(st).pos, "expected '}'");
       break;
     }
-    body.push(parseStatement(st, false));
+    parseStatementInto(st, false, body);
   }
   expectPunct(st, "}");
   return body;
@@ -1243,9 +1252,9 @@ function parseFor(st: ParseState): Stmt {
     };
     return parseForOfRest(st, decl, binding, pos);
   }
-  let init: VarDecl | Expr | undefined = undefined;
+  let init: VarList | Expr | undefined = undefined;
   if (isKeyword(st, "const") || isKeyword(st, "let")) {
-    init = parseVarDecl(st);
+    init = { kind: "VarList", decls: parseVarDecls(st) };
   } else if (isKeyword(st, "var")) {
     err(st, cur(st).pos, "var is not supported; use let or const");
   } else if (!isPunct(st, ";")) {
@@ -1367,6 +1376,17 @@ const UNSUPPORTED_STMT_KEYWORDS: string[] = [
   "async",
 ];
 
+// Appends a statement to body, a declaration of several variables as one VarDecl for each.
+function parseStatementInto(st: ParseState, topLevel: boolean, body: Stmt[]): void {
+  const n = next(st);
+  if ((isKeyword(st, "let") || isKeyword(st, "const")) && !(n.kind === "ident" && n.text === "enum")) {
+    for (const d of parseVarDecls(st)) body.push(d);
+    expectSemicolon(st);
+    return;
+  }
+  body.push(parseStatement(st, topLevel));
+}
+
 function parseStatement(st: ParseState, topLevel: boolean): Stmt {
   const t = cur(st);
   if (t.kind === "punct") {
@@ -1403,13 +1423,8 @@ function parseStatement(st: ParseState, topLevel: boolean): Stmt {
       }
       return parseFunction(st);
     }
-    if (k === "let" || k === "const") {
-      if (k === "const" && next(st).kind === "ident" && next(st).text === "enum") {
-        return rejectStmt(st, t.pos, "unsupported syntax: const enum");
-      }
-      const d = parseVarDecl(st);
-      expectSemicolon(st);
-      return d;
+    if (k === "const" && next(st).kind === "ident" && next(st).text === "enum") {
+      return rejectStmt(st, t.pos, "unsupported syntax: const enum");
     }
     if (k === "if") {
       st.i += 1;
@@ -1619,7 +1634,7 @@ function parseExportList(st: ParseState, imports: ImportDecl[], exports: ExportN
   if (!st.failed) imports.push(d);
 }
 
-function parseExport(st: ParseState): Stmt {
+function parseExport(st: ParseState, body: Stmt[]): void {
   const pos = cur(st).pos;
   st.i += 1;
   const t = cur(st);
@@ -1637,13 +1652,18 @@ function parseExport(st: ParseState): Stmt {
           "or an export list ('export { a, b as c };')",
       );
     }
-    return { kind: "Empty", pos: pos };
+    body.push({ kind: "Empty", pos: pos });
+    return;
   }
-  const s = parseStatement(st, true);
-  if (s.kind === "FuncDecl" || s.kind === "VarDecl" || s.kind === "TypeDecl" || s.kind === "ClassDecl") {
-    s.exported = true;
+  const first = body.length;
+  parseStatementInto(st, true, body);
+  for (let i = first; i < body.length; i++) {
+    const s = body[i];
+    if (s === undefined) continue;
+    if (s.kind === "FuncDecl" || s.kind === "VarDecl" || s.kind === "TypeDecl" || s.kind === "ClassDecl") {
+      s.exported = true;
+    }
   }
-  return s;
 }
 
 export function parse(src: string, base: number, diags: Diag[]): Program {
@@ -1676,8 +1696,8 @@ export function parse(src: string, base: number, diags: Diag[]): Program {
       if (!st.failed) imports.push(d);
     } else if (isKeyword(st, "export") && next(st).kind === "punct" && next(st).text === "{") {
       parseExportList(st, imports, exports);
-    } else if (isKeyword(st, "export")) body.push(parseExport(st));
-    else body.push(parseStatement(st, true));
+    } else if (isKeyword(st, "export")) parseExport(st, body);
+    else parseStatementInto(st, true, body);
   }
   for (let i = 0; i < toks.length && !st.failed; i++) {
     const t = toks[i];

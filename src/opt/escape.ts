@@ -1,4 +1,5 @@
 import { FuncSym, LValue, TExpr, TProgram, TStmt, VarSym } from "../tir.ts";
+import { tryBodies } from "./walk.ts";
 
 const ESCAPE = "!";
 const USE = ".";
@@ -25,6 +26,7 @@ interface Frame {
   loop: number;
   rets: string[];
   arrows: TStmt[][];
+  hasTry: boolean;
 }
 
 export function analyzeEscapes(prog: TProgram): void {
@@ -72,6 +74,7 @@ function analyzeFrame(sums: Summaries, body: TStmt[]): Frame {
     loop: 0,
     rets: [ESCAPE],
     arrows: [],
+    hasTry: false,
   };
   stmts(f, body);
   const preds: Map<string, string[]> = new Map();
@@ -96,7 +99,9 @@ function analyzeFrame(sums: Summaries, body: TStmt[]): Frame {
       }
     }
   }
-  for (let i = 0; i < f.sites.length && sums.final; i++) {
+  // An object on the stack of a function with a try statement could be changed between setjmp and longjmp,
+  // after which C11 7.13.2.1 leaves its value indeterminate.
+  for (let i = 0; i < f.sites.length && sums.final && !f.hasTry; i++) {
     const s = f.sites[i];
     if (s !== undefined && !f.escaped.has("#" + i) && staysInLoop(f, "#" + i, s.loop)) s.e.stack = true;
   }
@@ -207,7 +212,7 @@ function stmt(f: Frame, s: TStmt): void {
     case "throw":
       if (s.message !== undefined) flow(f, s.message, ESCAPE);
       return;
-    case "throwobj":
+    case "throwval":
       flow(f, s.e, ESCAPE);
       return;
     case "return":
@@ -218,6 +223,11 @@ function stmt(f: Frame, s: TStmt): void {
       return;
     case "block":
       stmts(f, s.body);
+      return;
+    case "try":
+      f.hasTry = true;
+      if (s.handler !== undefined && s.handler.sym !== undefined) declare(f, s.handler.sym);
+      for (const b of tryBodies(s)) stmts(f, b);
       return;
     case "switch":
       flow(f, s.init, declare(f, s.sym));

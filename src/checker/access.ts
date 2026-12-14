@@ -42,6 +42,7 @@ import {
   invalidateProperty,
   isDefinitelyAssigned,
   narrowRef,
+  noteWrite,
   onlyArrayElem,
   Ref,
   refType,
@@ -250,8 +251,10 @@ export function afterAssign(cx: Cx, env: Env, target: Target, t: Type): void {
     invalidateProperty(cx, env, "length");
     invalidateElements(cx, env);
   }
-  if (target.sym !== undefined) setVar(env, target.sym, t);
-  else if (target.ref !== undefined) setKey(env, target.ref.key, t);
+  if (target.sym !== undefined) {
+    setVar(env, target.sym, t);
+    noteWrite(cx, target.sym, t);
+  } else if (target.ref !== undefined) setKey(env, target.ref.key, t);
   if (target.init !== undefined) markAssigned(env, target.init);
 }
 

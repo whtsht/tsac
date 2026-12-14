@@ -4,29 +4,86 @@
 #include <sys/resource.h>
 #include <unistd.h>
 
-_Noreturn void tsac_throw(const char *kind, const char *message) {
-  tsac_out_flush();
-  fprintf(stderr, "error: Uncaught %s: %s\n", kind, message);
-  exit(1);
+TsHandler *tsac_handler;
+
+typedef struct TsError {
+  TsObject base;
+  TsString *message;
+  TsShape shape;
+  TsClass cls;
+} TsError;
+
+static TsString str_colon_space = {2, {':', ' '}};
+
+static bool has_message(TsError *e) { return e->message != NULL && e->message->len != 0; }
+
+static TsString *error_to_string(TsObject *o) {
+  TsError *e = (TsError *)o;
+  TsString *name = tsac_utf8_decode((const unsigned char *)e->cls.name, strlen(e->cls.name), false);
+  if (!has_message(e)) return name;
+  return tsac_str_concat(tsac_str_concat(name, &str_colon_space), e->message);
 }
 
-_Noreturn void tsac_throw_error(TsString *message) {
-  tsac_out_flush();
-  if (message == NULL || message->len == 0) {
-    fprintf(stderr, "error: Uncaught Error\n");
-  } else {
-    size_t len;
-    char *text = tsac_utf8_encode(message, &len);
-    fprintf(stderr, "error: Uncaught Error: %s\n", text);
+static TsValue error_value(const char *kind, TsString *message) {
+  TsError *e = tsac_gc_alloc(sizeof(TsError), true);
+  e->cls.name = kind;
+  e->cls.base = NULL;
+  e->cls.vtable = NULL;
+  e->cls.to_string = error_to_string;
+  e->shape.count = 0;
+  e->shape.fields = NULL;
+  e->shape.cls = &e->cls;
+  e->base.shape = &e->shape;
+  e->message = message;
+  return tsac_box_obj(&e->base);
+}
+
+static void print_uncaught(TsValue v) {
+  if (v.tag == TSAC_TAG_OBJECT && v.u.obj->shape->cls != NULL) {
+    const TsClass *cls = v.u.obj->shape->cls;
+    if (cls->to_string == error_to_string && has_message((TsError *)v.u.obj)) {
+      size_t len;
+      char *text = tsac_utf8_encode(((TsError *)v.u.obj)->message, &len);
+      fprintf(stderr, "error: Uncaught %s: %s\n", cls->name, text);
+    } else {
+      fprintf(stderr, "error: Uncaught %s\n", cls->name);
+    }
+    return;
   }
-  exit(1);
+  size_t len;
+  switch (v.tag) {
+  case TSAC_TAG_UNDEFINED:
+  case TSAC_TAG_NULL:
+  case TSAC_TAG_NUMBER:
+  case TSAC_TAG_BOOLEAN:
+    fprintf(stderr, "error: Uncaught %s\n", tsac_utf8_encode(tsac_str_from_val(v), &len));
+    return;
+  case TSAC_TAG_STRING:
+    fprintf(stderr, "error: Uncaught \"%s\"\n", tsac_utf8_encode(v.u.str, &len));
+    return;
+  default:
+    fprintf(stderr, "error: Uncaught %s\n", tsac_utf8_encode(tsac_typeof(v), &len));
+  }
 }
 
-_Noreturn void tsac_throw_object(TsObject *o) {
-  tsac_out_flush();
-  fprintf(stderr, "error: Uncaught %s\n", o->shape->cls->name);
-  exit(1);
+_Noreturn void tsac_throw_value(TsValue v) {
+  TsHandler *h = tsac_handler;
+  if (h == NULL) {
+    tsac_out_flush();
+    print_uncaught(v);
+    exit(1);
+  }
+  tsac_handler = h->prev;
+  h->value = v;
+  longjmp(h->buf, 1);
 }
+
+_Noreturn void tsac_throw(const char *kind, const char *message) {
+  tsac_throw_value(
+      error_value(kind, tsac_utf8_decode((const unsigned char *)message, strlen(message), false)));
+}
+
+_Noreturn void tsac_throw_error(TsString *message) { tsac_throw_value(error_value("Error", message)); }
 
 _Noreturn void tsac_internal_error(const char *what) {
   tsac_out_flush();

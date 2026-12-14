@@ -43,6 +43,7 @@ import {
   joinEnvs,
   narrowIn,
   narrowRef,
+  noteWrite,
   refNarrowing,
   setVar,
 } from "./env.ts";
@@ -345,6 +346,7 @@ function checkAssignCond(cx: Cx, e: Expr & { kind: "Assign" }, env: Env): CondRe
   const reduced = assignmentReduced(sym.declared, c.ty);
   setVar(c.t, sym, narrowByTruthiness(reduced, true));
   setVar(c.f, sym, narrowByTruthiness(reduced, false));
+  noteWrite(cx, sym, reduced);
   return {
     e: {
       k: "assign",

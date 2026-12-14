@@ -292,6 +292,7 @@ function checkProgram(
     instanceNames: new Map(),
     arrayDepth: 0,
     invalidations: 0,
+    assignedLog: undefined,
     writes: new Map(),
     summaries: summaries,
     classes: new Map(),

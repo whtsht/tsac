@@ -19,7 +19,7 @@ import {
   UNDEFINED,
   union,
 } from "../types.ts";
-import { ALIAS_LEVELS, Cx, Env, NEVER, NO_NARROWING, Writes } from "./context.ts";
+import { ALIAS_LEVELS, Cx, Env, NEVER, NO_NARROWING, VarWrite, Writes } from "./context.ts";
 import { isConstantName, lookup } from "./names.ts";
 
 export function newEnv(): Env {
@@ -197,6 +197,22 @@ function dropAll(cx: Cx, env: Env): void {
   for (const k of env.vars.keys()) {
     if (isChangedByCalls(k) || cx.sharedKeys.has(k)) env.vars.delete(k);
   }
+}
+
+export function noteWrite(cx: Cx, sym: VarSym, t: Type): void {
+  const log = cx.assignedLog;
+  if (log !== undefined) log.push({ sym: sym, ty: t });
+}
+
+export function forgetWrites(cx: Cx, env: Env, writes: VarWrite[]): void {
+  if (env.dead) return;
+  for (const w of writes) {
+    const key = varKey(w.sym);
+    const t = env.vars.get(key);
+    if (t !== undefined) env.vars.set(key, union(t, w.ty));
+    deleteBelow(env.vars, key);
+  }
+  dropAll(cx, env);
 }
 
 export function invalidateCall(cx: Cx, env: Env, fn: FuncSym): void {

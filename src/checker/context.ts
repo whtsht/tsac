@@ -81,6 +81,11 @@ export interface LoopCtx {
   isSwitch: boolean;
 }
 
+export interface VarWrite {
+  sym: VarSym;
+  ty: Type;
+}
+
 export interface Cx {
   diags: Diag[];
   dry: number;
@@ -104,6 +109,7 @@ export interface Cx {
   instanceNames: Map<string, boolean>;
   arrayDepth: number;
   invalidations: number;
+  assignedLog: VarWrite[] | undefined;
   writes: Map<string, Writes>;
   summaries: Map<string, Writes> | undefined;
   classes: Map<number, ClassSym>;

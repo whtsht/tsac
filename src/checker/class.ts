@@ -680,6 +680,9 @@ function stmtUsesThis(s: Stmt): boolean {
       return exprUsesThis(s.value);
     case "Block":
       return stmtsUseThis(s.body);
+    case "Try":
+      return stmtsUseThis(s.body) || (s.handler !== undefined && stmtsUseThis(s.handler.body)) ||
+        (s.finalizer !== undefined && stmtsUseThis(s.finalizer));
     case "Switch":
       if (exprUsesThis(s.disc)) return true;
       for (const c of s.clauses) {

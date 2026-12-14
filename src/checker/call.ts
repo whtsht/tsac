@@ -170,7 +170,7 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
 export function checkFuncCall(cx: Cx, fn: FuncSym, e: Expr & { kind: "Call" }, env: Env): Checked {
   if (fn.typeParams.length > 0) return checkGenericCall(cx, fn, e, env, undefined);
   recordCall(cx, fn, e.pos);
-  const args = checkCallArgs(cx, e.args, e.pos, env, fn.params, fn.required);
+  const args = checkCallArgs(cx, e.args, e.pos, env, fn.params, fn.required, fn.rest);
   if (args === undefined) return errorResult();
   invalidateCall(cx, env, fn);
   return {
@@ -183,12 +183,15 @@ export function checkFuncCall(cx: Cx, fn: FuncSym, e: Expr & { kind: "Call" }, e
 export function inferCall(
   cx: Cx,
   typeParams: TypeParamInfo[],
-  argExprs: Expr[],
+  given: Expr[],
   pos: number,
   env: Env,
   params: VarSym[],
   required: number,
+  rest: boolean,
 ): { args: TExpr[]; map: Map<number, Type> } | undefined {
+  const argExprs = rest ? packRest(cx, given, params.length, required, pos) : given;
+  if (argExprs === undefined) return undefined;
   if (!arityOk(cx, pos, argExprs.length, required, params.length)) return undefined;
   const checked: (Checked | undefined)[] = [];
   for (let i = 0; i < argExprs.length; i++) {
@@ -247,6 +250,7 @@ export function inferCall(
 }
 
 function contextSensitive(e: Expr): boolean {
+  if (e.kind === "ArrayLit") return e.elems.length === 0;
   if (e.kind !== "Arrow") return false;
   for (const p of e.params) {
     if (p.type === undefined) return true;
@@ -328,7 +332,7 @@ export function checkGenericCall(
 ): Checked {
   const params = recv === undefined ? fn.params : fn.params.slice(1);
   const required = recv === undefined ? fn.required : fn.required - 1;
-  const r = inferCall(cx, fn.typeParams, e.args, e.pos, env, params, required);
+  const r = inferCall(cx, fn.typeParams, e.args, e.pos, env, params, required, fn.rest);
   if (r === undefined) return errorResult();
   let concrete = true;
   for (const t of r.map.values()) {
@@ -360,14 +364,43 @@ export function notEvaluatedMessage(name: string): string {
     "throws a ReferenceError; in an import cycle, a module can be evaluated before a module it imports)";
 }
 
+// Collects the arguments for a rest parameter into an array literal, as a Java compiler collects the
+// arguments of a variable arity method (JLS 15.12.4.2), and passes undefined for the omitted optional
+// parameters before it. count is the number of parameters.
+export function packRest(
+  cx: Cx,
+  args: Expr[],
+  count: number,
+  required: number,
+  pos: number,
+): Expr[] | undefined {
+  if (args.length < required) {
+    report(cx, pos, "Expected at least " + required + " arguments, but got " + args.length + ".");
+    return undefined;
+  }
+  const fixed = count - 1;
+  const out: Expr[] = [];
+  for (let i = 0; i < fixed; i++) {
+    const a = args[i];
+    out.push(a === undefined ? { kind: "Ident", name: "undefined", pos: pos } : a);
+  }
+  const elems = args.slice(fixed);
+  const first = elems[0];
+  out.push({ kind: "ArrayLit", elems: elems, pos: first === undefined ? pos : first.pos });
+  return out;
+}
+
 export function checkCallArgs(
   cx: Cx,
-  argExprs: Expr[],
+  given: Expr[],
   pos: number,
   env: Env,
   params: VarSym[],
   required: number,
+  rest: boolean,
 ): TExpr[] | undefined {
+  const argExprs = rest ? packRest(cx, given, params.length, required, pos) : given;
+  if (argExprs === undefined) return undefined;
   if (!arityOk(cx, pos, argExprs.length, required, params.length)) return undefined;
   const args: TExpr[] = [];
   let i = 0;
@@ -421,7 +454,7 @@ function checkClassMethodCall(
   }
   if (fn.typeParams.length > 0) return checkGenericCall(cx, fn, e, env, obj.e);
   recordCall(cx, fn, e.pos);
-  const args = checkCallArgs(cx, e.args, e.pos, env, fn.params.slice(1), fn.required - 1);
+  const args = checkCallArgs(cx, e.args, e.pos, env, fn.params.slice(1), fn.required - 1, fn.rest);
   if (args === undefined) return errorResult();
   invalidateCall(cx, env, fn);
   return {
@@ -654,7 +687,7 @@ function checkForEach(cx: Cx, e: Expr & { kind: "Call" }, obj: Checked, elem: Ty
     { name: "index", type: NUMBER, optional: false },
     { name: "array", type: arrayOf(elem), optional: false },
   ];
-  const expected: Type = [{ k: "fn", params: params, ret: undefined }];
+  const expected: Type = [{ k: "fn", params: params, rest: false, ret: undefined }];
   const r = checkValue(cx, a, env, expected);
   if (failed(r)) return errorResult();
   const ft = onlyFn(r.ty);

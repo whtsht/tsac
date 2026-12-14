@@ -28,6 +28,7 @@ import { invalidateCall } from "./env.ts";
 import { checkBinding } from "./expr.ts";
 import { isImported, lookup, namespaceMember, newVarSym } from "./names.ts";
 import {
+  checkRestType,
   declareTypeParams,
   layoutOf,
   mentionsParam,
@@ -62,17 +63,20 @@ export function newFuncSym(
     seen.push(p.name);
     const sym = newVarSym(cx, p.name, false, false, p.pos);
     const declared = resolveType(cx, p.type);
+    if (p.rest) checkRestType(cx, declared, p.pos);
     sym.declared = p.optional || p.init !== undefined ? union(declared, UNDEFINED) : declared;
     sym.ready = true;
     syms.push(sym);
-    if (!p.optional && p.init === undefined) required = syms.length;
+    if (!p.optional && !p.rest && p.init === undefined) required = syms.length;
   }
+  const last = params[params.length - 1];
   let out: Type | undefined = undefined;
   if (ret !== undefined && !(ret.kind === "TPrim" && ret.name === "void")) out = resolveType(cx, ret);
   return {
     name: name,
     params: syms,
     required: required,
+    rest: last !== undefined && last.rest,
     ret: out,
     cname: cname,
     vslot: undefined,
@@ -855,7 +859,7 @@ export function checkSuperCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): TE
   if (init === undefined) {
     if (!arityOk(cx, e.pos, e.args.length, 0, 0)) return undefined;
   } else {
-    const args = checkCallArgs(cx, e.args, e.pos, env, init.params.slice(1), init.required - 1);
+    const args = checkCallArgs(cx, e.args, e.pos, env, init.params.slice(1), init.required - 1, init.rest);
     if (args === undefined) return undefined;
     const self = lookup(cx, "this");
     if (self === undefined || self.k !== "var") return undefined;
@@ -1010,7 +1014,16 @@ export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, generic: ClassS
   let inferred = false;
   const gi = generic.init;
   if (e.typeArgs === undefined && generic.typeParams.length > 0 && gi !== undefined) {
-    const r = inferCall(cx, generic.typeParams, e.args, e.pos, env, gi.params.slice(1), gi.required - 1);
+    const r = inferCall(
+      cx,
+      generic.typeParams,
+      e.args,
+      e.pos,
+      env,
+      gi.params.slice(1),
+      gi.required - 1,
+      gi.rest,
+    );
     if (r === undefined) return errorResult();
     const inst = classOf(cx, substitute(cx, [{ k: "obj", obj: generic.obj }], r.map, e.pos));
     if (inst === undefined) return errorResult();
@@ -1028,7 +1041,7 @@ export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, generic: ClassS
   } else if (ctor === undefined) {
     if (!arityOk(cx, e.pos, e.args.length, 0, 0)) return errorResult();
   } else {
-    const checked = checkCallArgs(cx, e.args, e.pos, env, ctor.params.slice(1), ctor.required - 1);
+    const checked = checkCallArgs(cx, e.args, e.pos, env, ctor.params.slice(1), ctor.required - 1, ctor.rest);
     if (checked === undefined) return errorResult();
     args = checked;
     recordCall(cx, ctor, e.pos);

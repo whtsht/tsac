@@ -332,7 +332,6 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "while (a) { l: x; }",
       "f(...xs);",
       "let {a} = b;",
-      "(...xs) => 1;",
       "f(x) => x;",
       "for (;;) { () => { break; }; }",
       "x as const;",

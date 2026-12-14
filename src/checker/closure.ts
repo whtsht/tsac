@@ -29,10 +29,11 @@ import {
   Scope,
 } from "./context.ts";
 import { assignedKeys, invalidateAll, newEnv, varType } from "./env.ts";
+import { packRest } from "./call.ts";
 import { checkExpr, checkValue } from "./expr.ts";
 import { checkThis } from "./class.ts";
 import { isConstantSym, newVarSym, predeclare } from "./names.ts";
-import { checkAssignable, invarianceNote, resolveType } from "./resolve.ts";
+import { checkAssignable, checkRestType, invarianceNote, resolveType } from "./resolve.ts";
 import { bindDefaults, checkFunctionEnd, checkStmt } from "./stmt.ts";
 
 export function onlyFn(t: Type): FnMember | undefined {
@@ -67,6 +68,8 @@ export function checkArrow(
   const syms: VarSym[] = [];
   const seen: string[] = [];
   let matches = context !== undefined && e.params.length <= context.params.length;
+  const contextRest = context !== undefined && context.rest ? context.params.length - 1 : -1;
+  let rest = false;
   for (let i = 0; i < e.params.length; i++) {
     const p = e.params[i];
     if (p === undefined) break;
@@ -76,6 +79,7 @@ export function checkArrow(
     let ty: Type = UNKNOWN;
     if (p.type !== undefined) {
       ty = resolveType(cx, p.type);
+      if (p.rest) checkRestType(cx, ty, p.pos);
       if (p.optional || p.init !== undefined) ty = union(ty, UNDEFINED);
     } else if (given !== undefined) {
       ty = p.optional ? union(given.type, UNDEFINED) : given.type;
@@ -84,11 +88,12 @@ export function checkArrow(
     } else {
       report(cx, p.pos, "Parameter '" + p.name + "' implicitly has an 'any' type.");
     }
-    if (given === undefined || !typeEquals(ty, given.type)) matches = false;
-    params.push({ name: p.name, type: ty, optional: p.optional || p.init !== undefined });
-    if (!p.optional && p.init === undefined) {
+    if (given === undefined || !typeEquals(ty, given.type) || p.rest !== (i === contextRest)) matches = false;
+    params.push({ name: p.name, type: ty, optional: p.optional || p.rest || p.init !== undefined });
+    if (!p.optional && !p.rest && p.init === undefined) {
       for (const q of params) q.optional = false;
     }
+    rest = p.rest;
     const sym = newVarSym(cx, p.name, false, false, p.pos);
     sym.declared = ty;
     sym.ready = true;
@@ -109,6 +114,7 @@ export function checkArrow(
       sym.ready = true;
       syms.push(sym);
     }
+    rest = context.rest;
   }
   let ret: Type | undefined = undefined;
   let inferred = false;
@@ -134,6 +140,7 @@ export function checkArrow(
     name: "(arrow function)",
     params: syms,
     required: requiredCount(params),
+    rest: rest,
     ret: ret,
     cname: "arrow" + n,
     vslot: undefined,
@@ -189,7 +196,7 @@ export function checkArrow(
   if (untyped) return errorResult();
   return {
     e: { k: "closure", fn: fn, caps: ctx.values, body: body, stack: false },
-    ty: [{ k: "fn", params: params, ret: ret }],
+    ty: [{ k: "fn", params: params, rest: rest, ret: ret }],
     rep: "fn",
   };
 }
@@ -271,7 +278,7 @@ function invokeError(t: Type): string | undefined {
   return undefined;
 }
 
-export function checkFnCall(cx: Cx, f: Checked, args: Expr[], pos: number, env: Env): Checked {
+export function checkFnCall(cx: Cx, f: Checked, given: Expr[], pos: number, env: Env): Checked {
   const ft = onlyFn(removeNullish(f.ty));
   if (ft === undefined) {
     report(cx, pos, "This expression is not callable.");
@@ -282,7 +289,9 @@ export function checkFnCall(cx: Cx, f: Checked, args: Expr[], pos: number, env: 
     report(cx, pos, nullish);
     return errorResult();
   }
-  if (!arityOk(cx, pos, args.length, requiredCount(ft.params), ft.params.length)) return errorResult();
+  const required = requiredCount(ft.params);
+  const args = ft.rest ? packRest(cx, given, ft.params.length, required, pos) : given;
+  if (args === undefined || !arityOk(cx, pos, args.length, required, ft.params.length)) return errorResult();
   const out: TExpr[] = [];
   for (let i = 0; i < ft.params.length; i++) {
     const a = args[i];

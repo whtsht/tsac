@@ -62,10 +62,13 @@ export interface VarSym {
   uninit: boolean;
 }
 
+// When rest is true, the last parameter is a rest parameter, which receives the arguments after the
+// other parameters' in an array.
 export interface FuncSym {
   name: string;
   params: VarSym[];
   required: number;
+  rest: boolean;
   ret: Type | undefined;
   cname: string;
   vslot: { index: number; root: FuncSym } | undefined;

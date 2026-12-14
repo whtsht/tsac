@@ -383,12 +383,12 @@ function hasMembers(cx: Cx, o: ObjType, shape: ObjType): boolean {
     const fn = cls === undefined ? undefined : findMethod(cls, p.name);
     const sig = p.type[0];
     if (fn === undefined || p.type.length !== 1 || sig === undefined || sig.k !== "fn") return false;
-    if (fn.params.length - 1 !== sig.params.length) return false;
+    if (fn.params.length - 1 !== sig.params.length || fn.rest !== sig.rest) return false;
     for (let i = 0; i < sig.params.length; i++) {
       const q = fn.params[i + 1];
       const s = sig.params[i];
       if (q === undefined || s === undefined || !typeEquals(q.declared, s.type)) return false;
-      if (s.optional !== i + 1 >= fn.required) return false;
+      if (s.optional !== (i + 1 >= fn.required)) return false;
     }
     const r = fn.ret;
     const s = sig.ret;
@@ -413,6 +413,13 @@ function typeDepth(t: Type): number {
     }
   }
   return d;
+}
+
+export function checkRestType(cx: Cx, t: Type, pos: number): void {
+  const only = t[0];
+  if (t.length !== 1 || only === undefined || only.k !== "arr") {
+    report(cx, pos, "A rest parameter must be of an array type.");
+  }
 }
 
 export function substitute(cx: Cx, t: Type, map: Map<number, Type>, pos: number): Type {
@@ -444,6 +451,7 @@ function substMember(cx: Cx, m: Member, map: Map<number, Type>, pos: number): Ty
     return [{
       k: "fn",
       params: params,
+      rest: m.rest,
       ret: m.ret === undefined ? undefined : substType(cx, m.ret, map, pos),
     }];
   }
@@ -488,7 +496,9 @@ export function typeKey(t: Type): string {
     else if (m.k === "fn") {
       const ps: string[] = [];
       for (const p of m.params) ps.push((p.optional ? "?" : "") + typeKey(p.type));
-      parts.push("F(" + ps.join(",") + ")" + (m.ret === undefined ? "V" : typeKey(m.ret)));
+      parts.push(
+        "F(" + ps.join(",") + (m.rest ? "..." : "") + ")" + (m.ret === undefined ? "V" : typeKey(m.ret)),
+      );
     } else parts.push(typeToString([m]));
   }
   return parts.join("|");
@@ -596,14 +606,21 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
   if (t.kind === "TFunc") {
     cx.arrayDepth += 1;
     const params: FnParam[] = [];
+    let rest = false;
     for (const p of t.params) {
       const type = resolveTypeNode(cx, p.type);
-      params.push({ name: p.name, type: p.optional ? union(type, UNDEFINED) : type, optional: p.optional });
+      if (p.rest) checkRestType(cx, type, p.pos);
+      rest = p.rest;
+      params.push({
+        name: p.name,
+        type: p.optional ? union(type, UNDEFINED) : type,
+        optional: p.optional || p.rest,
+      });
     }
     const r = t.ret;
     const ret = r.kind === "TPrim" && r.name === "void" ? undefined : resolveTypeNode(cx, r);
     cx.arrayDepth -= 1;
-    return [{ k: "fn", params: params, ret: ret }];
+    return [{ k: "fn", params: params, rest: rest, ret: ret }];
   }
   if (t.kind === "TRef") {
     let entry: TypeEntry | undefined = undefined;

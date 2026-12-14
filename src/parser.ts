@@ -504,34 +504,33 @@ function parseArrow(st: ParseState): Expr {
   const pos = cur(st).pos;
   const params: ArrowParam[] = [];
   if (!isPunct(st, "(")) {
-    params.push({ name: bindingName(st), type: undefined, optional: false, init: undefined, pos: pos });
+    params.push({
+      name: bindingName(st),
+      type: undefined,
+      optional: false,
+      rest: false,
+      init: undefined,
+      pos: pos,
+    });
   } else {
     st.i += 1;
     let sawOptional = false;
     while (!st.failed && !isPunct(st, ")")) {
       const ppos = cur(st).pos;
-      if (isPunct(st, "...")) err(st, ppos, "rest parameters are not supported");
+      const rest = parseRestMark(st);
       const name = bindingName(st);
-      const optional = !st.failed && isPunct(st, "?");
-      if (optional) {
-        st.i += 1;
-        sawOptional = true;
-      } else if (!st.failed && sawOptional) {
-        err(st, ppos, "A required parameter cannot follow an optional parameter.");
-      }
+      const optional = parseOptionalMark(st, rest, sawOptional, ppos);
+      if (optional) sawOptional = true;
       let type: TypeNode | undefined = undefined;
       if (!st.failed && isPunct(st, ":")) {
         st.i += 1;
         type = parseType(st);
       }
-      const init = parseDefault(st, optional);
-      params.push({
-        name: name,
-        type: type,
-        optional: optional,
-        init: init,
-        pos: ppos,
-      });
+      const init = parseDefault(st, optional, rest);
+      params.push({ name: name, type: type, optional: optional, rest: rest, init: init, pos: ppos });
+      if (rest && !st.failed && !isPunct(st, ")")) {
+        err(st, ppos, "A rest parameter must be last in a parameter list.");
+      }
       if (!isPunct(st, ")")) expectPunct(st, ",");
     }
     expectPunct(st, ")");
@@ -1000,37 +999,47 @@ function parseParams(st: ParseState): Param[] {
   let sawOptional = false;
   while (!st.failed && !isPunct(st, ")")) {
     const ppos = cur(st).pos;
-    if (isPunct(st, "...")) err(st, ppos, "rest parameters are not supported");
+    const rest = parseRestMark(st);
     const pname = bindingName(st);
-    const optional = !st.failed && isPunct(st, "?");
-    if (optional) {
-      st.i += 1;
-      sawOptional = true;
-    } else if (!st.failed && sawOptional) {
-      err(st, ppos, "A required parameter cannot follow an optional parameter.");
-    }
+    const optional = parseOptionalMark(st, rest, sawOptional, ppos);
+    if (optional) sawOptional = true;
     if (!st.failed && !isPunct(st, ":")) {
       err(st, cur(st).pos, "parameter '" + pname + "' needs a type annotation");
     }
     expectPunct(st, ":");
     const ptype = parseType(st);
-    const init = parseDefault(st, optional);
-    params.push({
-      name: pname,
-      type: ptype,
-      optional: optional,
-      init: init,
-      pos: ppos,
-    });
+    const init = parseDefault(st, optional, rest);
+    params.push({ name: pname, type: ptype, optional: optional, rest: rest, init: init, pos: ppos });
+    if (rest && !st.failed && !isPunct(st, ")")) {
+      err(st, ppos, "A rest parameter must be last in a parameter list.");
+    }
     if (!isPunct(st, ")")) expectPunct(st, ",");
   }
   expectPunct(st, ")");
   return params;
 }
 
-function parseDefault(st: ParseState, optional: boolean): Expr | undefined {
+function parseRestMark(st: ParseState): boolean {
+  if (!isPunct(st, "...")) return false;
+  st.i += 1;
+  return true;
+}
+
+function parseOptionalMark(st: ParseState, rest: boolean, sawOptional: boolean, pos: number): boolean {
+  if (st.failed) return false;
+  if (!isPunct(st, "?")) {
+    if (sawOptional && !rest) err(st, pos, "A required parameter cannot follow an optional parameter.");
+    return false;
+  }
+  if (rest) err(st, cur(st).pos, "A rest parameter cannot be optional.");
+  st.i += 1;
+  return true;
+}
+
+function parseDefault(st: ParseState, optional: boolean, rest: boolean): Expr | undefined {
   if (st.failed || !isPunct(st, "=")) return undefined;
   if (optional) err(st, cur(st).pos, "Parameter cannot have question mark and initializer.");
+  if (rest) err(st, cur(st).pos, "A rest parameter cannot have an initializer.");
   st.i += 1;
   return parseAssign(st);
 }

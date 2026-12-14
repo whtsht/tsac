@@ -398,52 +398,38 @@ function parseObjectType(st: ParseState): TypeNode {
 
 interface BinInfo {
   prec: number;
-  supported: boolean;
+  op: BinaryOp | "as" | undefined;
 }
 
 function binaryInfo(t: Token): BinInfo | undefined {
   if (t.kind === "ident") {
-    if (t.text === "as") return { prec: 8, supported: true };
-    if (t.text === "instanceof" || t.text === "in") return { prec: 8, supported: false };
+    if (t.text === "as") return { prec: 8, op: "as" };
+    if (t.text === "instanceof" || t.text === "in") return { prec: 8, op: undefined };
     return undefined;
   }
   if (t.kind !== "punct") return undefined;
   const p = t.text;
-  if (p === "||") return { prec: 2, supported: true };
-  if (p === "&&") return { prec: 3, supported: true };
-  if (p === "|") return { prec: 4, supported: true };
-  if (p === "^") return { prec: 5, supported: true };
-  if (p === "&") return { prec: 6, supported: true };
-  if (p === "===" || p === "!==") return { prec: 7, supported: true };
-  if (p === "==" || p === "!=") return { prec: 7, supported: false };
-  if (p === "<" || p === ">" || p === "<=" || p === ">=") return { prec: 8, supported: true };
-  if (p === "<<" || p === ">>" || p === ">>>") return { prec: 9, supported: true };
-  if (p === "+" || p === "-") return { prec: 10, supported: true };
-  if (p === "*" || p === "/" || p === "%") return { prec: 11, supported: true };
-  if (p === "**") return { prec: 12, supported: false };
-  return undefined;
-}
-
-function toBinaryOp(p: string): BinaryOp | undefined {
-  if (p === "+") return "+";
-  if (p === "-") return "-";
-  if (p === "*") return "*";
-  if (p === "/") return "/";
-  if (p === "%") return "%";
-  if (p === "<") return "<";
-  if (p === "<=") return "<=";
-  if (p === ">") return ">";
-  if (p === ">=") return ">=";
-  if (p === "===") return "===";
-  if (p === "!==") return "!==";
-  if (p === "&&") return "&&";
-  if (p === "||") return "||";
-  if (p === "&") return "&";
-  if (p === "|") return "|";
-  if (p === "^") return "^";
-  if (p === "<<") return "<<";
-  if (p === ">>") return ">>";
-  if (p === ">>>") return ">>>";
+  if (p === "||") return { prec: 2, op: "||" };
+  if (p === "&&") return { prec: 3, op: "&&" };
+  if (p === "|") return { prec: 4, op: "|" };
+  if (p === "^") return { prec: 5, op: "^" };
+  if (p === "&") return { prec: 6, op: "&" };
+  if (p === "===") return { prec: 7, op: "===" };
+  if (p === "!==") return { prec: 7, op: "!==" };
+  if (p === "==" || p === "!=") return { prec: 7, op: undefined };
+  if (p === "<") return { prec: 8, op: "<" };
+  if (p === ">") return { prec: 8, op: ">" };
+  if (p === "<=") return { prec: 8, op: "<=" };
+  if (p === ">=") return { prec: 8, op: ">=" };
+  if (p === "<<") return { prec: 9, op: "<<" };
+  if (p === ">>") return { prec: 9, op: ">>" };
+  if (p === ">>>") return { prec: 9, op: ">>>" };
+  if (p === "+") return { prec: 10, op: "+" };
+  if (p === "-") return { prec: 10, op: "-" };
+  if (p === "*") return { prec: 11, op: "*" };
+  if (p === "/") return { prec: 11, op: "/" };
+  if (p === "%") return { prec: 11, op: "%" };
+  if (p === "**") return { prec: 12, op: undefined };
   return undefined;
 }
 
@@ -648,11 +634,12 @@ function parseBinary(st: ParseState, minPrec: number): Expr {
     const t = cur(st);
     const info = binaryInfo(t);
     if (info === undefined || info.prec < minPrec) break;
-    if (!info.supported) {
+    const op = info.op;
+    if (op === undefined) {
       err(st, t.pos, "unsupported operator: " + t.text);
       break;
     }
-    if (t.kind === "ident" && t.text === "as") {
+    if (op === "as") {
       st.i += 1;
       if (isKeyword(st, "const")) {
         err(st, cur(st).pos, "'as const' is not supported");
@@ -662,8 +649,6 @@ function parseBinary(st: ParseState, minPrec: number): Expr {
       left = { kind: "As", expr: left, type: type, pos: t.pos };
       continue;
     }
-    const op = toBinaryOp(t.text);
-    if (op === undefined) break;
     st.i += 1;
     const right = parseBinary(st, info.prec + 1);
     left = { kind: "Binary", op: op, left: left, right: right, pos: t.pos };

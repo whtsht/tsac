@@ -2,6 +2,7 @@
 #define TSAC_H
 
 #include <math.h>
+#include <setjmp.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -329,6 +330,17 @@ double tsac_map_size(TsMap *m);
 TsMapIter tsac_map_iter(TsMap *m);
 TsMapEntry *tsac_map_next(TsMapIter *it);
 
+// A handler that a try statement installs; the handlers form a chain from the innermost one. The thrown value
+// is volatile because the function that installed the handler reads it after longjmp (C11 7.13.2.1).
+typedef struct TsHandler {
+  struct TsHandler *prev;
+  jmp_buf buf;
+  volatile TsValue value;
+} TsHandler;
+
+extern TsHandler *tsac_handler;
+
+_Noreturn void tsac_throw_value(TsValue v);
 _Noreturn void tsac_throw_error(TsString *message);
 _Noreturn void tsac_throw_object(TsObject *o);
 _Noreturn void tsac_unreachable(void);

@@ -433,19 +433,12 @@ function binaryInfo(t: Token): BinInfo | undefined {
   return undefined;
 }
 
+const ASSIGN_OPS: AssignOp[] = ["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>="];
+
 function toAssignOp(p: string): AssignOp | undefined {
-  if (p === "=") return "=";
-  if (p === "+=") return "+=";
-  if (p === "-=") return "-=";
-  if (p === "*=") return "*=";
-  if (p === "/=") return "/=";
-  if (p === "%=") return "%=";
-  if (p === "&=") return "&=";
-  if (p === "|=") return "|=";
-  if (p === "^=") return "^=";
-  if (p === "<<=") return "<<=";
-  if (p === ">>=") return ">>=";
-  if (p === ">>>=") return ">>>=";
+  for (const op of ASSIGN_OPS) {
+    if (op === p) return op;
+  }
   return undefined;
 }
 

@@ -243,10 +243,15 @@ Deno.test("statements", () => {
   );
 });
 
-Deno.test("code relying on automatic semicolon insertion is rejected", () => {
-  assertEquals(rejects("let x = 1\nlet y = 2;"), true);
-  assertEquals(rejects("function f(): number { return\n1; }"), true);
-  assertEquals(rejects("a\n++b;"), true);
+Deno.test("automatic semicolon insertion", () => {
+  assertEquals(p("let x = 1\nlet y = 2"), "(let x 1)\n(let y 2)");
+  assertEquals(p("{ a }"), "{a}");
+  assertEquals(p("function f(): void { return\n1; }"), "(function f ():void (return) 1)");
+  assertEquals(p("a\n++b;"), "a\n(++pre b)");
+  assertEquals(p("a\n(b)"), "(call a b)");
+  assertEquals(p("interface P { x: number\ny: string }"), "(interface P {x:number y:string})");
+  assertEquals(p("class A { x: number\ny: string }"), "(class A (x:number) (y:string))");
+  assertEquals(rejects("let x = 1 let y = 2;"), true);
 });
 
 Deno.test("object literals, object types and type declarations", () => {
@@ -334,7 +339,6 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "type T = { a: number b: number };",
       "interface A extends B { a: number }",
       "type T = never;",
-      "type T = number",
       "function f(): void { type T = number; }",
     ]
   ) {

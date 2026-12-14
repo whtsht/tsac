@@ -144,15 +144,19 @@ function expectPunct(st: ParseState, p: string): void {
   }
 }
 
+// Automatic semicolon insertion (ECMA-262 §12.10.1): a missing ';' is inserted before '}', at the end of the
+// input and before a token that follows a line terminator. The callers have consumed every token that the
+// grammar allows, so the current token is one that the grammar does not allow.
+function atSemicolon(st: ParseState): boolean {
+  const t = cur(st);
+  return isPunct(st, ";") || isPunct(st, "}") || t.kind === "eof" || t.nlBefore;
+}
+
 function expectSemicolon(st: ParseState): void {
   if (isPunct(st, ";")) {
     st.i += 1;
-  } else {
-    err(
-      st,
-      cur(st).pos,
-      "expected ';' at end of statement (tsac does not use automatic semicolon insertion)",
-    );
+  } else if (!atSemicolon(st)) {
+    err(st, cur(st).pos, "expected ';' at end of statement but found " + describe(cur(st)));
   }
 }
 
@@ -381,7 +385,7 @@ function parseObjectType(st: ParseState): TypeNode {
       props.push({ name: t.text, type: type, method: false, pos: t.pos });
     }
     if (isPunct(st, ";") || isPunct(st, ",")) st.i += 1;
-    else if (!isPunct(st, "}")) err(st, cur(st).pos, "expected ';' or '}' but found " + describe(cur(st)));
+    else if (!atSemicolon(st)) err(st, cur(st).pos, "expected ';' or '}' but found " + describe(cur(st)));
   }
   expectPunct(st, "}");
   return { kind: "TObject", props: props, pos: pos };
@@ -1474,17 +1478,9 @@ function parseStatement(st: ParseState, topLevel: boolean): Stmt {
         err(st, t.pos, "return is only allowed inside a function");
         return { kind: "Empty", pos: t.pos };
       }
-      if (isPunct(st, ";")) {
-        st.i += 1;
+      if (atSemicolon(st)) {
+        expectSemicolon(st);
         return { kind: "Return", value: undefined, pos: t.pos };
-      }
-      if (cur(st).nlBefore) {
-        err(
-          st,
-          cur(st).pos,
-          "a newline after 'return' is interpreted as 'return;' by automatic semicolon insertion; put the expression on the same line",
-        );
-        return { kind: "Empty", pos: t.pos };
       }
       const value = parseExpr(st);
       expectSemicolon(st);

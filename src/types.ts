@@ -34,9 +34,11 @@ export interface TypeParamInfo {
 
 export type Type = Member[];
 
+// The type of an optional parameter includes undefined.
 export interface FnParam {
   name: string;
   type: Type;
+  optional: boolean;
 }
 
 interface Prop {
@@ -365,7 +367,9 @@ function fnEquals(a: Member & { k: "fn" }, b: Member & { k: "fn" }): boolean {
   for (let i = 0; i < a.params.length; i++) {
     const p = a.params[i];
     const q = b.params[i];
-    if (p === undefined || q === undefined || !typeEquals(p.type, q.type)) return false;
+    if (p === undefined || q === undefined || p.optional !== q.optional || !typeEquals(p.type, q.type)) {
+      return false;
+    }
   }
   const r = a.ret;
   const t = b.ret;
@@ -749,7 +753,7 @@ function fnToString(m: Member & { k: "fn" }): string {
 
 function paramsToString(m: Member & { k: "fn" }): string {
   const params: string[] = [];
-  for (const p of m.params) params.push(p.name + ": " + typeToString(p.type));
+  for (const p of m.params) params.push(p.name + (p.optional ? "?: " : ": ") + typeToString(p.type));
   return params.join(", ");
 }
 

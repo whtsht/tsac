@@ -8,6 +8,8 @@ import {
   Type,
   typeEquals,
   typeToString,
+  UNDEFINED,
+  union,
   UNKNOWN,
   widen,
 } from "../types.ts";
@@ -75,14 +77,20 @@ export function checkArrow(
     if (p.type !== undefined) ty = resolveType(cx, p.type);
     else if (given !== undefined) ty = given.type;
     else report(cx, p.pos, "Parameter '" + p.name + "' implicitly has an 'any' type.");
+    if (p.optional) ty = union(ty, UNDEFINED);
     if (given === undefined || !typeEquals(ty, given.type)) matches = false;
-    params.push({ name: p.name, type: ty });
+    params.push({ name: p.name, type: ty, optional: p.optional });
     const sym = newVarSym(cx, p.name, false, false, p.pos);
     sym.declared = ty;
     sym.ready = true;
     syms.push(sym);
   }
   if (context !== undefined && matches) {
+    for (let i = 0; i < params.length; i++) {
+      const p = params[i];
+      const given = context.params[i];
+      if (p !== undefined && given !== undefined) p.optional = given.optional;
+    }
     for (let i = e.params.length; i < context.params.length; i++) {
       const p = context.params[i];
       if (p === undefined) break;
@@ -116,7 +124,7 @@ export function checkArrow(
   const fn: FuncSym = {
     name: "(arrow function)",
     params: syms,
-    required: syms.length,
+    required: requiredCount(params),
     ret: ret,
     cname: "arrow" + n,
     vslot: undefined,
@@ -172,6 +180,15 @@ export function checkArrow(
     ty: [{ k: "fn", params: params, ret: ret }],
     rep: "fn",
   };
+}
+
+function requiredCount(params: FnParam[]): number {
+  let n = 0;
+  for (const p of params) {
+    if (p.optional) break;
+    n += 1;
+  }
+  return n;
 }
 
 export function captureVar(cx: Cx, b: Binding & { k: "var" }, crossed: number): Binding {
@@ -253,12 +270,16 @@ export function checkFnCall(cx: Cx, f: Checked, args: Expr[], pos: number, env: 
     report(cx, pos, nullish);
     return errorResult();
   }
-  if (!arityOk(cx, pos, args.length, ft.params.length, ft.params.length)) return errorResult();
+  if (!arityOk(cx, pos, args.length, requiredCount(ft.params), ft.params.length)) return errorResult();
   const out: TExpr[] = [];
-  for (let i = 0; i < args.length; i++) {
+  for (let i = 0; i < ft.params.length; i++) {
     const a = args[i];
     const p = ft.params[i];
-    if (a === undefined || p === undefined) break;
+    if (p === undefined) break;
+    if (a === undefined) {
+      out.push(coerceTo({ e: { k: "undef" }, ty: UNDEFINED, rep: "val" }, p.type));
+      continue;
+    }
     const r = checkValue(cx, a, env, p.type);
     if (!failed(r) && !assignable(r.ty, p.type)) {
       report(

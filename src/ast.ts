@@ -89,6 +89,7 @@ export type Expr =
 export interface ArrowParam {
   name: string;
   type: TypeNode | undefined;
+  optional: boolean;
   pos: number;
 }
 

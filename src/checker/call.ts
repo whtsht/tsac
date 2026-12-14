@@ -650,9 +650,9 @@ function checkForEach(cx: Cx, e: Expr & { kind: "Call" }, obj: Checked, elem: Ty
   const a = onlyArg(cx, e, "forEach");
   if (a === undefined) return errorResult();
   const params: FnParam[] = [
-    { name: "value", type: elem },
-    { name: "index", type: NUMBER },
-    { name: "array", type: arrayOf(elem) },
+    { name: "value", type: elem, optional: false },
+    { name: "index", type: NUMBER, optional: false },
+    { name: "array", type: arrayOf(elem), optional: false },
   ];
   const expected: Type = [{ k: "fn", params: params, ret: undefined }];
   const r = checkValue(cx, a, env, expected);

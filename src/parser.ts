@@ -504,15 +504,20 @@ function parseArrow(st: ParseState): Expr {
   const pos = cur(st).pos;
   const params: ArrowParam[] = [];
   if (!isPunct(st, "(")) {
-    params.push({ name: bindingName(st), type: undefined, pos: pos });
+    params.push({ name: bindingName(st), type: undefined, optional: false, pos: pos });
   } else {
     st.i += 1;
+    let sawOptional = false;
     while (!st.failed && !isPunct(st, ")")) {
       const ppos = cur(st).pos;
       if (isPunct(st, "...")) err(st, ppos, "rest parameters are not supported");
       const name = bindingName(st);
-      if (!st.failed && isPunct(st, "?")) {
-        err(st, cur(st).pos, "optional parameters of arrow functions are not supported");
+      const optional = !st.failed && isPunct(st, "?");
+      if (optional) {
+        st.i += 1;
+        sawOptional = true;
+      } else if (!st.failed && sawOptional) {
+        err(st, ppos, "A required parameter cannot follow an optional parameter.");
       }
       let type: TypeNode | undefined = undefined;
       if (!st.failed && isPunct(st, ":")) {
@@ -520,7 +525,7 @@ function parseArrow(st: ParseState): Expr {
         type = parseType(st);
       }
       if (!st.failed && isPunct(st, "=")) err(st, cur(st).pos, "default parameter values are not supported");
-      params.push({ name: name, type: type, pos: ppos });
+      params.push({ name: name, type: type, optional: optional, pos: ppos });
       if (!isPunct(st, ")")) expectPunct(st, ",");
     }
     expectPunct(st, ")");

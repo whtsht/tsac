@@ -388,6 +388,7 @@ function hasMembers(cx: Cx, o: ObjType, shape: ObjType): boolean {
       const q = fn.params[i + 1];
       const s = sig.params[i];
       if (q === undefined || s === undefined || !typeEquals(q.declared, s.type)) return false;
+      if (s.optional !== i + 1 >= fn.required) return false;
     }
     const r = fn.ret;
     const s = sig.ret;
@@ -437,7 +438,9 @@ function substMember(cx: Cx, m: Member, map: Map<number, Type>, pos: number): Ty
   }
   if (m.k === "fn") {
     const params: FnParam[] = [];
-    for (const p of m.params) params.push({ name: p.name, type: substType(cx, p.type, map, pos) });
+    for (const p of m.params) {
+      params.push({ name: p.name, type: substType(cx, p.type, map, pos), optional: p.optional });
+    }
     return [{
       k: "fn",
       params: params,
@@ -484,7 +487,7 @@ export function typeKey(t: Type): string {
     else if (m.k === "map") parts.push("M(" + typeKey(m.key) + "," + typeKey(m.value) + ")");
     else if (m.k === "fn") {
       const ps: string[] = [];
-      for (const p of m.params) ps.push(typeKey(p.type));
+      for (const p of m.params) ps.push((p.optional ? "?" : "") + typeKey(p.type));
       parts.push("F(" + ps.join(",") + ")" + (m.ret === undefined ? "V" : typeKey(m.ret)));
     } else parts.push(typeToString([m]));
   }
@@ -594,8 +597,8 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
     cx.arrayDepth += 1;
     const params: FnParam[] = [];
     for (const p of t.params) {
-      if (p.optional) report(cx, p.pos, "optional parameters of function types are not supported yet");
-      params.push({ name: p.name, type: resolveTypeNode(cx, p.type) });
+      const type = resolveTypeNode(cx, p.type);
+      params.push({ name: p.name, type: p.optional ? union(type, UNDEFINED) : type, optional: p.optional });
     }
     const r = t.ret;
     const ret = r.kind === "TPrim" && r.name === "void" ? undefined : resolveTypeNode(cx, r);

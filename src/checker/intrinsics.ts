@@ -16,44 +16,44 @@ const INTRINSICS: IntrinsicDef[] = [
   {
     name: "numberFromString",
     source: "function numberFromString(text: string): number { return Number(text); }",
-    fn: "tsac_sys_number_from_string",
+    fn: "zelk_sys_number_from_string",
   },
   {
     name: "readTextFile",
     source: "function readTextFile(path: string): string | undefined {" +
       " try { return Deno.readTextFileSync(path); } catch { return undefined; } }",
-    fn: "tsac_sys_read_text_file",
+    fn: "zelk_sys_read_text_file",
   },
   {
     name: "writeTextFile",
     source: "function writeTextFile(path: string, text: string): boolean {" +
       " try { Deno.writeTextFileSync(path, text); return true; } catch { return false; } }",
-    fn: "tsac_sys_write_text_file",
+    fn: "zelk_sys_write_text_file",
   },
   {
     name: "args",
     source: "function args(): string[] { return Deno.args.slice(); }",
-    fn: "tsac_sys_args",
+    fn: "zelk_sys_args",
   },
   {
     name: "printErr",
     source: "function printErr(text: string): void { console.error(text); }",
-    fn: "tsac_sys_print_err",
+    fn: "zelk_sys_print_err",
   },
   {
     name: "write",
     source: "function write(text: string): void { Deno.stdout.writeSync(new TextEncoder().encode(text)); }",
-    fn: "tsac_sys_write",
+    fn: "zelk_sys_write",
   },
   {
     name: "nowMicros",
     source: "function nowMicros(): number { return performance.now() * 1000; }",
-    fn: "tsac_sys_now_micros",
+    fn: "zelk_sys_now_micros",
   },
   {
     name: "exit",
     source: "function exit(code: number): void { Deno.exit(code); }",
-    fn: "tsac_sys_exit",
+    fn: "zelk_sys_exit",
   },
   {
     name: "runCommand",
@@ -66,7 +66,7 @@ const INTRINSICS: IntrinsicDef[] = [
   {
     name: "currentDirectory",
     source: "function currentDirectory(): string { return Deno.cwd(); }",
-    fn: "tsac_sys_current_directory",
+    fn: "zelk_sys_current_directory",
   },
   {
     name: "dirOfModule",
@@ -123,7 +123,7 @@ export function checkIntrinsic(
       cx,
       f.pos,
       "the declaration of the intrinsic function '" + f.name +
-        "' differs from the one tsac implements: " + def.source,
+        "' differs from the one zelk implements: " + def.source,
     );
     return undefined;
   }

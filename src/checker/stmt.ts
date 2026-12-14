@@ -666,7 +666,7 @@ function checkForOf(cx: Cx, s: Stmt & { kind: "ForOf" }, env: Env, out: TStmt[])
       report(
         cx,
         s.iter.pos,
-        "iterating a Map is only supported with the destructuring 'for (const [key, value] of map)' (tsac " +
+        "iterating a Map is only supported with the destructuring 'for (const [key, value] of map)' (zelk " +
           "has no tuple types)",
       );
     } else if (kind !== "entries" && b.kind === "Pair") {

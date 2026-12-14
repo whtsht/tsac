@@ -216,7 +216,7 @@ export function coerceTo(r: Checked, t: Type): TExpr {
 }
 
 export function neverMessage(what: string): string {
-  return what + " has type 'never' here; tsac does not support using such a value";
+  return what + " has type 'never' here; zelk does not support using such a value";
 }
 
 export function arityOk(cx: Cx, pos: number, got: number, required: number, max: number): boolean {

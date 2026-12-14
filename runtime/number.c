@@ -50,7 +50,7 @@ static int format_positive(double v, char *buf) {
   return len;
 }
 
-int tsac_format_number(double v, char *buf) {
+int zelk_format_number(double v, char *buf) {
   if (isnan(v)) return (int)(strcpy(buf, "NaN"), 3);
   if (v == 0) return (int)(strcpy(buf, "0"), 1);
   if (isinf(v)) {
@@ -108,7 +108,7 @@ static bool is_unsigned_decimal(const char *t) {
 static double power_of_two_value(const uint8_t *vals, size_t n, int bits) {
   size_t total = n * (size_t)bits;
   size_t pad = (4 - total % 4) % 4;
-  char *hex = tsac_gc_alloc(3 + (total + pad) / 4 + 1, false);
+  char *hex = zelk_gc_alloc(3 + (total + pad) / 4 + 1, false);
   hex[0] = '0';
   hex[1] = 'x';
   size_t h = 2;
@@ -132,18 +132,18 @@ static double power_of_two_value(const uint8_t *vals, size_t n, int bits) {
 
 static double non_decimal_value(const char *digits, int bits) {
   size_t n = strlen(digits);
-  uint8_t *vals = tsac_gc_alloc(n + 1, false);
+  uint8_t *vals = zelk_gc_alloc(n + 1, false);
   for (size_t i = 0; i < n; i++) vals[i] = (uint8_t)(digits[i] - '0');
   return power_of_two_value(vals, n, bits);
 }
 
-double tsac_sys_number_from_string(TsString *text) {
+double zelk_sys_number_from_string(TsString *text) {
   uint32_t a = 0;
   uint32_t b = text->len;
   while (a < b && is_str_whitespace(text->data[a])) a++;
   while (b > a && is_str_whitespace(text->data[b - 1])) b--;
   if (a == b) return 0;
-  char *t = tsac_gc_alloc((size_t)(b - a) + 1, false);
+  char *t = zelk_gc_alloc((size_t)(b - a) + 1, false);
   for (uint32_t i = a; i < b; i++) {
     uint16_t c = text->data[i];
     if (c == 0 || c > 127) return NAN;
@@ -158,7 +158,7 @@ double tsac_sys_number_from_string(TsString *text) {
   return is_unsigned_decimal(u) ? strtod(t, NULL) : NAN;
 }
 
-uint32_t tsac_to_uint32_slow(double v) {
+uint32_t zelk_to_uint32_slow(double v) {
   if (!isfinite(v)) return 0;
   double m = fmod(trunc(v), 4294967296.0);
   if (m < 0) m += 4294967296.0;
@@ -172,7 +172,7 @@ static int digit_value(uint16_t c) {
   return 99;
 }
 
-double tsac_parse_int(TsString *s, double radix_arg) {
+double zelk_parse_int(TsString *s, double radix_arg) {
   uint32_t i = 0;
   uint32_t n = s->len;
   while (i < n && is_str_whitespace(s->data[i])) i++;
@@ -181,7 +181,7 @@ double tsac_parse_int(TsString *s, double radix_arg) {
     if (s->data[i] == '-') sign = -1;
     i++;
   }
-  int32_t radix = tsac_to_int32(radix_arg);
+  int32_t radix = zelk_to_int32(radix_arg);
   bool strip_prefix = true;
   if (radix != 0) {
     if (radix < 2 || radix > 36) return NAN;
@@ -204,14 +204,14 @@ double tsac_parse_int(TsString *s, double radix_arg) {
   double value;
   if (radix == 10) {
     uint32_t kept = count < 310 ? count : 310;
-    char *buf = tsac_gc_alloc((size_t)kept + 1, false);
+    char *buf = zelk_gc_alloc((size_t)kept + 1, false);
     for (uint32_t k = 0; k < kept; k++) buf[k] = (char)s->data[first + k];
     buf[kept] = '\0';
     value = strtod(buf, NULL);
   } else if ((radix & (radix - 1)) == 0) {
     int bits = 0;
     while ((1 << bits) < radix) bits++;
-    uint8_t *vals = tsac_gc_alloc((size_t)count + 1, false);
+    uint8_t *vals = zelk_gc_alloc((size_t)count + 1, false);
     for (uint32_t k = 0; k < count; k++) vals[k] = (uint8_t)digit_value(s->data[first + k]);
     value = power_of_two_value(vals, count, bits);
   } else {
@@ -233,7 +233,7 @@ double tsac_parse_int(TsString *s, double radix_arg) {
   return sign * value;
 }
 
-double tsac_math_round(double x) {
+double zelk_math_round(double x) {
   if (!isfinite(x) || x == 0) return x;
   if (x > 0 && x < 0.5) return 0.0;
   if (x < 0 && x >= -0.5) return -0.0;
@@ -242,13 +242,13 @@ double tsac_math_round(double x) {
   return r;
 }
 
-double tsac_math_max(double a, double b) {
+double zelk_math_max(double a, double b) {
   if (isnan(a) || isnan(b)) return NAN;
   if (a == 0 && b == 0) return signbit(a) ? b : a;
   return a > b ? a : b;
 }
 
-double tsac_math_min(double a, double b) {
+double zelk_math_min(double a, double b) {
   if (isnan(a) || isnan(b)) return NAN;
   if (a == 0 && b == 0) return signbit(a) ? a : b;
   return a < b ? a : b;

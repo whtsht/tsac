@@ -540,7 +540,7 @@ function checkOverride(cx: Cx, fn: FuncSym, overridden: FuncSym, first: number, 
     cx,
     pos,
     "method '" + fn.name + "' must have the parameter types and the return type of the method '" +
-      overridden.name + "' that it overrides, and may declare fewer parameters (tsac does not support " +
+      overridden.name + "' that it overrides, and may declare fewer parameters (zelk does not support " +
       "overriding methods with other types yet)",
   );
 }
@@ -760,7 +760,7 @@ export function checkThis(cx: Cx, env: Env, pos: number): void {
     cx,
     pos,
     "'this' cannot be used here because property '" + p + "' is not definitely assigned (until every " +
-      "property is assigned, tsac allows 'this' only in property reads and writes and in calls of methods " +
+      "property is assigned, zelk allows 'this' only in property reads and writes and in calls of methods " +
       "that use 'this' only to assign its properties and that no derived class overrides, so that no other " +
       "code can read a property that is still undefined)",
   );
@@ -816,7 +816,7 @@ export function checkBaseEscape(cx: Cx, cls: ClassSym): void {
       f.pos,
       "property '" + f.name + "' must be declared with 'declare' and accept undefined, because the " +
         "constructor of base class '" + b.name + "' lets 'this' escape before the constructor of '" +
-        cls.name + "' runs (tsac allows other code to see the instance only when it cannot read a " +
+        cls.name + "' runs (zelk allows other code to see the instance only when it cannot read a " +
         "property that is not yet assigned)",
     );
   }
@@ -884,7 +884,7 @@ export function reportMisplacedSuper(cx: Cx, pos: number): void {
     report(
       cx,
       pos,
-      "a call of 'super' must be a statement at the top level of the constructor (tsac requires this so " +
+      "a call of 'super' must be a statement at the top level of the constructor (zelk requires this so " +
         "that the constructor calls it exactly once before it uses 'this')",
     );
   }

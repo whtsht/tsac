@@ -99,7 +99,7 @@ class Square extends Shape {
 console.log(firstNegative([3, 1, -4, -1]), firstNegative([2, 7]));
 console.log(quad(3), twice(2) + twice(5));
 console.log(sub(note("a", 10), note("b", 3)), trace.s);
-console.log(greet("tsac") + ", " + greet("tsac", "hi"));
+console.log(greet("zelk") + ", " + greet("zelk", "hi"));
 console.log(fact(5));
 report(1);
 report(3);

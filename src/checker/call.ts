@@ -214,7 +214,7 @@ export function inferCall(
         cx,
         pos,
         "the type argument for '" + tp.name + "' cannot be inferred from the arguments (tsc infers " +
-          "'unknown'); tsac requires it to appear in the type of an argument other than an arrow function with unannotated parameters",
+          "'unknown'); zelk requires it to appear in the type of an argument other than an arrow function with unannotated parameters",
       );
       return undefined;
     }
@@ -285,7 +285,7 @@ function inferFrom(
       cx,
       pos,
       "the type argument for '" + bare.param.name + "' is inferred as both '" + typeToString(known) +
-        "' and '" + typeToString(t) + "' (tsac does not infer a common type)",
+        "' and '" + typeToString(t) + "' (zelk does not infer a common type)",
     );
     return false;
   }

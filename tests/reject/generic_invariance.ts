@@ -1,4 +1,4 @@
-// error: tsac requires the type arguments of instances of a generic class to be identical
+// error: zelk requires the type arguments of instances of a generic class to be identical
 class Animal {}
 class Dog extends Animal {}
 class Box<T> {

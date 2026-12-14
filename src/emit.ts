@@ -90,12 +90,12 @@ function typeofRep(rep: Rep): string {
 }
 
 function typeofTags(name: string): string[] {
-  if (name === "undefined") return ["TSAC_TAG_UNDEFINED"];
-  if (name === "number") return ["TSAC_TAG_NUMBER"];
-  if (name === "boolean") return ["TSAC_TAG_BOOLEAN"];
-  if (name === "string") return ["TSAC_TAG_STRING"];
-  if (name === "object") return ["TSAC_TAG_ARRAY", "TSAC_TAG_OBJECT", "TSAC_TAG_MAP", "TSAC_TAG_NULL"];
-  if (name === "function") return ["TSAC_TAG_FUNCTION"];
+  if (name === "undefined") return ["ZELK_TAG_UNDEFINED"];
+  if (name === "number") return ["ZELK_TAG_NUMBER"];
+  if (name === "boolean") return ["ZELK_TAG_BOOLEAN"];
+  if (name === "string") return ["ZELK_TAG_STRING"];
+  if (name === "object") return ["ZELK_TAG_ARRAY", "ZELK_TAG_OBJECT", "ZELK_TAG_MAP", "ZELK_TAG_NULL"];
+  if (name === "function") return ["ZELK_TAG_FUNCTION"];
   return [];
 }
 
@@ -105,21 +105,21 @@ function after(st: EmitState, e: TExpr, value: string): string {
 }
 
 function pointerTag(rep: Rep): string {
-  if (rep === "str") return "TSAC_TAG_STRING";
-  if (rep === "obj") return "TSAC_TAG_OBJECT";
-  if (rep === "map") return "TSAC_TAG_MAP";
-  if (rep === "fn") return "TSAC_TAG_FUNCTION";
-  return "TSAC_TAG_ARRAY";
+  if (rep === "str") return "ZELK_TAG_STRING";
+  if (rep === "obj") return "ZELK_TAG_OBJECT";
+  if (rep === "map") return "ZELK_TAG_MAP";
+  if (rep === "fn") return "ZELK_TAG_FUNCTION";
+  return "ZELK_TAG_ARRAY";
 }
 
 function convert(code: string, from: Rep, to: Rep): string {
   if (from === to) return code;
   if (to === "val") {
-    if (isNullableRep(from)) return "tsac_box_nptr(" + code + ", " + pointerTag(baseRep(from)) + ")";
-    return "tsac_box_" + repName(from) + "(" + code + ")";
+    if (isNullableRep(from)) return "zelk_box_nptr(" + code + ", " + pointerTag(baseRep(from)) + ")";
+    return "zelk_box_" + repName(from) + "(" + code + ")";
   }
   if (from === "val") {
-    if (isNullableRep(to)) return "((" + cType(to) + ")tsac_unbox_nptr(" + code + "))";
+    if (isNullableRep(to)) return "((" + cType(to) + ")zelk_unbox_nptr(" + code + "))";
     return code + ".u." + payload(to);
   }
   return code;
@@ -269,13 +269,13 @@ function layoutNumber(st: EmitState, layout: Layout): number {
   let fields = "NULL";
   if (entries.length > 0) {
     st.layoutDecls.push(
-      "static const TsShapeField tsac_shape_" + n + "_fields[] = {" + entries.join(", ") + "};",
+      "static const TsShapeField zelk_shape_" + n + "_fields[] = {" + entries.join(", ") + "};",
     );
-    fields = "tsac_shape_" + n + "_fields";
+    fields = "zelk_shape_" + n + "_fields";
   }
-  const cls = layout.cls === undefined ? "NULL" : "&tsac_class_" + classNumber(st, layout.cls);
+  const cls = layout.cls === undefined ? "NULL" : "&zelk_class_" + classNumber(st, layout.cls);
   st.layoutDecls.push(
-    "static const TsShape tsac_shape_" + n + " = {" + layout.fields.length + ", " + fields + ", " + cls +
+    "static const TsShape zelk_shape_" + n + " = {" + layout.fields.length + ", " + fields + ", " + cls +
       "};",
   );
   return n;
@@ -284,20 +284,20 @@ function layoutNumber(st: EmitState, layout: Layout): number {
 function classNumber(st: EmitState, cls: ClassDesc): number {
   const known = st.classes.get(cls.layout.id);
   if (known !== undefined) return known;
-  const base = cls.base === undefined ? "NULL" : "&tsac_class_" + classNumber(st, cls.base);
+  const base = cls.base === undefined ? "NULL" : "&zelk_class_" + classNumber(st, cls.base);
   const n = st.classes.size;
   st.classes.set(cls.layout.id, n);
   let vtable = "NULL";
   if (cls.vtable.length > 0) {
     const entries: string[] = [];
     for (const fn of cls.vtable) entries.push("(void (*)(void))" + fn.cname);
-    st.layoutDecls.push("static void (*const tsac_vtable_" + n + "[])(void) = {" + entries.join(", ") + "};");
-    vtable = "tsac_vtable_" + n;
+    st.layoutDecls.push("static void (*const zelk_vtable_" + n + "[])(void) = {" + entries.join(", ") + "};");
+    vtable = "zelk_vtable_" + n;
   }
   const ts = cls.toString;
   const toString = ts === undefined ? "NULL" : "(TsString * (*)(TsObject *))" + ts.cname;
   st.layoutDecls.push(
-    "static const TsClass tsac_class_" + n + " = {" + cString(cls.name) + ", " + base + ", " + vtable + ", " +
+    "static const TsClass zelk_class_" + n + " = {" + cString(cls.name) + ", " + base + ", " + vtable + ", " +
       toString + "};",
   );
   return n;
@@ -335,7 +335,7 @@ function layoutHasPointers(layout: Layout): boolean {
 
 function fieldAddr(st: EmitState, obj: string, layout: Layout | undefined, name: string, rep: Rep): string {
   const ct = cType(rep);
-  const lookup = "(" + ct + "*)((char*)" + obj + " + tsac_shape_offset(" + obj + "->shape, " +
+  const lookup = "(" + ct + "*)((char*)" + obj + " + zelk_shape_offset(" + obj + "->shape, " +
     propName(st, name) + "))";
   if (layout === undefined) return lookup;
   const cls = layout.cls;
@@ -343,7 +343,7 @@ function fieldAddr(st: EmitState, obj: string, layout: Layout | undefined, name:
     return "&((TsObj_" + layoutNumber(st, declaringLayout(cls, name)) + "*)" + obj + ")->" + fieldName(name);
   }
   const n = layoutNumber(st, layout);
-  return "(" + obj + "->shape == &tsac_shape_" + n + " ? &((TsObj_" + n + "*)" + obj + ")->" +
+  return "(" + obj + "->shape == &zelk_shape_" + n + " ? &((TsObj_" + n + "*)" + obj + ")->" +
     fieldName(name) + " : " + lookup + ")";
 }
 
@@ -387,7 +387,7 @@ function intExpr(st: EmitState, e: TExpr): string {
 }
 
 function int32Of(st: EmitState, e: TExpr): string {
-  return rangeOf(st.ranges, e) !== undefined ? intExpr(st, e) : "tsac_to_int32(" + expr(st, e) + ")";
+  return rangeOf(st.ranges, e) !== undefined ? intExpr(st, e) : "zelk_to_int32(" + expr(st, e) + ")";
 }
 
 function intBinary(st: EmitState, op: string, l: TExpr, r: TExpr): string {
@@ -410,7 +410,7 @@ function declare(st: EmitState, sym: VarSym, init: string): string {
   if (sym.global) return sym.cname + " = " + init + ";";
   const rep = repOfType(sym.declared);
   if (!sym.cell) return cType(rep) + volatile(st, sym) + " " + sym.cname + " = " + init + ";";
-  return varCType(sym) + " " + sym.cname + " = tsac_cell_new(sizeof(" + cType(rep) + "), " +
+  return varCType(sym) + " " + sym.cname + " = zelk_cell_new(sizeof(" + cType(rep) + "), " +
     (hasPointers(rep) ? "true" : "false") + "); *" + sym.cname + " = " + init + ";";
 }
 
@@ -466,35 +466,35 @@ function withDecls(decls: string, e: string): string {
 }
 
 function elemRef(arr: string, elem: Rep, index: string): string {
-  return "TSAC_ARR_DATA(" + arr + ", " + cType(elem) + ")[" + index + "]";
+  return "ZELK_ARR_DATA(" + arr + ", " + cType(elem) + ")[" + index + "]";
 }
 
 function elemRead(arr: string, elem: Rep, index: string): string {
   const read = elemRef(arr, elem, index);
-  if (elem === "val") return "tsac_unhole(" + read + ")";
-  if (isNullableRep(elem)) return "((" + cType(elem) + ")tsac_unhole_ptr(" + read + "))";
+  if (elem === "val") return "zelk_unhole(" + read + ")";
+  if (isNullableRep(elem)) return "((" + cType(elem) + ")zelk_unhole_ptr(" + read + "))";
   return elemLoaded(elem, read);
 }
 
 function elemOrUndefined(arr: string, elem: Rep, k: string): string {
   const rep = orUndefinedRep(elem);
-  const undef = rep === "val" ? "TSAC_UNDEFINED" : "NULL";
+  const undef = rep === "val" ? "ZELK_UNDEFINED" : "NULL";
   return k + " < 0 ? " + undef + " : " + convert(elemRead(arr, elem, k), elemValueRep(elem), rep);
 }
 
 function elemStored(elem: Rep, value: string): string {
-  return elem === "nbool" || elem === "nf64" ? "tsac_" + elem + "_from_val(" + value + ")" : value;
+  return elem === "nbool" || elem === "nf64" ? "zelk_" + elem + "_from_val(" + value + ")" : value;
 }
 
 function holeTest(ref: string, elem: Rep): string {
-  if (elem === "val") return " || " + ref + ".tag == TSAC_TAG_HOLE";
-  if (elem === "nbool") return " || " + ref + " == TSAC_NBOOL_HOLE";
-  if (elem === "nf64") return " || tsac_nf64_is_hole(" + ref + ")";
-  return isNullableRep(elem) ? " || " + ref + " == TSAC_HOLE_PTR" : "";
+  if (elem === "val") return " || " + ref + ".tag == ZELK_TAG_HOLE";
+  if (elem === "nbool") return " || " + ref + " == ZELK_NBOOL_HOLE";
+  if (elem === "nf64") return " || zelk_nf64_is_hole(" + ref + ")";
+  return isNullableRep(elem) ? " || " + ref + " == ZELK_HOLE_PTR" : "";
 }
 
 function elemLoaded(elem: Rep, read: string): string {
-  if (elem === "nbool" || elem === "nf64") return "tsac_" + elem + "_to_val(" + read + ")";
+  if (elem === "nbool" || elem === "nf64") return "zelk_" + elem + "_to_val(" + read + ")";
   return isNullableRep(elem) ? "(" + cType(elem) + ")" + read : read;
 }
 
@@ -507,9 +507,9 @@ function objNew(st: EmitState, layout: Layout, stack: boolean): string {
   const n = layoutNumber(st, layout);
   if (stack) {
     const v = slot(st, "TsObj_" + n);
-    return "(" + v + " = (TsObj_" + n + "){&tsac_shape_" + n + "}, (TsObject*)&" + v + ")";
+    return "(" + v + " = (TsObj_" + n + "){&zelk_shape_" + n + "}, (TsObject*)&" + v + ")";
   }
-  return "tsac_obj_new(sizeof(TsObj_" + n + "), &tsac_shape_" + n + ", " +
+  return "zelk_obj_new(sizeof(TsObj_" + n + "), &zelk_shape_" + n + ", " +
     (layoutHasPointers(layout) ? "true" : "false") + ")";
 }
 
@@ -535,53 +535,53 @@ function compoundAssign(st: EmitState, target: LValue, op: ArithOp | undefined, 
 }
 
 function combine(op: ArithOp | undefined, l: string, r: string): string {
-  if (op === undefined) return "tsac_str_concat(" + l + ", " + r + ")";
+  if (op === undefined) return "zelk_str_concat(" + l + ", " + r + ")";
   return arith(op, l, r);
 }
 
 function strFnName(fn: StrFn): string {
   switch (fn) {
     case "charCodeAt":
-      return "tsac_str_char_code_at";
+      return "zelk_str_char_code_at";
     case "parseInt":
-      return "tsac_parse_int";
+      return "zelk_parse_int";
     case "charAt":
-      return "tsac_str_char_at";
+      return "zelk_str_char_at";
     case "slice":
-      return "tsac_str_slice";
+      return "zelk_str_slice";
     case "substring":
-      return "tsac_str_substring";
+      return "zelk_str_substring";
     case "startsWith":
-      return "tsac_str_starts_with";
+      return "zelk_str_starts_with";
     case "includes":
-      return "tsac_str_includes";
+      return "zelk_str_includes";
     case "indexOf":
-      return "tsac_str_index_of";
+      return "zelk_str_index_of";
     case "repeat":
-      return "tsac_str_repeat";
+      return "zelk_str_repeat";
     case "fromCharCode":
-      return "tsac_str_from_char_code";
+      return "zelk_str_from_char_code";
     case "join":
-      return "tsac_arr_join";
+      return "zelk_arr_join";
   }
 }
 
 function mapFnName(fn: MapFn): string {
   switch (fn) {
     case "new":
-      return "tsac_map_new";
+      return "zelk_map_new";
     case "copy":
-      return "tsac_map_copy";
+      return "zelk_map_copy";
     case "get":
-      return "tsac_map_get";
+      return "zelk_map_get";
     case "set":
-      return "tsac_map_set";
+      return "zelk_map_set";
     case "has":
-      return "tsac_map_has";
+      return "zelk_map_has";
     case "delete":
-      return "tsac_map_delete";
+      return "zelk_map_delete";
     case "size":
-      return "tsac_map_size";
+      return "zelk_map_size";
   }
 }
 
@@ -598,37 +598,37 @@ function arrStoreSuffix(rep: Rep): string {
 }
 
 function arrFnName(fn: ArrFn, elem: Rep): string {
-  if (fn === "includes") return elem === "str" ? "tsac_arr_includes_str" : "tsac_arr_includes_f64";
-  if (fn === "concat") return "tsac_arr_concat";
-  if (fn === "slice") return "tsac_arr_slice";
-  if (fn === "fill") return "tsac_arr_fill_" + arrStoreSuffix(elem);
-  return "tsac_arr_pop";
+  if (fn === "includes") return elem === "str" ? "zelk_arr_includes_str" : "zelk_arr_includes_f64";
+  if (fn === "concat") return "zelk_arr_concat";
+  if (fn === "slice") return "zelk_arr_slice";
+  if (fn === "fill") return "zelk_arr_fill_" + arrStoreSuffix(elem);
+  return "zelk_arr_pop";
 }
 
 function mathCall(fn: MathFn, args: string[]): string {
   if (fn === "max" || fn === "min") {
     if (args.length === 0) return fn === "max" ? "(-INFINITY)" : "INFINITY";
     let acc = args[0] ?? "";
-    for (let i = 1; i < args.length; i++) acc = "tsac_math_" + fn + "(" + acc + ", " + (args[i] ?? "") + ")";
+    for (let i = 1; i < args.length; i++) acc = "zelk_math_" + fn + "(" + acc + ", " + (args[i] ?? "") + ")";
     return acc;
   }
   const arg = args[0] ?? "";
   if (fn === "abs") return "fabs(" + arg + ")";
-  if (fn === "round") return "tsac_math_round(" + arg + ")";
+  if (fn === "round") return "zelk_math_round(" + arg + ")";
   return fn + "(" + arg + ")";
 }
 
 function truthyKindTest(kind: string, v: string): string {
-  if (kind === "bool") return "(" + v + ".tag == TSAC_TAG_BOOLEAN && " + v + ".u.boolean)";
+  if (kind === "bool") return "(" + v + ".tag == ZELK_TAG_BOOLEAN && " + v + ".u.boolean)";
   if (kind === "num") {
     const n = v + ".u.num";
-    return "(" + v + ".tag == TSAC_TAG_NUMBER && " + n + " == " + n + " && " + n + " != 0)";
+    return "(" + v + ".tag == ZELK_TAG_NUMBER && " + n + " == " + n + " && " + n + " != 0)";
   }
-  if (kind === "str") return "(" + v + ".tag == TSAC_TAG_STRING && " + v + ".u.str->len != 0)";
-  if (kind === "arr") return "(" + v + ".tag == TSAC_TAG_ARRAY)";
-  if (kind === "obj") return "(" + v + ".tag == TSAC_TAG_OBJECT)";
-  if (kind === "map") return "(" + v + ".tag == TSAC_TAG_MAP)";
-  return "(" + v + ".tag == TSAC_TAG_FUNCTION)";
+  if (kind === "str") return "(" + v + ".tag == ZELK_TAG_STRING && " + v + ".u.str->len != 0)";
+  if (kind === "arr") return "(" + v + ".tag == ZELK_TAG_ARRAY)";
+  if (kind === "obj") return "(" + v + ".tag == ZELK_TAG_OBJECT)";
+  if (kind === "map") return "(" + v + ".tag == ZELK_TAG_MAP)";
+  return "(" + v + ".tag == ZELK_TAG_FUNCTION)";
 }
 
 function truthyTest(rep: Rep, v: string, kinds: string[] | undefined): string {
@@ -636,13 +636,13 @@ function truthyTest(rep: Rep, v: string, kinds: string[] | undefined): string {
   if (rep === "f64") return "(" + v + " == " + v + " && " + v + " != 0)";
   if (rep === "str") return "(" + v + "->len != 0)";
   if (rep === "val") {
-    if (kinds === undefined) return "tsac_truthy(" + v + ")";
+    if (kinds === undefined) return "zelk_truthy(" + v + ")";
     const tests: string[] = [];
     for (const kind of kinds) tests.push(truthyKindTest(kind, v));
     return tests.length === 0 ? "((void)" + v + ", false)" : "(" + tests.join(" || ") + ")";
   }
   if (isNullableRep(rep)) {
-    return rep === "nstr" ? "(TSAC_IS_PTR(" + v + ") && " + v + "->len != 0)" : "TSAC_IS_PTR(" + v + ")";
+    return rep === "nstr" ? "(ZELK_IS_PTR(" + v + ") && " + v + "->len != 0)" : "ZELK_IS_PTR(" + v + ")";
   }
   return "((void)" + v + ", true)";
 }
@@ -650,12 +650,12 @@ function truthyTest(rep: Rep, v: string, kinds: string[] | undefined): string {
 function arith(op: string, l: string, r: string): string {
   if (op === "%") return "fmod(" + l + ", " + r + ")";
   if (op === "&" || op === "|" || op === "^") {
-    return "((double)(tsac_to_int32(" + l + ") " + op + " tsac_to_int32(" + r + ")))";
+    return "((double)(zelk_to_int32(" + l + ") " + op + " zelk_to_int32(" + r + ")))";
   }
-  const count = "(tsac_to_uint32(" + r + ") & 31)";
-  if (op === "<<") return "((double)(int32_t)((uint32_t)tsac_to_int32(" + l + ") << " + count + "))";
-  if (op === ">>") return "((double)(tsac_to_int32(" + l + ") >> " + count + "))";
-  if (op === ">>>") return "((double)(tsac_to_uint32(" + l + ") >> " + count + "))";
+  const count = "(zelk_to_uint32(" + r + ") & 31)";
+  if (op === "<<") return "((double)(int32_t)((uint32_t)zelk_to_int32(" + l + ") << " + count + "))";
+  if (op === ">>") return "((double)(zelk_to_int32(" + l + ") >> " + count + "))";
+  if (op === ">>>") return "((double)(zelk_to_uint32(" + l + ") >> " + count + "))";
   return "(" + l + " " + op + " " + r + ")";
 }
 
@@ -668,9 +668,9 @@ function expr(st: EmitState, e: TExpr): string {
     case "str":
       return stringLiteral(st, e.v);
     case "undef":
-      return "TSAC_UNDEFINED";
+      return "ZELK_UNDEFINED";
     case "null":
-      return "TSAC_NULL";
+      return "ZELK_NULL";
     case "var":
       if (st.fixedParams.has(e.sym.cname)) return paramName(st, e.sym);
       return isIntVar(st, e.sym) ? "((double)" + e.sym.cname + ")" : varRef(e.sym);
@@ -697,7 +697,7 @@ function expr(st: EmitState, e: TExpr): string {
             expr(st, target.index)) +
             "; " + cType(elemValueRep(elem)) + " " + v + " = " + expr(st, e.value) + "; ";
           const stored = elemStored(elem, v);
-          const set = "tsac_arr_set" + elemAccessSuffix(elem);
+          const set = "zelk_arr_set" + elemAccessSuffix(elem);
           if (intIndex) {
             code += "if ((uint32_t)" + i + " < " + a + "->len) " + elemRef(a, elem, i) + " = " + stored +
               "; else " +
@@ -706,7 +706,7 @@ function expr(st: EmitState, e: TExpr): string {
             code += set + "(" + a + ", " + i + ", " + stored + tag + "); ";
           }
         } else {
-          code += "double " + v + " = " + expr(st, e.value) + "; tsac_arr_set_length(" + a + ", " + v + "); ";
+          code += "double " + v + " = " + expr(st, e.value) + "; zelk_arr_set_length(" + a + ", " + v + "); ";
         }
         return code + v + "; })";
       }
@@ -736,7 +736,7 @@ function expr(st: EmitState, e: TExpr): string {
     case "neg":
       return "(-" + expr(st, e.e) + ")";
     case "bitnot":
-      return "((double)~tsac_to_int32(" + expr(st, e.e) + "))";
+      return "((double)~zelk_to_int32(" + expr(st, e.e) + "))";
     case "not":
       return "(!" + expr(st, e.e) + ")";
     case "arith": {
@@ -754,15 +754,15 @@ function expr(st: EmitState, e: TExpr): string {
       const l = s.vals[0] ?? "";
       const r = s.vals[1] ?? "";
       if (e.rep === "str") {
-        if (e.op === "===") return withDecls(s.decls, "tsac_str_eq(" + l + ", " + r + ")");
-        if (e.op === "!==") return withDecls(s.decls, "(!tsac_str_eq(" + l + ", " + r + "))");
-        return withDecls(s.decls, "(tsac_str_compare(" + l + ", " + r + ") " + e.op + " 0)");
+        if (e.op === "===") return withDecls(s.decls, "zelk_str_eq(" + l + ", " + r + ")");
+        if (e.op === "!==") return withDecls(s.decls, "(!zelk_str_eq(" + l + ", " + r + "))");
+        return withDecls(s.decls, "(zelk_str_compare(" + l + ", " + r + ") " + e.op + " 0)");
       }
       if (e.rep === "nstr") {
         const a = temp(st);
         const b = temp(st);
-        const strs = "TSAC_IS_PTR(" + a + ") && TSAC_IS_PTR(" + b + ")";
-        const eq = "(" + a + " == " + b + " || (" + strs + " && tsac_str_eq(" + a + ", " + b + ")))";
+        const strs = "ZELK_IS_PTR(" + a + ") && ZELK_IS_PTR(" + b + ")";
+        const eq = "(" + a + " == " + b + " || (" + strs + " && zelk_str_eq(" + a + ", " + b + ")))";
         return withDecls(
           s.decls,
           "({ TsString* " + a + " = " + l + "; TsString* " + b + " = " + r + "; " +
@@ -771,19 +771,19 @@ function expr(st: EmitState, e: TExpr): string {
         );
       }
       if (e.rep === "val") {
-        if (e.op === "===") return withDecls(s.decls, "tsac_val_eq(" + l + ", " + r + ")");
-        return withDecls(s.decls, "(!tsac_val_eq(" + l + ", " + r + "))");
+        if (e.op === "===") return withDecls(s.decls, "zelk_val_eq(" + l + ", " + r + ")");
+        return withDecls(s.decls, "(!zelk_val_eq(" + l + ", " + r + "))");
       }
       const op = e.op === "===" ? "==" : e.op === "!==" ? "!=" : e.op;
       return withDecls(s.decls, "(" + l + " " + op + " " + r + ")");
     }
     case "isundef":
     case "isnull": {
-      const tag = e.k === "isundef" ? "TSAC_TAG_UNDEFINED" : "TSAC_TAG_NULL";
+      const tag = e.k === "isundef" ? "ZELK_TAG_UNDEFINED" : "ZELK_TAG_NULL";
       const rep = repOf(e.e);
       if (rep === "val") return "(" + expr(st, e.e) + ".tag == " + tag + ")";
       if (isNullableRep(rep)) {
-        return "(" + expr(st, e.e) + " == " + (e.k === "isundef" ? "NULL" : "TSAC_NULL_PTR") + ")";
+        return "(" + expr(st, e.e) + " == " + (e.k === "isundef" ? "NULL" : "ZELK_NULL_PTR") + ")";
       }
       return after(st, e.e, "false");
     }
@@ -810,20 +810,20 @@ function expr(st: EmitState, e: TExpr): string {
       const t = temp(st);
       const rep = repOf(e.l);
       const nullish = rep === "val"
-        ? t + ".tag == TSAC_TAG_UNDEFINED || " + t + ".tag == TSAC_TAG_NULL"
-        : "!TSAC_IS_PTR(" + t + ")";
+        ? t + ".tag == ZELK_TAG_UNDEFINED || " + t + ".tag == ZELK_TAG_NULL"
+        : "!ZELK_IS_PTR(" + t + ")";
       return "({ " + cType(rep) + " " + t + " = " + expr(st, e.l) + "; " + nullish + " ? " + expr(st, e.r) +
         " : " + convert(t, rep, e.rep) + "; })";
     }
     case "tostr": {
       const rep = repOf(e.e);
-      if (isNullableRep(rep)) return "tsac_str_from_val(" + convert(expr(st, e.e), rep, "val") + ")";
-      return "tsac_str_from_" + repName(rep) + "(" + expr(st, e.e) + ")";
+      if (isNullableRep(rep)) return "zelk_str_from_val(" + convert(expr(st, e.e), rep, "val") + ")";
+      return "zelk_str_from_" + repName(rep) + "(" + expr(st, e.e) + ")";
     }
     case "typeof": {
       const rep = repOf(e.e);
       if (rep === "val" || isNullableRep(rep)) {
-        return "tsac_typeof(" + convert(expr(st, e.e), rep, "val") + ")";
+        return "zelk_typeof(" + convert(expr(st, e.e), rep, "val") + ")";
       }
       return after(st, e.e, stringLiteral(st, typeofRep(rep)));
     }
@@ -852,26 +852,26 @@ function expr(st: EmitState, e: TExpr): string {
       const cls = e.cls;
       const rep = repOf(e.e);
       if (cls !== undefined) {
-        const desc = "&tsac_class_" + classNumber(st, cls);
-        if (rep === "obj") return "tsac_check_obj(" + expr(st, e.e) + ", " + desc + ", " + target + ")";
-        const checked = "tsac_check_instance(" + convert(expr(st, e.e), rep, "val") + ", " + mask + "u, " +
+        const desc = "&zelk_class_" + classNumber(st, cls);
+        if (rep === "obj") return "zelk_check_obj(" + expr(st, e.e) + ", " + desc + ", " + target + ")";
+        const checked = "zelk_check_instance(" + convert(expr(st, e.e), rep, "val") + ", " + mask + "u, " +
           arrType + ", " + desc + ", " + target + ")";
         return convert(checked, "val", rep);
       }
-      if (rep === "arr") return "tsac_check_arr(" + expr(st, e.e) + ", " + arrType + ", " + target + ")";
+      if (rep === "arr") return "zelk_check_arr(" + expr(st, e.e) + ", " + arrType + ", " + target + ")";
       if (isNullableRep(rep)) {
-        return "((" + cType(rep) + ")tsac_check_nptr(" + expr(st, e.e) + ", " + pointerTag(baseRep(rep)) +
+        return "((" + cType(rep) + ")zelk_check_nptr(" + expr(st, e.e) + ", " + pointerTag(baseRep(rep)) +
           ", " +
           mask + "u, " + arrType + ", " + target + "))";
       }
-      return "tsac_check_val(" + expr(st, e.e) + ", " + mask + "u, " + arrType + ", " + target + ")";
+      return "zelk_check_val(" + expr(st, e.e) + ", " + mask + "u, " + arrType + ", " + target + ")";
     }
     case "concat": {
       const lo = objectConversion(e.l);
       const ro = objectConversion(e.r);
       if (lo === undefined && ro === undefined) {
         const s = sequence(st, [e.l, e.r]);
-        return withDecls(s.decls, "tsac_str_concat(" + (s.vals[0] ?? "") + ", " + (s.vals[1] ?? "") + ")");
+        return withDecls(s.decls, "zelk_str_concat(" + (s.vals[0] ?? "") + ", " + (s.vals[1] ?? "") + ")");
       }
       const s = sequence(st, [lo === undefined ? e.l : lo, ro === undefined ? e.r : ro]);
       const a = temp(st);
@@ -879,9 +879,9 @@ function expr(st: EmitState, e: TExpr): string {
       const av = s.vals[0] ?? "";
       const bv = s.vals[1] ?? "";
       return withDecls(
-        s.decls + "TsString* " + a + " = " + (lo === undefined ? av : "tsac_str_from_obj(" + av + ")") +
-          "; TsString* " + b + " = " + (ro === undefined ? bv : "tsac_str_from_obj(" + bv + ")") + "; ",
-        "tsac_str_concat(" + a + ", " + b + ")",
+        s.decls + "TsString* " + a + " = " + (lo === undefined ? av : "zelk_str_from_obj(" + av + ")") +
+          "; TsString* " + b + " = " + (ro === undefined ? bv : "zelk_str_from_obj(" + bv + ")") + "; ",
+        "zelk_str_concat(" + a + ", " + b + ")",
       );
     }
     case "strlen":
@@ -904,7 +904,7 @@ function expr(st: EmitState, e: TExpr): string {
     }
     case "arrlit": {
       const t = temp(st);
-      let code = "({ TsArray* " + t + " = tsac_arr_new(" + e.elems.length + ", sizeof(" + cType(e.elem) +
+      let code = "({ TsArray* " + t + " = zelk_arr_new(" + e.elems.length + ", sizeof(" + cType(e.elem) +
         "), " + (hasPointers(e.elem) ? "true" : "false") + ", " + cString(e.elemType) + "); ";
       let i = 0;
       for (const x of e.elems) {
@@ -914,7 +914,7 @@ function expr(st: EmitState, e: TExpr): string {
       return code + t + "; })";
     }
     case "newarr":
-      return "tsac_arr_new_holes(" + expr(st, e.len) + ", sizeof(" + cType(e.elem) + "), " +
+      return "zelk_arr_new_holes(" + expr(st, e.len) + ", sizeof(" + cType(e.elem) + "), " +
         (hasPointers(e.elem) ? "true" : "false") + ", " + cString(e.elemType) + ")";
     case "index": {
       const arr = temp(st);
@@ -932,23 +932,23 @@ function expr(st: EmitState, e: TExpr): string {
         }
         const ref = elemRef(arr, e.elem, k);
         const fast = e.elem === "val"
-          ? "tsac_unhole(" + ref + ")"
+          ? "zelk_unhole(" + ref + ")"
           : isNullableRep(e.elem)
-          ? "tsac_unhole_ptr(" + ref + ")"
+          ? "zelk_unhole_ptr(" + ref + ")"
           : ref;
-        const slow = "tsac_arr_get" + elemAccessSuffix(e.elem) + "_slow(" + arr + ", (double)" + k + ")";
+        const slow = "zelk_arr_get" + elemAccessSuffix(e.elem) + "_slow(" + arr + ", (double)" + k + ")";
         return "({ " + decl + elemLoaded(e.elem, "(" + inside + " ? " + fast + " : " + slow + ")") + "; })";
       }
       if (holey) {
-        const read = "tsac_arr_get" + elemAccessSuffix(e.elem) + "(" + arr + ", " + expr(st, e.index) + ")";
+        const read = "zelk_arr_get" + elemAccessSuffix(e.elem) + "(" + arr + ", " + expr(st, e.index) + ")";
         return "({ " + decl + elemLoaded(e.elem, read) + "; })";
       }
       if (e.checked) {
-        const at = "tsac_arr_checked_index(" + arr + ", " + expr(st, e.index) + ")";
+        const at = "zelk_arr_checked_index(" + arr + ", " + expr(st, e.index) + ")";
         return "({ " + decl + elemRef(arr, e.elem, at) + "; })";
       }
       const k = temp(st);
-      return "({ " + decl + "int64_t " + k + " = tsac_arr_index(" + arr + ", " + expr(st, e.index) + "); " +
+      return "({ " + decl + "int64_t " + k + " = zelk_arr_index(" + arr + ", " + expr(st, e.index) + "); " +
         elemOrUndefined(arr, e.elem, k) + "; })";
     }
     case "objlit": {
@@ -981,7 +981,7 @@ function expr(st: EmitState, e: TExpr): string {
     case "prop": {
       const o = temp(st);
       if (e.layout === undefined && e.rep === "val") {
-        return "({ TsObject* " + o + " = " + expr(st, e.obj) + "; tsac_shape_read_val(" + o + ", " +
+        return "({ TsObject* " + o + " = " + expr(st, e.obj) + "; zelk_shape_read_val(" + o + ", " +
           propName(st, e.name) + "); })";
       }
       return "({ TsObject* " + o + " = " + expr(st, e.obj) + "; *" +
@@ -990,7 +990,7 @@ function expr(st: EmitState, e: TExpr): string {
     }
     case "push": {
       const s = sequence(st, [e.arr, e.value]);
-      const fn = "tsac_arr_push_" + arrStoreSuffix(e.elem);
+      const fn = "zelk_arr_push_" + arrStoreSuffix(e.elem);
       return withDecls(s.decls, fn + "(" + (s.vals[0] ?? "") + ", " + (s.vals[1] ?? "") + ")");
     }
     case "arrfn": {
@@ -998,7 +998,7 @@ function expr(st: EmitState, e: TExpr): string {
       if (e.fn === "pop" && recv !== undefined) {
         const arr = temp(st);
         const k = temp(st);
-        return "({ TsArray* " + arr + " = " + expr(st, recv) + "; int64_t " + k + " = tsac_arr_pop(" + arr +
+        return "({ TsArray* " + arr + " = " + expr(st, recv) + "; int64_t " + k + " = zelk_arr_pop(" + arr +
           "); " + elemOrUndefined(arr, e.elem, k) + "; })";
       }
       const s = sequence(st, e.args);
@@ -1078,15 +1078,15 @@ function expr(st: EmitState, e: TExpr): string {
       }
       let i = 0;
       for (const a of e.args) {
-        if (i > 0) code += "tsac_log_sep(); ";
+        if (i > 0) code += "zelk_log_sep(); ";
         const rep = repOf(a);
         const v = vals[i] ?? "";
         code += isNullableRep(rep)
-          ? "tsac_log_val(" + convert(v, rep, "val") + "); "
-          : "tsac_log_" + repName(rep) + "(" + v + "); ";
+          ? "zelk_log_val(" + convert(v, rep, "val") + "); "
+          : "zelk_log_" + repName(rep) + "(" + v + "); ";
         i += 1;
       }
-      return code + "tsac_log_end(); })";
+      return code + "zelk_log_end(); })";
     }
   }
 }
@@ -1110,7 +1110,7 @@ function closure(st: EmitState, fn: FuncSym, caps: TExpr[], body: TStmt[], stack
   if (!known) {
     st.arrows.push({ fn: fn, body: body });
     if (env.length === 0) {
-      st.layoutDecls.push("static TsFunc tsac_fn_" + fn.cname + " = {(void (*)(void))" + fn.cname + "};");
+      st.layoutDecls.push("static TsFunc zelk_fn_" + fn.cname + " = {(void (*)(void))" + fn.cname + "};");
     } else {
       let members = "";
       let i = 0;
@@ -1121,14 +1121,14 @@ function closure(st: EmitState, fn: FuncSym, caps: TExpr[], body: TStmt[], stack
       st.layoutDecls.push("typedef struct { TsFunc base;" + members + " } " + envStruct(fn) + ";");
     }
   }
-  if (env.length === 0) return "(&tsac_fn_" + fn.cname + ")";
+  if (env.length === 0) return "(&zelk_fn_" + fn.cname + ")";
   let pointers = false;
   for (const v of env) {
     if (v.cell || hasPointers(repOfType(v.declared))) pointers = true;
   }
   const t = temp(st);
   const struct = envStruct(fn);
-  let code = "({ " + struct + "* " + t + " = (" + struct + "*)tsac_func_new(sizeof(" + struct +
+  let code = "({ " + struct + "* " + t + " = (" + struct + "*)zelk_func_new(sizeof(" + struct +
     "), (void (*)(void))" + fn.cname + ", " + (pointers ? "true" : "false") + "); ";
   if (stack) {
     const v = slot(st, struct);
@@ -1192,7 +1192,7 @@ function leaveTries(st: EmitState, depth: number): void {
   for (let i = exits.length - 1; i >= depth; i--) {
     const x = exits[i];
     if (x === undefined || x.k !== "try") continue;
-    line(st, "tsac_handler = " + x.handler + ".prev;");
+    line(st, "zelk_handler = " + x.handler + ".prev;");
     const fin = x.finalizer;
     if (fin === undefined) continue;
     st.exits = exits.slice(0, i);
@@ -1231,12 +1231,12 @@ function tryStmt(st: EmitState, s: TStmt & { k: "try" }): void {
   line(st, "{");
   st.indent += 1;
   line(st, "TsHandler " + t + ";");
-  line(st, t + ".prev = tsac_handler;");
-  line(st, "tsac_handler = &" + t + ";");
+  line(st, t + ".prev = zelk_handler;");
+  line(st, "zelk_handler = &" + t + ";");
   line(st, "if (setjmp(" + t + ".buf) == 0) {");
   exitBlock(st, { k: "try", handler: t, finalizer: fin }, s.body);
   st.indent += 1;
-  line(st, "tsac_handler = " + t + ".prev;");
+  line(st, "zelk_handler = " + t + ".prev;");
   st.indent -= 1;
   line(st, "} else {");
   st.indent += 1;
@@ -1247,7 +1247,7 @@ function tryStmt(st: EmitState, s: TStmt & { k: "try" }): void {
     line(st, "{");
     block(st, fin ?? []);
     line(st, "}");
-    line(st, "tsac_throw_value(" + t + ".value);");
+    line(st, "zelk_throw_value(" + t + ".value);");
   }
   st.indent -= 1;
   line(st, "}");
@@ -1327,8 +1327,8 @@ function stmt(st: EmitState, s: TStmt): void {
       const entry = temp(st);
       line(st, "{");
       st.indent += 1;
-      line(st, "TsMapIter " + it + " = tsac_map_iter(" + expr(st, s.iter) + ");");
-      line(st, "for (TsMapEntry* " + entry + "; (" + entry + " = tsac_map_next(&" + it + ")) != NULL;) {");
+      line(st, "TsMapIter " + it + " = zelk_map_iter(" + expr(st, s.iter) + ");");
+      line(st, "for (TsMapEntry* " + entry + "; (" + entry + " = zelk_map_next(&" + it + ")) != NULL;) {");
       st.indent += 1;
       const key = s.key;
       if (key !== undefined) {
@@ -1375,10 +1375,10 @@ function stmt(st: EmitState, s: TStmt): void {
       return;
     }
     case "throw":
-      line(st, "tsac_throw_error(" + (s.message === undefined ? "NULL" : expr(st, s.message)) + ");");
+      line(st, "zelk_throw_error(" + (s.message === undefined ? "NULL" : expr(st, s.message)) + ");");
       return;
     case "throwval":
-      line(st, "tsac_throw_value(" + expr(st, s.e) + ");");
+      line(st, "zelk_throw_value(" + expr(st, s.e) + ");");
       return;
     case "break":
     case "continue":
@@ -1417,7 +1417,7 @@ function switchStmt(st: EmitState, s: TStmt & { k: "switch" }): void {
     first = false;
   }
   line(st, "switch (" + sel + ") {");
-  if (s.exhaustive) line(st, "default: tsac_unreachable();");
+  if (s.exhaustive) line(st, "default: zelk_unreachable();");
   for (let i = 0; i < s.bodies.length; i++) {
     line(st, "case " + i + ": {");
     exitBlock(st, { k: "switch" }, s.bodies[i] ?? []);
@@ -1444,7 +1444,7 @@ function intrinsicBody(st: EmitState, fn: FuncSym, code: TIntrinsic): void {
     case "command": {
       const n = layoutNumber(st, code.layout);
       const struct = "TsObj_" + n;
-      line(st, "TsCommandOutput r = tsac_sys_run_command(" + params.join(", ") + ");");
+      line(st, "TsCommandOutput r = zelk_sys_run_command(" + params.join(", ") + ");");
       line(st, struct + "* o = (" + struct + "*)" + objNew(st, code.layout, false) + ";");
       line(st, "o->" + fieldName("code") + " = r.code;");
       line(st, "o->" + fieldName("stdout") + " = r.out;");
@@ -1459,7 +1459,7 @@ function intrinsicBody(st: EmitState, fn: FuncSym, code: TIntrinsic): void {
 function zeroValue(rep: Rep): string {
   if (rep === "f64") return "0";
   if (rep === "bool") return "false";
-  if (rep === "val") return "TSAC_UNDEFINED";
+  if (rep === "val") return "ZELK_UNDEFINED";
   return "NULL";
 }
 
@@ -1616,7 +1616,7 @@ export function emitC(prog: TProgram): string {
   line(st, "");
   const mainOuter = beginFrame(st);
   block(st, prog.main);
-  endFrame(st, mainOuter, "void tsac_main(void)");
+  endFrame(st, mainOuter, "void zelk_main(void)");
   line(st, "}");
   for (let n = 0; n < st.arrows.length; n++) {
     const a = st.arrows[n];
@@ -1635,7 +1635,7 @@ export function emitC(prog: TProgram): string {
     endFrame(st, arrowOuter, signature(st, a.fn));
     line(st, "}");
   }
-  let header = '// Generated by tsac\n#include "tsac.h"\n\n';
+  let header = '// Generated by zelk\n#include "zelk.h"\n\n';
   for (const d of st.stringDecls) header += d + "\n";
   if (st.stringDecls.length > 0) header += "\n";
   if (st.propNames.size > 0) {

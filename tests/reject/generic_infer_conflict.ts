@@ -1,4 +1,4 @@
-// error: the type argument for 'T' is inferred as both 'A' and 'B' (tsac does not infer a common type)
+// error: the type argument for 'T' is inferred as both 'A' and 'B' (zelk does not infer a common type)
 function pick<T>(a: T, b: T): T {
   return a;
 }

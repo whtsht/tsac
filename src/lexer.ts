@@ -13,7 +13,7 @@ export interface Token {
   marked: boolean;
 }
 
-export const INTRINSIC_MARK = "// @tsac-intrinsic";
+export const INTRINSIC_MARK = "// @zelk-intrinsic";
 
 export function tokenKey(t: Token): string {
   return t.kind + " " + (t.kind === "str" ? t.value : t.text);

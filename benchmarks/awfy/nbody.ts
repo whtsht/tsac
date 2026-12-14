@@ -6,7 +6,7 @@
 //
 // Based on nbody.java ported to SOM, and then JavaScript by Stefan Marr.
 //
-// Ported to TypeScript for tsac from the JavaScript version in
+// Ported to TypeScript for zelk from the JavaScript version in
 // https://github.com/smarr/are-we-fast-yet (benchmarks/JavaScript/nbody.js, commit 44ee62e2).
 
 import { Benchmark } from "./benchmark.ts";

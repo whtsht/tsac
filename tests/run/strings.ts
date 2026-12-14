@@ -16,7 +16,7 @@ function compare(a: string, b: string): void {
   console.log(a === b, a !== b, a < b, a <= b, a > b, a >= b);
 }
 
-console.log(greet("tsac"));
+console.log(greet("zelk"));
 console.log(repeat("ab", 3));
 console.log(repeat("x", 0).length, repeat("x", 0));
 console.log(1, "" + 1 + 2, 1 + 2 + "", 0.1 + 0.2 + "", "n=" + -0, "b=" + true + false);

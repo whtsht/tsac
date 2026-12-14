@@ -1,3 +1,3 @@
 import { greet } from "./lib";
 
-console.log(greet("tsac"));
+console.log(greet("zelk"));

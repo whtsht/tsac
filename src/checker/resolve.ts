@@ -792,15 +792,15 @@ export function invarianceNote(s: Type, t: Type): string {
     a !== undefined && b !== undefined && a.k === "obj" && b.k === "obj" && a.obj.generic !== undefined &&
     a.obj.generic === b.obj.generic
   ) {
-    return " tsac requires the type arguments of instances of a generic class to be identical (tsc relates " +
+    return " zelk requires the type arguments of instances of a generic class to be identical (tsc relates " +
       "them covariantly, which lets a write through one type break the other)";
   }
   if (nominalMismatch(s, t)) {
-    return " tsac compares class types by name (tsc compares them by their members, so it can accept a " +
+    return " zelk compares class types by name (tsc compares them by their members, so it can accept a " +
       "value that is not an instance of the class)";
   }
   if (!assignableCovariant(s, t)) return "";
-  return " tsac requires corresponding properties to have identical types (tsc relates them covariantly, " +
+  return " zelk requires corresponding properties to have identical types (tsc relates them covariantly, " +
     "which lets a write through one type break the other)";
 }
 

@@ -227,7 +227,7 @@ export function uncapturedMessage(cx: Cx, sym: VarSym, crossed: number, text: st
   }
   if (sym.forHead && !isCopied(cx, sym)) {
     return "arrow functions cannot capture the 'let' variable of a 'for' statement that is assigned after " +
-      "its declaration ('" + text + "'); JavaScript copies it for each iteration, which tsac does not " +
+      "its declaration ('" + text + "'); JavaScript copies it for each iteration, which zelk does not " +
       "support yet";
   }
   return undefined;

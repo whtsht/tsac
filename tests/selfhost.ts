@@ -1,6 +1,6 @@
 // Self-hosting test.
 //
-// 1. tsac, run by Deno, compiles src/main.ts into a native compiler.
+// 1. zelk, run by Deno, compiles src/main.ts into a native compiler.
 // 2. Both compilers compile every test file and src/main.ts with --emit-c. The C code, the
 //    diagnostics and the exit code must be equal. For src/main.ts, the native compiler then reproduces
 //    its own C code. Building the native compiler again from that code would give the same compiler, so
@@ -9,7 +9,7 @@
 import { listTests, outputPath, root, run, runJobs, TEST_DIRS } from "./common.ts";
 
 const outDir = root + "out/selfhost/";
-const nativeCompiler = outDir + "tsac";
+const nativeCompiler = outDir + "zelk";
 
 function readIfExists(path: string): string | undefined {
   try {

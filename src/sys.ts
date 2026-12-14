@@ -1,4 +1,4 @@
-// @tsac-intrinsic
+// @zelk-intrinsic
 export function numberFromString(text: string): number {
   return Number(text);
 }
@@ -15,7 +15,7 @@ export function stringFromCharCodes(codes: number[]): string {
   return out;
 }
 
-// @tsac-intrinsic
+// @zelk-intrinsic
 export function readTextFile(path: string): string | undefined {
   try {
     return Deno.readTextFileSync(path);
@@ -24,7 +24,7 @@ export function readTextFile(path: string): string | undefined {
   }
 }
 
-// @tsac-intrinsic
+// @zelk-intrinsic
 export function writeTextFile(path: string, text: string): boolean {
   try {
     Deno.writeTextFileSync(path, text);
@@ -34,12 +34,12 @@ export function writeTextFile(path: string, text: string): boolean {
   }
 }
 
-// @tsac-intrinsic
+// @zelk-intrinsic
 export function args(): string[] {
   return Deno.args.slice();
 }
 
-// @tsac-intrinsic
+// @zelk-intrinsic
 export function printErr(text: string): void {
   console.error(text);
 }
@@ -48,7 +48,7 @@ export function print(text: string): void {
   console.log(text);
 }
 
-// @tsac-intrinsic
+// @zelk-intrinsic
 export function exit(code: number): void {
   Deno.exit(code);
 }
@@ -59,7 +59,7 @@ export interface CommandResult {
   stderr: string;
 }
 
-// @tsac-intrinsic
+// @zelk-intrinsic
 export function runCommand(cmd: string, cmdArgs: string[]): CommandResult {
   const out = new Deno.Command(cmd, { args: cmdArgs }).outputSync();
   const dec = new TextDecoder();
@@ -70,12 +70,12 @@ export function runCommand(cmd: string, cmdArgs: string[]): CommandResult {
   };
 }
 
-// @tsac-intrinsic
+// @zelk-intrinsic
 export function currentDirectory(): string {
   return Deno.cwd();
 }
 
-// @tsac-intrinsic
+// @zelk-intrinsic
 export function dirOfModule(): string {
   return new URL(".", import.meta.url).pathname;
 }

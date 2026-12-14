@@ -1,4 +1,4 @@
-// error: Type 'B' is not assignable to type 'A'. tsac compares class types by name
+// error: Type 'B' is not assignable to type 'A'. zelk compares class types by name
 class A {
   declare x: number;
   constructor() {

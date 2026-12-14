@@ -1,9 +1,9 @@
-// @tsac-intrinsic
+// @zelk-intrinsic
 function write(text: string): void {
   Deno.stdout.writeSync(new TextEncoder().encode(text));
 }
 
-// @tsac-intrinsic
+// @zelk-intrinsic
 function nowMicros(): number {
   return performance.now() * 1000;
 }

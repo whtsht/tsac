@@ -20,7 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 //
-// Ported to TypeScript for tsac from the JavaScript version in
+// Ported to TypeScript for zelk from the JavaScript version in
 // https://github.com/smarr/are-we-fast-yet (benchmarks/JavaScript/list.js, commit 44ee62e2).
 
 import { Benchmark } from "./benchmark.ts";

@@ -146,7 +146,7 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
     const fn = newFuncSym(cx, gf.name, f.params, f.ret, prefix + "_m_" + f.name, self, f.pos);
     cx.typeParams = bindings;
     fn.typeParams = own;
-    fn.overloads = declareOverloads(cx, f, fn, self, false);
+    fn.overloads = declareOverloads(cx, f, fn, self, bindings, false);
     methods.set(f.name, fn);
     if (!concrete) {
       fn.vslot = gf.vslot;
@@ -243,14 +243,24 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
 // (isImplementationCompatibleWithOverload), zelk requires that each parameter type of the implementation
 // accepts the signature's, so that a call converts each argument to the implementation's parameter type
 // without a run-time check.
-function declareOverloads(cx: Cx, m: Method, impl: FuncSym, self: Type, check: boolean): FuncSym[] {
+function declareOverloads(
+  cx: Cx,
+  m: Method,
+  impl: FuncSym,
+  self: Type,
+  scope: Map<string, Type>,
+  check: boolean,
+): FuncSym[] {
   const out: FuncSym[] = [];
   for (const s of m.overloads) {
-    if (s.typeParams.length > 0 || m.typeParams.length > 0) {
-      report(cx, s.pos, "generic overload signatures are not supported yet");
+    if (m.typeParams.length > 0) {
+      report(cx, s.pos, "overload signatures of generic methods are not supported yet");
       continue;
     }
+    const own = declareTypeParams(cx, s.typeParams, scope);
     const sig = newFuncSym(cx, impl.name, s.params, s.ret, impl.cname, self, s.pos);
+    cx.typeParams = scope;
+    sig.typeParams = own;
     if (check && !overloadCompatible(sig, impl)) {
       report(cx, s.pos, "This overload signature is not compatible with its implementation signature.");
     }
@@ -396,7 +406,7 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
     const fn = newFuncSym(cx, c.name + "." + f.name, f.params, f.ret, cname + "_m_" + f.name, self, f.pos);
     cx.typeParams = classScope;
     fn.typeParams = own;
-    fn.overloads = declareOverloads(cx, f, fn, self, true);
+    fn.overloads = declareOverloads(cx, f, fn, self, classScope, true);
     methods.set(f.name, fn);
     const overridden = base === undefined ? undefined : findMethod(base, f.name);
     const isToString = f.name === "toString";

@@ -495,7 +495,18 @@ function checkOverloadCall(
     return errorResult();
   }
   recordCall(cx, fn, e.pos);
-  const checked = checkCallArgs(cx, e.args, e.pos, env, sig.params.slice(1), sig.required - 1, sig.rest);
+  const params = sig.params.slice(1);
+  let map = new Map<number, Type>();
+  let checked: TExpr[] | undefined = undefined;
+  if (sig.typeParams.length > 0) {
+    const r = inferCall(cx, sig.typeParams, e.args, e.pos, env, params, sig.required - 1, sig.rest);
+    if (r !== undefined) {
+      checked = r.args;
+      map = r.map;
+    }
+  } else {
+    checked = checkCallArgs(cx, e.args, e.pos, env, params, sig.required - 1, sig.rest);
+  }
   if (checked === undefined) return errorResult();
   invalidateCall(cx, env, fn);
   const args: TExpr[] = [];
@@ -504,13 +515,14 @@ function checkOverloadCall(
     const q = sig.params[i];
     const a = checked[i - 1];
     if (p === undefined) break;
-    const r: Checked = a === undefined || q === undefined
+    const t = q === undefined ? UNDEFINED : substitute(cx, q.declared, map, e.pos);
+    const r: Checked = a === undefined
       ? { e: { k: "undef" }, ty: UNDEFINED, rep: "val" }
-      : { e: a, ty: q.declared, rep: repOfType(q.declared) };
+      : { e: a, ty: t, rep: repOfType(t) };
     args.push(coerceTo(r, p.declared));
   }
   const call = methodCall(fn, obj, cls, args);
-  const ret = sig.ret;
+  const ret = sig.ret === undefined ? undefined : substitute(cx, sig.ret, map, e.pos);
   if (ret === undefined) return { e: call.e, ty: NEVER, rep: "void" };
   if (assignable(call.ty, ret)) return { e: coerceTo(call, ret), ty: ret, rep: repOfType(ret) };
   return checkCast(cx, call, ret, e.pos);
@@ -523,22 +535,29 @@ function chooseOverload(cx: Cx, sigs: FuncSym[], args: Expr[], env: Env): FuncSy
   }
   if (fits.length <= 1) return fits[0];
   for (const sig of fits) {
-    const exprs = sig.rest ? packRest(cx, args, sig.params.length - 1, sig.required - 1, 0) : args;
-    if (exprs === undefined) continue;
-    let ok = true;
     cx.dry += 1;
-    const scratch = cloneEnv(env);
-    for (let i = 0; i < exprs.length && ok; i++) {
-      const a = exprs[i];
-      const p = sig.params[i + 1];
-      if (a === undefined || p === undefined) break;
-      const r = checkValue(cx, a, scratch, p.declared);
-      ok = !failed(r) && assignable(r.ty, p.declared);
-    }
+    const ok = accepts(cx, sig, args, cloneEnv(env));
     cx.dry -= 1;
     if (ok) return sig;
   }
   return undefined;
+}
+
+function accepts(cx: Cx, sig: FuncSym, args: Expr[], env: Env): boolean {
+  const params = sig.params.slice(1);
+  if (sig.typeParams.length > 0) {
+    return inferCall(cx, sig.typeParams, args, 0, env, params, sig.required - 1, sig.rest) !== undefined;
+  }
+  const exprs = sig.rest ? packRest(cx, args, params.length, sig.required - 1, 0) : args;
+  if (exprs === undefined) return false;
+  for (let i = 0; i < exprs.length; i++) {
+    const a = exprs[i];
+    const p = params[i];
+    if (a === undefined || p === undefined) break;
+    const r = checkValue(cx, a, env, p.declared);
+    if (failed(r) || !assignable(r.ty, p.declared)) return false;
+  }
+  return true;
 }
 
 function isPrimitiveType(t: Type): boolean {

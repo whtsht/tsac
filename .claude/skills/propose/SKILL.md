@@ -19,7 +19,9 @@ The domain of an idea is one of these.
 Run the agents one at a time, in this order. Give each agent only the number and the paths that the step
 names, not your own reasoning.
 
-1. **Read the idea** with `gh issue view <n>`, and choose its domain.
+1. **Claim.** Read the idea with `gh issue view <n> --comments`. When it has a comment `Working on this.`,
+   stop. Otherwise post `Working on this.` with `gh issue comment <n>`, keep the URL that it prints, and
+   choose the domain of the idea.
 2. **Survey.** Start `survey-bug` or `survey-perf` with the issue number and the path of the draft,
    `out/issue/<n>.md`.
 3. **Judge.** Start `judge-worth` with the path of the draft. This step runs once, and a later return to step
@@ -42,6 +44,9 @@ names, not your own reasoning.
 7. **Proofread** the draft with the `proofread` skill.
 8. **Post** with `gh issue edit <n> --title ... --body-file ... --remove-label idea`. Fetch the posted body
    with `gh issue view <n> --json body` and compare it with the draft.
+
+Whenever this skill ends, at a stop or after step 8, delete the comment `Working on this.` that step 1 posted,
+with `gh api -X DELETE repos/whtsht/tsac/issues/comments/<id>`.
 
 Post as a new idea each problem or change that you or an agent notices outside this issue, and each part that
 `narrow-scope` assigns to another problem, with `gh issue create --label idea --title ... --body ...`. The

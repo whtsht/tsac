@@ -10,13 +10,24 @@ as in the `propose` skill.
 
 ## Steps
 
-1. **Branch.** Read the issue with `gh issue view <n>`, and create a branch from `main`.
-2. **Implement** by the section of the domain below.
-3. **Review the code** by the Code review section below.
-4. **Write the description** of the pull request in `out/pr/<n>.md`, by the Pull request section below.
-5. **Proofread** the description with the `proofread` skill.
-6. **Open the pull request** to `main` with `gh pr create --title ... --body-file ...`. Fetch the posted body
+1. **Claim.** Read the issue with `gh issue view <n> --comments`, and in the same way each issue that its body
+   says must be fixed together with it. When any of them has a comment `Working on this.`, stop. Otherwise
+   post `Working on this.` on each of them with `gh issue comment`, and keep the URL that it prints. Fix all
+   of them in this pull request.
+2. **Branch.** Create a branch from `main`.
+3. **Implement** by the section of the domain below.
+4. **Review the code** by the Code review section below.
+5. **Write the description** of the pull request in `out/pr/<n>.md`, by the Pull request section below.
+6. **Proofread** the description with the `proofread` skill.
+7. **Open the pull request** to `main` with `gh pr create --title ... --body-file ...`. Fetch the posted body
    with `gh pr view --json body` and compare it with the description.
+
+When a regression that the change causes can be fixed only with the fix of another issue, claim that issue as
+in step 1 and fix it in this pull request too. When it already has a comment `Working on this.`, stop.
+
+When you stop without opening a pull request, delete each comment `Working on this.` that you posted, with
+`gh api -X DELETE repos/whtsht/tsac/issues/comments/<id>`. Then leave the issue open, or close it with a
+comment that says why.
 
 Post as a new idea each problem or change that you or an agent notices outside this issue, with
 `gh issue create --label idea --title ... --body ...`. The body says what was noticed and where it shows, with
@@ -27,7 +38,8 @@ a program and its output or a `path:line`.
 Every line of the fix traces to a reproduced failure.
 
 1. **Reproduce.** Compile the program of the issue (`deno run -A src/main.ts bug.ts -o out/bug`), run it, and
-   run it with `deno run -A bug.ts`. Record both outputs and exit codes.
+   run it with `deno run -A bug.ts`. Record both outputs and exit codes. When tsac already prints Deno's
+   output and exit code, post both on the issue, close it, and stop.
 2. **Failing test first.** Add the program as a test in `tests/run`, `tests/throw`, `tests/cast` or
    `tests/reject` (see the header of `tests/runner.ts` for which). Confirm that it fails, and commit it alone
    before the fix.

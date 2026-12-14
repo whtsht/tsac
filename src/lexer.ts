@@ -372,6 +372,18 @@ function readString(st: LexState): string {
   return stringFromCharCodes(out);
 }
 
+function token(
+  kind: TokenKind,
+  text: string,
+  value: string,
+  num: number,
+  pos: number,
+  nlBefore: boolean,
+  marked: boolean,
+): Token {
+  return { kind: kind, text: text, value: value, num: num, pos: pos, nlBefore: nlBefore, marked: marked };
+}
+
 export function tokenize(src: string, diags: Diag[]): Token[] {
   const st: LexState = { src: src, pos: 0, diags: diags, marked: false };
   const toks: Token[] = [];
@@ -383,42 +395,18 @@ export function tokenize(src: string, diags: Diag[]): Token[] {
     if (diags.length !== errorsBefore) break;
     const start = st.pos;
     if (st.pos >= src.length) {
-      toks.push({
-        kind: "eof",
-        text: "",
-        value: "",
-        num: 0,
-        pos: start,
-        nlBefore: nl,
-        marked: marked,
-      });
+      toks.push(token("eof", "", "", 0, start, nl, marked));
       return toks;
     }
     const c = peek(st, 0);
     if (isDigit(c) || (c === 46 && isDigit(peek(st, 1)))) {
       const v = readNumber(st);
       const text = src.slice(start, st.pos);
-      toks.push({
-        kind: "num",
-        text: text,
-        value: text,
-        num: v,
-        pos: start,
-        nlBefore: nl,
-        marked: marked,
-      });
+      toks.push(token("num", text, text, v, start, nl, marked));
     } else if (c === 34 || c === 39) {
       const v = readString(st);
       const text = src.slice(start, st.pos);
-      toks.push({
-        kind: "str",
-        text: text,
-        value: v,
-        num: 0,
-        pos: start,
-        nlBefore: nl,
-        marked: marked,
-      });
+      toks.push(token("str", text, v, 0, start, nl, marked));
     } else if (isIdentStart(c)) {
       while (isIdentPart(peek(st, 0))) st.pos += 1;
       if (peek(st, 0) === 92 || peek(st, 0) > 127) {
@@ -426,15 +414,7 @@ export function tokenize(src: string, diags: Diag[]): Token[] {
         break;
       }
       const text = src.slice(start, st.pos);
-      toks.push({
-        kind: "ident",
-        text: text,
-        value: text,
-        num: 0,
-        pos: start,
-        nlBefore: nl,
-        marked: marked,
-      });
+      toks.push(token("ident", text, text, 0, start, nl, marked));
     } else if (c === 96) {
       fail(st, start, "template literals are not supported");
     } else {
@@ -452,25 +432,9 @@ export function tokenize(src: string, diags: Diag[]): Token[] {
         break;
       }
       st.pos += matched.length;
-      toks.push({
-        kind: "punct",
-        text: matched,
-        value: matched,
-        num: 0,
-        pos: start,
-        nlBefore: nl,
-        marked: marked,
-      });
+      toks.push(token("punct", matched, matched, 0, start, nl, marked));
     }
   }
-  toks.push({
-    kind: "eof",
-    text: "",
-    value: "",
-    num: 0,
-    pos: st.pos,
-    nlBefore: false,
-    marked: false,
-  });
+  toks.push(token("eof", "", "", 0, st.pos, false, false));
   return toks;
 }

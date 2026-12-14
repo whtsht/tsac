@@ -627,8 +627,9 @@ function parseBinary(st: ParseState, minPrec: number): Expr {
     if (op === "as") {
       st.i += 1;
       if (isKeyword(st, "const")) {
-        err(st, cur(st).pos, "'as const' is not supported");
-        break;
+        st.i += 1;
+        left = { kind: "AsConst", expr: left, pos: t.pos };
+        continue;
       }
       const type = parseType(st);
       left = { kind: "As", expr: left, type: type, pos: t.pos };

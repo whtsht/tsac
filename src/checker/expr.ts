@@ -41,7 +41,7 @@ import {
   unparen,
 } from "./context.ts";
 import { invalidateCall, isDefinitelyAssigned, varType } from "./env.ts";
-import { checkArrayLit, checkObjectLit } from "./literal.ts";
+import { checkArrayLit, checkConst, checkObjectLit } from "./literal.ts";
 import { checkNew } from "./map.ts";
 import { closuresCrossed, isImported, lookup } from "./names.ts";
 import { checkArrow, uncapturedMessage } from "./closure.ts";
@@ -177,8 +177,8 @@ function toStr(cx: Cx, r: Checked, pos: number, env: Env): TExpr {
 
 export function checkValue(cx: Cx, e: Expr, env: Env, expected: Type | undefined): Checked {
   const u = unparen(e);
-  if (u.kind === "ArrayLit") return checkArrayLit(cx, u, env, expected);
-  if (u.kind === "ObjectLit") return checkObjectLit(cx, u, env, expected);
+  if (u.kind === "ArrayLit") return checkArrayLit(cx, u, env, expected, false);
+  if (u.kind === "ObjectLit") return checkObjectLit(cx, u, env, expected, false);
   if (u.kind === "Binary" && u.op === "??") return checkCoalesce(cx, u, env, expected);
   if (u.kind === "Cond") return checkConditional(cx, u, env, expected);
   if (u.kind === "New") return checkNew(cx, u, env, expected);
@@ -233,9 +233,9 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
     case "Paren":
       return checkExpr(cx, e.expr, env, false);
     case "ArrayLit":
-      return checkArrayLit(cx, e, env, undefined);
+      return checkArrayLit(cx, e, env, undefined, false);
     case "ObjectLit":
-      return checkObjectLit(cx, e, env, undefined);
+      return checkObjectLit(cx, e, env, undefined, false);
     case "Unary": {
       if (e.op === "!") return condAsValue(cx, e, env);
       if (e.op === "typeof") {
@@ -381,6 +381,8 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
     }
     case "NonNull":
       return checkNonNull(cx, checkExpr(cx, e.expr, env, false), e.pos);
+    case "AsConst":
+      return checkConst(cx, e.expr, env);
   }
 }
 

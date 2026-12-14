@@ -77,6 +77,7 @@ export type Expr =
   | { kind: "Index"; object: Expr; index: Expr; pos: number }
   | { kind: "As"; expr: Expr; type: TypeNode; pos: number }
   | { kind: "NonNull"; expr: Expr; pos: number }
+  | { kind: "AsConst"; expr: Expr; pos: number }
   | { kind: "Cond"; cond: Expr; then: Expr; else: Expr; pos: number }
   | {
     kind: "Arrow";

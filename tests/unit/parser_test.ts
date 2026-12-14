@@ -63,6 +63,8 @@ function ex(e: Expr): string {
       return "(as " + ex(e.expr) + " " + ty(e.type) + ")";
     case "NonNull":
       return "(! " + ex(e.expr) + ")";
+    case "AsConst":
+      return "(as-const " + ex(e.expr) + ")";
     case "Cond":
       return "(? " + ex(e.cond) + " " + ex(e.then) + " " + ex(e.else) + ")";
     case "New":
@@ -291,6 +293,7 @@ Deno.test("object literals, object types and type declarations", () => {
   assertEquals(p("{ a; }"), "{a}");
   assertEquals(p("o.p.q = o.r;"), "(= (. (. o p) q) (. o r))");
   assertEquals(p("`a${x}b${y}`;"), '(+ (+ (+ "a" x) "b") y)');
+  assertEquals(p("[1] as const as T;"), "(as (as-const [1]) T)");
   assertEquals(rejects("`a${x`;"), true);
   assertEquals(rejects("`a${}`;"), true);
 });
@@ -349,7 +352,6 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "(x = 1) => x;",
       "f(x) => x;",
       "for (;;) { () => { break; }; }",
-      "x as const;",
       "let undefined = 1;",
       "1 = 2;",
       "let o = { ...a };",

@@ -537,16 +537,7 @@ function parseArrow(st: ParseState): Expr {
     const e = parseAssign(st);
     return { kind: "Arrow", params: params, ret: ret, body: undefined, expr: e, pos: arrowPos };
   }
-  const savedLoop = st.loopDepth;
-  const savedSwitch = st.switchDepth;
-  const savedFunction = st.inFunction;
-  st.loopDepth = 0;
-  st.switchDepth = 0;
-  st.inFunction = true;
-  const body = parseBlock(st);
-  st.inFunction = savedFunction;
-  st.loopDepth = savedLoop;
-  st.switchDepth = savedSwitch;
+  const body = parseFunctionBody(st);
   return { kind: "Arrow", params: params, ret: ret, body: body, expr: undefined, pos: arrowPos };
 }
 
@@ -1029,11 +1020,12 @@ function parseParams(st: ParseState): Param[] {
 function parseFunctionBody(st: ParseState): Stmt[] {
   const savedLoop = st.loopDepth;
   const savedSwitch = st.switchDepth;
+  const savedFunction = st.inFunction;
   st.loopDepth = 0;
   st.switchDepth = 0;
   st.inFunction = true;
   const body = parseBlock(st);
-  st.inFunction = false;
+  st.inFunction = savedFunction;
   st.loopDepth = savedLoop;
   st.switchDepth = savedSwitch;
   return body;

@@ -4,7 +4,7 @@
 // The original license details are available here:
 // http://web.archive.org/web/20050825101121/http://www.sunlabs.com/people/mario/java_benchmarking/index.html
 //
-// Ported to TypeScript for tsac from the JavaScript version in
+// Ported to TypeScript for zelk from the JavaScript version in
 // https://github.com/smarr/are-we-fast-yet (benchmarks/JavaScript/deltablue.js, commit 44ee62e2).
 
 import { Benchmark } from "./benchmark.ts";

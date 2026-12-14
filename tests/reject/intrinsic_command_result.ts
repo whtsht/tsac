@@ -5,7 +5,7 @@ interface CommandResult {
   stderr: string;
 }
 
-// @tsac-intrinsic
+// @zelk-intrinsic
 function runCommand(cmd: string, cmdArgs: string[]): CommandResult {
   const out = new Deno.Command(cmd, { args: cmdArgs }).outputSync();
   const dec = new TextDecoder();

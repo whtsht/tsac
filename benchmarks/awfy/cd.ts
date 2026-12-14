@@ -23,7 +23,7 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
-// Ported to TypeScript for tsac from the JavaScript version in
+// Ported to TypeScript for zelk from the JavaScript version in
 // https://github.com/smarr/are-we-fast-yet (benchmarks/JavaScript/cd.js, commit 44ee62e2).
 
 import { Benchmark } from "./benchmark.ts";

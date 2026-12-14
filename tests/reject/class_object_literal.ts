@@ -1,4 +1,4 @@
-// error: tsac compares class types by name
+// error: zelk compares class types by name
 class P {
   declare x: number;
   constructor() {

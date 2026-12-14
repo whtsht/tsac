@@ -1,4 +1,4 @@
 import { runCommand } from "../../../src/sys.ts";
 
 console.log("before");
-runCommand("tsac-no-such-command", []);
+runCommand("zelk-no-such-command", []);

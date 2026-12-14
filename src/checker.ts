@@ -553,7 +553,7 @@ function checkTopLevelCalls(cx: Cx): void {
       c.pos,
       "'" + c.callee.name + "' can read '" + v.name + "' before its declaration has run (JavaScript " +
         effect +
-        "); tsac requires the declaration to run before the call",
+        "); zelk requires the declaration to run before the call",
     );
   }
 }

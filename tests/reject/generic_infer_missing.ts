@@ -1,4 +1,4 @@
-// error: the type argument for 'R' cannot be inferred from the arguments (tsc infers 'unknown'); tsac requires it to appear in the type of an argument other than an arrow function with unannotated parameters
+// error: the type argument for 'R' cannot be inferred from the arguments (tsc infers 'unknown'); zelk requires it to appear in the type of an argument other than an arrow function with unannotated parameters
 function apply<A, R>(x: A, f: (a: A) => R): R {
   return f(x);
 }

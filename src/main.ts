@@ -12,7 +12,7 @@ const CFLAGS: string[] = [
 ];
 
 function usage(): void {
-  printErr("usage: tsac <input.ts> -o <output> [--emit-c]");
+  printErr("usage: zelk <input.ts> -o <output> [--emit-c]");
   exit(2);
 }
 
@@ -44,7 +44,7 @@ function main(): void {
   }
   const result = compileFile(input);
   if (result.files.length === 0) {
-    printErr("tsac: cannot read " + input);
+    printErr("zelk: cannot read " + input);
     exit(2);
     return;
   }
@@ -56,17 +56,17 @@ function main(): void {
   }
   const cPath = emitOnly ? output : output + ".c";
   if (!writeTextFile(cPath, c)) {
-    printErr("tsac: cannot write " + cPath);
+    printErr("zelk: cannot write " + cPath);
     exit(2);
     return;
   }
   if (emitOnly) return;
   const runtime = dirOfModule() + "../runtime";
-  const ccArgs = CFLAGS.concat(["-I", runtime, cPath, runtime + "/tsac.c", "-lgc", "-lm", "-o", output]);
+  const ccArgs = CFLAGS.concat(["-I", runtime, cPath, runtime + "/zelk.c", "-lgc", "-lm", "-o", output]);
   const cc = runCommand("cc", ccArgs);
   if (cc.code !== 0) {
     printErr(cc.stderr);
-    printErr("tsac: C compilation failed");
+    printErr("zelk: C compilation failed");
     exit(2);
   }
 }

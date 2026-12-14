@@ -1,4 +1,4 @@
-# tsac
+# zelk
 
 A compiler from a subset of TypeScript to C, written in TypeScript and run by Deno. It compiles itself.
 Pipeline: `src/lexer.ts` → `src/parser.ts` → `src/checker/` → `src/tir.ts` → `src/opt/` → `src/emit.ts`; the C

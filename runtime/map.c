@@ -16,13 +16,13 @@ struct TsMapTable {
 static uint32_t bucket_count(const TsMapTable *t) { return t->capacity / 2; }
 
 static TsMapTable *map_table_new(uint32_t capacity) {
-  TsMapTable *t = tsac_gc_alloc(sizeof(TsMapTable) + (size_t)capacity * sizeof(TsMapEntry), true);
+  TsMapTable *t = zelk_gc_alloc(sizeof(TsMapTable) + (size_t)capacity * sizeof(TsMapEntry), true);
   t->capacity = capacity;
   t->used = 0;
   t->deleted = 0;
   t->next = NULL;
   uint32_t buckets = bucket_count(t);
-  t->links = tsac_gc_alloc((size_t)(buckets + capacity) * sizeof(int32_t), false);
+  t->links = zelk_gc_alloc((size_t)(buckets + capacity) * sizeof(int32_t), false);
   for (uint32_t i = 0; i < buckets; i++) t->links[i] = -1;
   return t;
 }
@@ -53,7 +53,7 @@ static uint32_t key_hash(const TsMap *m, TsMapKey k) {
 }
 
 static bool key_eq(const TsMap *m, TsMapKey a, TsMapKey b) {
-  if (m->string_keys) return tsac_str_eq(a.str, b.str);
+  if (m->string_keys) return zelk_str_eq(a.str, b.str);
   return a.num == b.num || (isnan(a.num) && isnan(b.num));
 }
 
@@ -92,26 +92,26 @@ static void map_rehash(TsMap *m, uint32_t capacity) {
   m->table = t;
 }
 
-TsMap *tsac_map_new(bool string_keys) {
-  TsMap *m = tsac_gc_alloc(sizeof(TsMap), true);
+TsMap *zelk_map_new(bool string_keys) {
+  TsMap *m = zelk_gc_alloc(sizeof(TsMap), true);
   m->string_keys = string_keys;
   m->table = map_table_new(MAP_INITIAL_CAPACITY);
   return m;
 }
 
-TsMap *tsac_map_copy(TsMap *src) {
-  TsMap *m = tsac_map_new(src->string_keys);
-  TsMapIter it = tsac_map_iter(src);
-  for (TsMapEntry *e; (e = tsac_map_next(&it)) != NULL;) tsac_map_set(m, e->key, e->value);
+TsMap *zelk_map_copy(TsMap *src) {
+  TsMap *m = zelk_map_new(src->string_keys);
+  TsMapIter it = zelk_map_iter(src);
+  for (TsMapEntry *e; (e = zelk_map_next(&it)) != NULL;) zelk_map_set(m, e->key, e->value);
   return m;
 }
 
-TsValue tsac_map_get(TsMap *m, TsMapKey key) {
+TsValue zelk_map_get(TsMap *m, TsMapKey key) {
   int64_t i = map_find(m, key, key_hash(m, key));
-  return i < 0 ? TSAC_UNDEFINED : m->table->entries[i].value;
+  return i < 0 ? ZELK_UNDEFINED : m->table->entries[i].value;
 }
 
-TsMap *tsac_map_set(TsMap *m, TsMapKey key, TsValue value) {
+TsMap *zelk_map_set(TsMap *m, TsMapKey key, TsValue value) {
   uint32_t hash = key_hash(m, key);
   int64_t i = map_find(m, key, hash);
   if (i >= 0) {
@@ -121,7 +121,7 @@ TsMap *tsac_map_set(TsMap *m, TsMapKey key, TsValue value) {
   TsMapTable *t = m->table;
   if (t->used >= t->capacity) {
     uint32_t capacity = t->deleted >= t->capacity / 2 ? t->capacity : t->capacity * 2;
-    if (capacity > TSAC_MAP_MAX_CAPACITY) tsac_throw("RangeError", "Map maximum size exceeded");
+    if (capacity > ZELK_MAP_MAX_CAPACITY) zelk_throw("RangeError", "Map maximum size exceeded");
     map_rehash(m, capacity);
   }
   if (!m->string_keys && key.num == 0) key.num = 0.0;
@@ -129,9 +129,9 @@ TsMap *tsac_map_set(TsMap *m, TsMapKey key, TsValue value) {
   return m;
 }
 
-bool tsac_map_has(TsMap *m, TsMapKey key) { return map_find(m, key, key_hash(m, key)) >= 0; }
+bool zelk_map_has(TsMap *m, TsMapKey key) { return map_find(m, key, key_hash(m, key)) >= 0; }
 
-bool tsac_map_delete(TsMap *m, TsMapKey key) {
+bool zelk_map_delete(TsMap *m, TsMapKey key) {
   int64_t i = map_find(m, key, key_hash(m, key));
   if (i < 0) return false;
   TsMapTable *t = m->table;
@@ -143,11 +143,11 @@ bool tsac_map_delete(TsMap *m, TsMapKey key) {
   return true;
 }
 
-double tsac_map_size(TsMap *m) { return (double)(m->table->used - m->table->deleted); }
+double zelk_map_size(TsMap *m) { return (double)(m->table->used - m->table->deleted); }
 
-TsMapIter tsac_map_iter(TsMap *m) { return (TsMapIter){m->table, 0}; }
+TsMapIter zelk_map_iter(TsMap *m) { return (TsMapIter){m->table, 0}; }
 
-TsMapEntry *tsac_map_next(TsMapIter *it) {
+TsMapEntry *zelk_map_next(TsMapIter *it) {
   TsMapTable *t = it->table;
   while (t->next != NULL) {
     uint32_t live = 0;

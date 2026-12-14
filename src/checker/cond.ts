@@ -189,7 +189,7 @@ function checkTypeofEquality(
       cx,
       e.pos,
       "narrowing a value of type 'unknown' by typeof '" + name + "' is not supported " +
-        "(tsc narrows it to a type tsac cannot represent)",
+        "(tsc narrows it to a type zelk cannot represent)",
     );
   } else if (ref !== undefined && hasMember(ref.declared, "param")) {
     report(cx, e.pos, "narrowing a value of a type parameter by typeof is not supported yet");

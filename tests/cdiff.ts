@@ -53,8 +53,8 @@ async function main(): Promise<void> {
   const i = Deno.args.indexOf("--base");
   const commit = await resolveBase(i < 0 ? undefined : Deno.args[i + 1]);
   Deno.mkdirSync(outDir, { recursive: true });
-  const baseExe = outDir + "tsac.base";
-  const headExe = outDir + "tsac.head";
+  const baseExe = outDir + "zelk.base";
+  const headExe = outDir + "zelk.head";
   await Promise.all([buildCompiler(await checkoutBase(commit), baseExe), buildCompiler(root, headExe)]);
   const files = ["src/main.ts", "benchmarks/awfy/harness.ts"];
   for (const dir of TEST_DIRS) {

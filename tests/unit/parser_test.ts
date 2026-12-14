@@ -505,8 +505,8 @@ Deno.test("positions are offset by the base of the file", () => {
 Deno.test("an intrinsic declaration keeps its tokens and its body is not parsed", () => {
   const diags: Diag[] = [];
   const prog = parse(
-    "// @tsac-intrinsic\nexport function f(s: string): number { try { return g('{'); } catch { return 0; } }\n" +
-      "// other comment\n// @tsac-intrinsic\n/* block */ function h(): void { console.error(1); }",
+    "// @zelk-intrinsic\nexport function f(s: string): number { try { return g('{'); } catch { return 0; } }\n" +
+      "// other comment\n// @zelk-intrinsic\n/* block */ function h(): void { console.error(1); }",
     0,
     diags,
   );
@@ -529,14 +529,14 @@ Deno.test("an intrinsic declaration keeps its tokens and its body is not parsed"
 Deno.test("the intrinsic mark must precede a top-level function declaration", () => {
   for (
     const src of [
-      "// @tsac-intrinsic\nconst x = 1;",
-      "// @tsac-intrinsic",
-      "function f(): void {\n  // @tsac-intrinsic\n  g();\n}",
-      "// @tsac-intrinsic\nexport const x = 1;",
-      "// @tsac-intrinsic\nfunction f(): void { g();",
+      "// @zelk-intrinsic\nconst x = 1;",
+      "// @zelk-intrinsic",
+      "function f(): void {\n  // @zelk-intrinsic\n  g();\n}",
+      "// @zelk-intrinsic\nexport const x = 1;",
+      "// @zelk-intrinsic\nfunction f(): void { g();",
     ]
   ) {
     assertEquals(rejects(src), true, src);
   }
-  assertEquals(rejects("// @tsac-intrinsic extra\nconst x = 1;"), false);
+  assertEquals(rejects("// @zelk-intrinsic extra\nconst x = 1;"), false);
 });

@@ -50,13 +50,14 @@ import {
   requireNumber,
 } from "./context.ts";
 import {
+  cloneEnv,
   invalidateAll,
   invalidateCall,
   invalidateElements,
   invalidateMissingElements,
   invalidateProperty,
 } from "./env.ts";
-import { checkExpr, checkObjectOf, checkValue } from "./expr.ts";
+import { checkCast, checkExpr, checkObjectOf, checkValue } from "./expr.ts";
 import { checkMapMethod } from "./map.ts";
 import { memberOf, withConstraints } from "./access.ts";
 import { invarianceNote, mentionsParam, resolveType, satisfies, substitute } from "./resolve.ts";
@@ -453,10 +454,15 @@ function checkClassMethodCall(
     return errorResult();
   }
   if (fn.typeParams.length > 0) return checkGenericCall(cx, fn, e, env, obj.e);
+  if (fn.overloads.length > 0) return checkOverloadCall(cx, e, obj, cls, fn, env);
   recordCall(cx, fn, e.pos);
   const args = checkCallArgs(cx, e.args, e.pos, env, fn.params.slice(1), fn.required - 1, fn.rest);
   if (args === undefined) return errorResult();
   invalidateCall(cx, env, fn);
+  return methodCall(fn, obj, cls, args);
+}
+
+function methodCall(fn: FuncSym, obj: Checked, cls: ClassSym, args: TExpr[]): Checked {
   return {
     e: {
       k: "method",
@@ -469,6 +475,70 @@ function checkClassMethodCall(
     ty: fn.ret === undefined ? NEVER : fn.ret,
     rep: repOfType(fn.ret),
   };
+}
+
+// Calls the implementation of an overloaded method with the arguments that the overload signature that
+// tsc's chooseOverload picks accepts: the first signature, in declaration order, whose parameters accept
+// the arguments. The call has the signature's return type; a value of the implementation's return type
+// that the signature's return type does not include is checked at run time, as by 'as'.
+function checkOverloadCall(
+  cx: Cx,
+  e: Expr & { kind: "Call" },
+  obj: Checked,
+  cls: ClassSym,
+  fn: FuncSym,
+  env: Env,
+): Checked {
+  const sig = chooseOverload(cx, fn.overloads, e.args, env);
+  if (sig === undefined) {
+    report(cx, e.pos, "No overload matches this call.");
+    return errorResult();
+  }
+  recordCall(cx, fn, e.pos);
+  const checked = checkCallArgs(cx, e.args, e.pos, env, sig.params.slice(1), sig.required - 1, sig.rest);
+  if (checked === undefined) return errorResult();
+  invalidateCall(cx, env, fn);
+  const args: TExpr[] = [];
+  for (let i = 1; i < fn.params.length; i++) {
+    const p = fn.params[i];
+    const q = sig.params[i];
+    const a = checked[i - 1];
+    if (p === undefined) break;
+    const r: Checked = a === undefined || q === undefined
+      ? { e: { k: "undef" }, ty: UNDEFINED, rep: "val" }
+      : { e: a, ty: q.declared, rep: repOfType(q.declared) };
+    args.push(coerceTo(r, p.declared));
+  }
+  const call = methodCall(fn, obj, cls, args);
+  const ret = sig.ret;
+  if (ret === undefined) return { e: call.e, ty: NEVER, rep: "void" };
+  if (assignable(call.ty, ret)) return { e: coerceTo(call, ret), ty: ret, rep: repOfType(ret) };
+  return checkCast(cx, call, ret, e.pos);
+}
+
+function chooseOverload(cx: Cx, sigs: FuncSym[], args: Expr[], env: Env): FuncSym | undefined {
+  const fits: FuncSym[] = [];
+  for (const sig of sigs) {
+    if (args.length + 1 >= sig.required && (sig.rest || args.length + 1 <= sig.params.length)) fits.push(sig);
+  }
+  if (fits.length <= 1) return fits[0];
+  for (const sig of fits) {
+    const exprs = sig.rest ? packRest(cx, args, sig.params.length - 1, sig.required - 1, 0) : args;
+    if (exprs === undefined) continue;
+    let ok = true;
+    cx.dry += 1;
+    const scratch = cloneEnv(env);
+    for (let i = 0; i < exprs.length && ok; i++) {
+      const a = exprs[i];
+      const p = sig.params[i + 1];
+      if (a === undefined || p === undefined) break;
+      const r = checkValue(cx, a, scratch, p.declared);
+      ok = !failed(r) && assignable(r.ty, p.declared);
+    }
+    cx.dry -= 1;
+    if (ok) return sig;
+  }
+  return undefined;
 }
 
 function isPrimitiveType(t: Type): boolean {

@@ -146,13 +146,22 @@ export interface ClassField {
   pos: number;
 }
 
+// overloads are the overload signatures that precede the method's implementation.
 export interface Method {
   name: string;
   typeParams: TypeParam[];
   params: Param[];
   ret: TypeNode;
   body: Stmt[];
+  overloads: Signature[];
   override: boolean;
+  pos: number;
+}
+
+export interface Signature {
+  typeParams: TypeParam[];
+  params: Param[];
+  ret: TypeNode;
   pos: number;
 }
 

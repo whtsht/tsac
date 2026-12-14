@@ -418,7 +418,7 @@ function derivedIn(o: ObjType, t: Type): boolean {
   return false;
 }
 
-function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
+export function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
   const rejected: Checked = { e: { k: "num", v: 0 }, ty: target, rep: repOfType(target) };
   if (failed(r)) return rejected;
   if (mentionsObject(r.ty) || mentionsObject(target)) {

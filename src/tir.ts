@@ -63,12 +63,13 @@ export interface VarSym {
 }
 
 // When rest is true, the last parameter is a rest parameter, which receives the arguments after the
-// other parameters' in an array.
+// other parameters' in an array. overloads are the overload signatures of a method, which have no body.
 export interface FuncSym {
   name: string;
   params: VarSym[];
   required: number;
   rest: boolean;
+  overloads: FuncSym[];
   ret: Type | undefined;
   cname: string;
   vslot: { index: number; root: FuncSym } | undefined;

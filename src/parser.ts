@@ -17,6 +17,7 @@ import {
   Program,
   PropInit,
   PropSig,
+  Signature,
   StaticProp,
   Stmt,
   SwitchClause,
@@ -1166,8 +1167,14 @@ function parseClass(st: ParseState): ClassDecl {
   const statics: Method[] = [];
   const staticProps: StaticProp[] = [];
   let ctor: Constructor | undefined = undefined;
+  let overloads: Signature[] = [];
+  let overloadName = "";
+  let overloadStatic = false;
+  let afterSignature = false;
   st.inClass = true;
   while (!st.failed && !isPunct(st, "}")) {
+    missingImplementation(st, overloads, afterSignature);
+    afterSignature = false;
     if (isPunct(st, ";")) {
       st.i += 1;
       continue;
@@ -1216,15 +1223,27 @@ function parseClass(st: ParseState): ClassDecl {
       }
       expectPunct(st, ":");
       const ret = parseType(st);
+      const sig: Signature = { typeParams: methodTypeParams, params: params, ret: ret, pos: m.pos };
+      missingImplementation(st, overloads, overloadName === m.text && overloadStatic === isStatic);
+      if (!st.failed && !isPunct(st, "{")) {
+        expectSemicolon(st);
+        overloads.push(sig);
+        overloadName = m.text;
+        overloadStatic = isStatic;
+        afterSignature = true;
+        continue;
+      }
       const method: Method = {
         name: m.text,
         typeParams: methodTypeParams,
         params: params,
         ret: ret,
         body: parseFunctionBody(st),
+        overloads: overloads,
         override: isOverride,
         pos: m.pos,
       };
+      overloads = [];
       if (isStatic) statics.push(method);
       else methods.push(method);
       continue;
@@ -1271,6 +1290,7 @@ function parseClass(st: ParseState): ClassDecl {
     expectSemicolon(st);
     fields.push({ name: m.text, type: type, declare: isDeclare, pos: m.pos });
   }
+  missingImplementation(st, overloads, false);
   st.inClass = false;
   expectPunct(st, "}");
   return {
@@ -1286,6 +1306,14 @@ function parseClass(st: ParseState): ClassDecl {
     exported: false,
     pos: pos,
   };
+}
+
+// The implementation of a method must immediately follow its overload signatures.
+function missingImplementation(st: ParseState, overloads: Signature[], follows: boolean): void {
+  const first = overloads[0];
+  if (first !== undefined && !follows) {
+    err(st, first.pos, "Function implementation is missing or not immediately following the declaration.");
+  }
 }
 
 function parseLoopBody(st: ParseState): Stmt {

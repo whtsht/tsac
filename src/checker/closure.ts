@@ -141,6 +141,7 @@ export function checkArrow(
     params: syms,
     required: requiredCount(params),
     rest: rest,
+    overloads: [],
     ret: ret,
     cname: "arrow" + n,
     vslot: undefined,

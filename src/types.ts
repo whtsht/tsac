@@ -546,11 +546,6 @@ export function equalityComparable(a: Type, b: Type): boolean {
   return typesComparable(a, b);
 }
 
-function isUnit(t: Type): boolean {
-  const only = t[0];
-  return t.length === 1 && only !== undefined && isUnitMember(only);
-}
-
 function narrowByEquality(t: Type, value: Type, assumeTrue: boolean): Type {
   if (value.length === 0) return t;
   if (assumeTrue) {
@@ -579,11 +574,11 @@ function narrowByEquality(t: Type, value: Type, assumeTrue: boolean): Type {
     }
     return normalize(out);
   }
-  if (!isUnit(value)) return t;
   const unit = value[0];
+  if (value.length !== 1 || unit === undefined || !isUnitMember(unit)) return t;
   const out: Member[] = [];
   for (const m of t) {
-    if (unit !== undefined && memberEquals(m, unit)) continue;
+    if (memberEquals(m, unit)) continue;
     out.push(m);
   }
   return out;

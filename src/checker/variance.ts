@@ -19,7 +19,7 @@
 
 import { Expr, Method } from "../ast.ts";
 import { TStmt, VarSym } from "../tir.ts";
-import { classInstanceOf, findProp, ObjType, Type, typeToString } from "../types.ts";
+import { classInstanceOf, derivesFrom, findProp, ObjType, Type, typeToString } from "../types.ts";
 import { ClassSym, Cx, report } from "./context.ts";
 import { isThis } from "./class.ts";
 import { layoutOf } from "./resolve.ts";
@@ -176,15 +176,31 @@ export function reportCovariantUses(cx: Cx): void {
   cx.instance = saved;
 }
 
-// Copies the covariant conversions found between instance types to their classes, for the optimizer
-// (see src/opt/devirt.ts). Instance types without a declared class have no instances.
-export function recordCovariantSources(cx: Cx): void {
-  for (const cls of cx.classes.values()) {
-    for (const s of cls.obj.covariantSources) {
-      const src = cx.classes.get(s.id);
-      if (src !== undefined) cls.desc.covariantSources.push(src.desc);
+export function recordInstanceClasses(cx: Cx): void {
+  for (const c of cx.classes.values()) {
+    for (const o of convertibleInstanceTypes(cx, c.obj)) {
+      const t = cx.classes.get(o.id);
+      if (t !== undefined) t.desc.instanceClasses.push(c.desc);
     }
   }
+}
+
+function convertibleInstanceTypes(cx: Cx, obj: ObjType): ObjType[] {
+  const out: ObjType[] = [];
+  const seen = new Map<number, boolean>();
+  const todo: ObjType[] = [obj];
+  for (let o = todo.pop(); o !== undefined; o = todo.pop()) {
+    if (seen.has(o.id)) continue;
+    seen.set(o.id, true);
+    out.push(o);
+    if (o.base !== undefined) todo.push(o.base);
+    const g = o.generic === undefined ? undefined : cx.genericClasses.get(o.generic.id);
+    if (g === undefined) continue;
+    for (const i of g.instances.values()) {
+      if (derivesFrom(o, i)) todo.push(i);
+    }
+  }
+  return out;
 }
 
 // The statements that start method f of the class instance cls, whose function has the parameters

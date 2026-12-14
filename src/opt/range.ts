@@ -45,8 +45,6 @@ interface Analysis {
   // The local variables that the analysis considers, by C name
   locals: Map<string, boolean>;
   growths: Map<string, number>;
-  // The methods of each vtable slot, by the C name of the method that added the slot
-  slots: Map<string, FuncSym[]>;
   // The variables that an assignment writes after their declaration, by C name
   assigned: Map<string, boolean>;
   // The comparisons that hold where the analysis is
@@ -70,7 +68,6 @@ function newAnalysis(ranges: Map<string, IntRange>, final: boolean): Analysis {
     none: new Map(),
     locals: new Map(),
     growths: new Map(),
-    slots: new Map(),
     assigned: new Map(),
     facts: [],
     changed: !final,
@@ -92,12 +89,6 @@ export function analyzeRanges(prog: TProgram): Map<string, IntRange> {
     }
     if (code === undefined) {
       for (const p of f.sym.params) declare(a, p);
-    }
-    const slot = f.sym.vslot;
-    if (slot !== undefined) {
-      const methods = a.slots.get(slot.root.cname) ?? [];
-      methods.push(f.sym);
-      a.slots.set(slot.root.cname, methods);
     }
   }
   while (a.changed) {
@@ -644,13 +635,7 @@ function expr(a: Analysis, e: TExpr): void {
       return;
     case "method": {
       exprs(a, e.args);
-      const slot = e.fn.vslot;
-      const fns = e.direct !== undefined
-        ? [e.direct]
-        : slot === undefined
-        ? undefined
-        : a.slots.get(slot.root.cname);
-      if (fns !== undefined) passArgs(a, fns, e.args, 0);
+      passArgs(a, e.direct !== undefined ? [e.direct] : e.possibleCallees, e.args, 0);
       return;
     }
     case "new":

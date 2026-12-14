@@ -40,8 +40,6 @@ interface Site {
 interface Summaries {
   // Whether each parameter escapes, by the C name of the function
   escapes: Map<string, boolean[]>;
-  // The methods of each vtable slot, by the C name of the method that added the slot
-  slots: Map<string, FuncSym[]>;
   // Set for the last analysis of the frames, which moves allocations to the frames
   final: boolean;
 }
@@ -64,17 +62,11 @@ interface Frame {
 }
 
 export function analyzeEscapes(prog: TProgram): void {
-  const sums: Summaries = { escapes: new Map(), slots: new Map(), final: false };
+  const sums: Summaries = { escapes: new Map(), final: false };
   for (const fn of prog.funcs) {
     const escapes: boolean[] = [];
     for (let i = 0; i < fn.sym.params.length; i++) escapes.push(fn.intrinsic !== undefined);
     sums.escapes.set(fn.sym.cname, escapes);
-    const slot = fn.sym.vslot;
-    if (slot !== undefined) {
-      const methods = sums.slots.get(slot.root.cname) ?? [];
-      methods.push(fn.sym);
-      sums.slots.set(slot.root.cname, methods);
-    }
   }
   let changed = true;
   while (changed) {
@@ -447,12 +439,11 @@ function flow(f: Frame, e: TExpr, dst: string): void {
       callArgs(f, [e.fn], e.args, 0);
       return;
     case "method": {
-      const slot = e.fn.vslot;
       const fns = e.direct !== undefined
         ? [e.direct]
-        : slot === undefined
+        : e.possibleCallees.length === 0
         ? undefined
-        : f.sums.slots.get(slot.root.cname);
+        : e.possibleCallees;
       if (fns === undefined) flows(f, e.args, ESCAPE);
       else callArgs(f, fns, e.args, 0);
       return;

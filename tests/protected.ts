@@ -74,11 +74,7 @@ async function changes(base: string): Promise<Change[]> {
   const dir = Deno.makeTempDirSync();
   let fields: string[];
   try {
-    try {
-      Deno.copyFileSync(real, dir + "/index");
-    } catch {
-      // A repository without commits has no index
-    }
+    Deno.copyFileSync(real, dir + "/index");
     Deno.env.set("GIT_INDEX_FILE", dir + "/index");
     await git(["add", "-A"]);
     fields = (await git(["diff", "--cached", "--find-renames", "--name-status", "-z", base])).split("\0");

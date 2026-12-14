@@ -3,6 +3,7 @@ import {
   AssignOp,
   BinaryOp,
   CatchClause,
+  CHAIN_BASE,
   ClassDecl,
   ClassField,
   Constructor,
@@ -682,7 +683,12 @@ function parsePostfix(st: ParseState): Expr {
 }
 
 function parseCallMember(st: ParseState): Expr {
-  let e = parsePrimary(st);
+  return parseAccesses(st, parsePrimary(st));
+}
+
+// Parses the member accesses, element accesses, calls and non-null assertions that follow e.
+function parseAccesses(st: ParseState, object: Expr): Expr {
+  let e = object;
   while (!st.failed) {
     const t = cur(st);
     if (t.kind === "template" && t.text.startsWith("`")) {
@@ -707,8 +713,26 @@ function parseCallMember(st: ParseState): Expr {
     } else if (t.text === "(") {
       e = { kind: "Call", callee: e, args: parseArgs(st), pos: t.pos };
     } else if (t.text === "?.") {
-      err(st, t.pos, "optional chaining ?. is not supported");
-      break;
+      st.i += 1;
+      const base: Expr = { kind: "Ident", name: CHAIN_BASE, pos: t.pos };
+      const n = cur(st);
+      let first: Expr;
+      if (n.kind === "ident") {
+        st.i += 1;
+        first = { kind: "Member", object: base, name: n.text, pos: n.pos };
+      } else if (isPunct(st, "[")) {
+        st.i += 1;
+        const index = parseExpr(st);
+        expectPunct(st, "]");
+        first = { kind: "Index", object: base, index: index, pos: n.pos };
+      } else if (isPunct(st, "(")) {
+        err(st, n.pos, "optional calls ('?.()') are not supported");
+        break;
+      } else {
+        err(st, n.pos, "expected a property name");
+        break;
+      }
+      return { kind: "OptChain", object: e, rest: parseAccesses(st, first), pos: t.pos };
     } else if (t.text === "!" && !t.nlBefore) {
       st.i += 1;
       e = { kind: "NonNull", expr: e, pos: t.pos };

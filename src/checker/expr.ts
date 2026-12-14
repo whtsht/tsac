@@ -26,7 +26,7 @@ import {
 import { afterAssign, checkIndex, checkMember, checkTarget } from "./access.ts";
 import { checkCall, notEvaluatedMessage, recordCall, recordRead, rejectUnknown } from "./call.ts";
 import { checkThis, checkThisReady, toStringsOf } from "./class.ts";
-import { checkCoalesce, checkConditional, condAsValue } from "./cond.ts";
+import { checkCoalesce, checkConditional, checkOptChain, condAsValue } from "./cond.ts";
 import {
   Binding,
   Checked,
@@ -383,6 +383,8 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return checkNonNull(cx, checkExpr(cx, e.expr, env, false), e.pos);
     case "AsConst":
       return checkConst(cx, e.expr, env);
+    case "OptChain":
+      return checkOptChain(cx, e, env);
   }
 }
 

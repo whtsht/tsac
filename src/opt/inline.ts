@@ -385,6 +385,10 @@ function mapExpr(c: Copy, e: TExpr): TExpr {
       c.self = self;
       return { k: "inline", params: params, args: args, body: body, rep: e.rep };
     }
+    case "let": {
+      const init = mapExpr(c, e.init);
+      return { k: "let", sym: fresh(c, e.sym), init: init, body: mapExpr(c, e.body) };
+    }
     case "log":
       return { k: "log", args: mapExprs(c, e.args) };
     case "math":

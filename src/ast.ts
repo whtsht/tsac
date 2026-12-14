@@ -78,6 +78,7 @@ export type Expr =
   | { kind: "As"; expr: Expr; type: TypeNode; pos: number }
   | { kind: "NonNull"; expr: Expr; pos: number }
   | { kind: "AsConst"; expr: Expr; pos: number }
+  | { kind: "OptChain"; object: Expr; rest: Expr; pos: number }
   | { kind: "Cond"; cond: Expr; then: Expr; else: Expr; pos: number }
   | {
     kind: "Arrow";
@@ -87,6 +88,11 @@ export type Expr =
     expr: Expr | undefined;
     pos: number;
   };
+
+// An optional chain such as `a?.b.c` is { kind: "OptChain", object: a, rest: CHAIN_BASE.b.c }, where the
+// identifier CHAIN_BASE in rest names the value of object; the chain is undefined when that value is null
+// or undefined, and the value of rest otherwise. A chain nested in rest binds CHAIN_BASE again.
+export const CHAIN_BASE = "?.";
 
 export interface ArrowParam {
   name: string;

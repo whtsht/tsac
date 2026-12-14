@@ -65,6 +65,8 @@ function ex(e: Expr): string {
       return "(! " + ex(e.expr) + ")";
     case "AsConst":
       return "(as-const " + ex(e.expr) + ")";
+    case "OptChain":
+      return "(?. " + ex(e.object) + " " + ex(e.rest) + ")";
     case "Cond":
       return "(? " + ex(e.cond) + " " + ex(e.then) + " " + ex(e.else) + ")";
     case "New":
@@ -294,6 +296,8 @@ Deno.test("object literals, object types and type declarations", () => {
   assertEquals(p("o.p.q = o.r;"), "(= (. (. o p) q) (. o r))");
   assertEquals(p("`a${x}b${y}`;"), '(+ (+ (+ "a" x) "b") y)');
   assertEquals(p("[1] as const as T;"), "(as (as-const [1]) T)");
+  assertEquals(p("a?.b.c(x)?.[0];"), "(?. a (?. (call (. (. ?. b) c) x) (idx ?. 0)))");
+  for (const src of ["f?.();", "a?.b = 1;", "a?.b++;", "a?.;"]) assertEquals(rejects(src), true, src);
   assertEquals(rejects("`a${x`;"), true);
   assertEquals(rejects("`a${}`;"), true);
 });
@@ -312,7 +316,6 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "(a ? b : c) = 1;",
       "a ?? b || c;",
       "a && b ?? c;",
-      "x?.y;",
       "class A extends b.B {}",
       "class A { override x: number; }",
       "class A { override static m(): void {} }",

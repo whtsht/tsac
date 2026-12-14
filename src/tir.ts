@@ -97,6 +97,7 @@ export type TExpr =
   | { k: "truthy"; e: TExpr; kinds: string[] | undefined }
   | { k: "logical"; op: "&&" | "||"; l: TExpr; r: TExpr; rep: Rep; kinds: string[] | undefined }
   | { k: "seq"; first: TExpr; then: TExpr }
+  | { k: "let"; sym: VarSym; init: TExpr; body: TExpr }
   | { k: "box"; e: TExpr }
   | { k: "unbox"; rep: Rep; e: TExpr }
   | { k: "coalesce"; l: TExpr; r: TExpr; rep: Rep }
@@ -366,6 +367,8 @@ export function repOf(e: TExpr): Rep {
       return repOf(e.e);
     case "seq":
       return repOf(e.then);
+    case "let":
+      return repOf(e.body);
     case "index":
       return e.checked ? elemValueRep(e.elem) : orUndefinedRep(e.elem);
     case "strfn":
@@ -447,6 +450,8 @@ export function hasSideEffect(e: TExpr): boolean {
       return hasSideEffect(e.l) || hasSideEffect(e.r);
     case "seq":
       return hasSideEffect(e.first) || hasSideEffect(e.then);
+    case "let":
+      return hasSideEffect(e.init) || hasSideEffect(e.body);
     case "cond":
       return hasSideEffect(e.cond) || hasSideEffect(e.then) || hasSideEffect(e.els);
     case "arrlit":

@@ -29,8 +29,6 @@ function write(dir: string, path: string, text: string): void {
   Deno.writeTextFileSync(dir + path, text);
 }
 
-// Commits BASE and a copy of the script in a new repository, applies edit to its working tree and returns
-// the lines that tests/protected.ts prints for the commit.
 async function protectedLines(edit: (dir: string) => void): Promise<string[]> {
   const dir = Deno.makeTempDirSync() + "/";
   try {

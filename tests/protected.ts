@@ -1,5 +1,3 @@
-// Changes that need the owner's approval.
-//
 // Compares the base revision (the merge base of HEAD and origin/main unless --base names one) with the
 // working tree, uncommitted and untracked files included, and prints one line for each change that needs
 // the owner's approval:
@@ -7,15 +5,12 @@
 //   test removed <test>                                 an e2e test of the base is missing
 //   test renamed <test> -> <path>                       an e2e test of the base has moved
 //   test header <test> <base header> -> <header>        its `// error:` or `// exit:` header differs
-// An e2e test is a file tests/{run,throw,cast,reject}/*.ts or the main.ts of a subdirectory of these
-// directories, as in tests/runner.ts. A change that this script does not print needs no approval.
 // Always exits with 0.
 //
 // usage: deno run -A tests/protected.ts [--base <rev>]
 
 import { resolveBase, root, run } from "./common.ts";
 
-// A path that ends with "/" protects every file under it.
 const PROTECTED = [
   "benchmarks/awfy/",
   "benchmarks/bench.ts",
@@ -31,8 +26,6 @@ const TEST_DIRS = ["tests/run", "tests/throw", "tests/cast", "tests/reject"];
 
 const HEADER_KEYS = ["error", "exit"];
 
-// A file of the diff from the base to the working tree: `from` is its path at the base and `to` its path in
-// the working tree. An added file has no `from`, a deleted file has no `to`.
 interface Change {
   status: "added" | "changed" | "deleted" | "renamed";
   from?: string;
@@ -57,7 +50,6 @@ function isTest(path: string): boolean {
   });
 }
 
-// The same parser as `header` in tests/runner.ts
 function header(src: string, key: string): string | undefined {
   for (const line of src.split("\n")) {
     const prefix = "// " + key + ":";
@@ -67,8 +59,7 @@ function header(src: string, key: string): string | undefined {
 }
 
 // The diff is taken in a temporary copy of the index to which `git add -A` adds the working tree, so
-// that untracked files and renames to them are found while the real index stays unchanged. The two git
-// processes inherit GIT_INDEX_FILE from this process.
+// that untracked files and renames to them are found while the real index stays unchanged.
 async function changes(base: string): Promise<Change[]> {
   const real = (await git(["rev-parse", "--path-format=absolute", "--git-path", "index"])).trim();
   const dir = Deno.makeTempDirSync();

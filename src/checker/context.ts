@@ -89,6 +89,7 @@ export interface Cx {
   closureAssigned: Map<string, boolean>;
   sharedKeys: Map<string, boolean>;
   pending: PendingObj[];
+  aliasDepth: number;
   nextObjId: number;
   instanceNames: Map<string, boolean>;
   arrayDepth: number;

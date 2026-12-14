@@ -285,6 +285,7 @@ function checkProgram(
     closureAssigned: closureAssigned,
     sharedKeys: new Map(),
     pending: [],
+    aliasDepth: 0,
     nextObjId: 0,
     instanceNames: new Map(),
     arrayDepth: 0,

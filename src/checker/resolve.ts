@@ -183,7 +183,9 @@ function resolveEntry(cx: Cx, entry: TypeEntry): void {
   }
   entry.resolving = true;
   entry.depth = cx.arrayDepth;
+  cx.aliasDepth += 1;
   const t = resolveTypeNode(cx, node);
+  cx.aliasDepth -= 1;
   entry.resolving = false;
   if (entry.type === undefined) {
     entry.type = t;
@@ -245,7 +247,9 @@ function newObjType(
     generic: undefined,
   };
   cx.nextObjId += 1;
-  cx.pending.push({ obj: obj, node: node, mod: cx.mod, params: cx.typeParams });
+  const p: PendingObj = { obj: obj, node: node, mod: cx.mod, params: cx.typeParams };
+  if (name === undefined && cx.aliasDepth === 0) resolveProps(cx, p);
+  else cx.pending.push(p);
   return obj;
 }
 
@@ -297,6 +301,18 @@ function classInstanceType(cx: Cx, entry: TypeEntry, own: ObjType, args: Type[],
   const key = keys.join(",");
   const known = entry.instances.get(key);
   if (known !== undefined) return [{ k: "obj", obj: known }];
+  for (const o of entry.instances.values()) {
+    let same = true;
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      const b = o.typeArgs[i];
+      if (a === undefined || b === undefined || !typeEquals(a, b)) same = false;
+    }
+    if (same) {
+      entry.instances.set(key, o);
+      return [{ k: "obj", obj: o }];
+    }
+  }
   const names: string[] = [];
   for (const a of args) names.push(typeToString(a));
   const obj: ObjType = {
@@ -487,32 +503,40 @@ function resolvePending(cx: Cx): void {
   for (let i = 0; i < cx.pending.length; i++) {
     const p = cx.pending[i];
     if (p === undefined) break;
-    cx.mod = p.mod;
-    cx.typeParams = p.params;
-    const names: string[] = [];
-    for (const sig of p.node.props) {
-      if (names.includes(sig.name)) {
-        report(cx, sig.pos, "Duplicate identifier '" + sig.name + "'.");
-        continue;
-      }
-      names.push(sig.name);
-      p.obj.props.push({ name: sig.name, type: resolveTypeNode(cx, sig.type), method: sig.method });
-    }
-    if (p.node.props.length === 0 && !p.obj.nominal) {
-      report(
-        cx,
-        p.node.pos,
-        "object types without properties are not supported (tsc's '{}' accepts every value except null " +
-          "and undefined)",
-      );
-    }
-    p.obj.ready = true;
+    resolveProps(cx, p);
   }
   const done = new Map<number, boolean>();
   for (const p of cx.pending) inheritProps(cx, p, done);
   cx.mod = saved;
   cx.typeParams = savedParams;
   cx.pending = [];
+}
+
+function resolveProps(cx: Cx, p: PendingObj): void {
+  const saved = cx.mod;
+  const savedParams = cx.typeParams;
+  cx.mod = p.mod;
+  cx.typeParams = p.params;
+  const names: string[] = [];
+  for (const sig of p.node.props) {
+    if (names.includes(sig.name)) {
+      report(cx, sig.pos, "Duplicate identifier '" + sig.name + "'.");
+      continue;
+    }
+    names.push(sig.name);
+    p.obj.props.push({ name: sig.name, type: resolveTypeNode(cx, sig.type), method: sig.method });
+  }
+  if (p.node.props.length === 0 && !p.obj.nominal) {
+    report(
+      cx,
+      p.node.pos,
+      "object types without properties are not supported (tsc's '{}' accepts every value except null " +
+        "and undefined)",
+    );
+  }
+  p.obj.ready = true;
+  cx.mod = saved;
+  cx.typeParams = savedParams;
 }
 
 function inheritProps(cx: Cx, p: PendingObj, done: Map<number, boolean>): void {

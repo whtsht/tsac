@@ -506,15 +506,10 @@ export function widen(t: Type): Type {
   for (const m of t) {
     if (m.k === "num") out.push({ k: "num", lit: undefined });
     else if (m.k === "str") out.push({ k: "str", lit: undefined });
-    else if (
-      m.k === "arr" || m.k === "map" || m.k === "obj" || m.k === "fn" || m.k === "null" || m.k === "undef" ||
-      m.k === "unknown" || m.k === "param"
-    ) {
-      out.push(m);
-    } else {
+    else if (m.k === "bool") {
       out.push({ k: "bool", lit: false });
       out.push({ k: "bool", lit: true });
-    }
+    } else out.push(m);
   }
   return normalize(out);
 }

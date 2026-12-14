@@ -55,7 +55,8 @@ The Pull request section of the `impl` skill gives the format of a pull request 
   skill judges them needed.
 - Work on a branch and open a pull request to `main`. Never merge it; the owner merges.
 - Write all text in English: commit messages, PR titles and descriptions, comments and documents.
-- Commit messages: one imperative line that says what the commit does, with no body. Make each commit one
-  change that this line describes.
+- Commit messages: one imperative line that says what the commit does, then a blank line and the
+  `Co-Authored-By` line of the Claude model that wrote the commit, with no other body. Make each commit one
+  change that the first line describes.
 - Change files with the Edit and Write tools, not with shell commands such as `sed -i`, `python3` or a
   redirection, so that each change shows as the text it replaces and the text it adds.

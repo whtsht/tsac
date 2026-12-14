@@ -1,4 +1,3 @@
-// tsac runtime: arrays
 #include "internal.h"
 
 TsArray *tsac_arr_new(uint32_t len, size_t elem_size, bool has_pointers, const char *elem_type) {
@@ -16,7 +15,6 @@ TsArray *tsac_arr_new(uint32_t len, size_t elem_size, bool has_pointers, const c
 static void *arr_slot_for_push(TsArray *a) {
   if (a->len >= TSAC_ARR_MAX_LEN) tsac_throw("RangeError", "Invalid array length");
   if (a->len == a->cap) {
-    // Same growth policy as V8: new capacity = old + old / 2 + 16
     uint64_t cap = (uint64_t)a->cap + a->cap / 2 + 16;
     if (cap > TSAC_ARR_MAX_LEN) cap = TSAC_ARR_MAX_LEN;
     void *data = tsac_gc_alloc((size_t)cap * a->elem_size, a->has_pointers);
@@ -70,8 +68,6 @@ int64_t tsac_arr_pop(TsArray *a) {
   return (int64_t)a->len;
 }
 
-// A new array of n elements with the element type of a. Its first len elements are a[from], ...,
-// a[from + len - 1]; the caller stores the others.
 static TsArray *arr_copy(TsArray *a, uint32_t from, uint32_t len, uint32_t n) {
   TsArray *r = tsac_arr_new(n, a->elem_size, a->has_pointers, a->elem_type);
   if (len > 0) memcpy(r->data, (char *)a->data + (size_t)from * a->elem_size, (size_t)len * a->elem_size);
@@ -119,9 +115,6 @@ uint32_t tsac_arr_checked_index(TsArray *a, double i) {
   return (uint32_t)k;
 }
 
-// The kinds of elements of arrays that can have holes, which are the arrays whose element types include
-// undefined. Both nullable pointers and doubles have 8 bytes, and only pointers are scanned by the
-// garbage collector.
 typedef enum { HOLEY_VAL, HOLEY_PTR, HOLEY_NBOOL, HOLEY_NF64 } HoleyKind;
 
 static HoleyKind holey_kind(TsArray *a) {
@@ -130,8 +123,6 @@ static HoleyKind holey_kind(TsArray *a) {
   return a->has_pointers ? HOLEY_PTR : HOLEY_NF64;
 }
 
-// The element at k of an array of TsValue, of `boolean | undefined` or of `number | undefined`, with a
-// hole as undefined
 static TsValue load_val(TsArray *a, uint32_t k) {
   switch (holey_kind(a)) {
   case HOLEY_NBOOL:
@@ -159,7 +150,6 @@ static void store_val(TsArray *a, uint32_t k, TsValue v) {
 TsValue tsac_arr_get_slow(TsArray *a, double i) {
   int64_t k = tsac_arr_index(a, i);
   if (k >= 0) return load_val(a, (uint32_t)k);
-  // props holds no array index, so looking up an index past the end gives undefined
   if (a->props == NULL) return TSAC_UNDEFINED;
   return tsac_map_get(a->props, (TsMapKey){.num = i});
 }
@@ -171,15 +161,12 @@ void *tsac_arr_get_ptr_slow(TsArray *a, double i) {
   return tsac_unbox_nptr(tsac_map_get(a->props, (TsMapKey){.num = i}));
 }
 
-// Lengths above TSAC_ARR_MAX_LEN are valid in JavaScript (V8 then stores the array as a dictionary);
-// tsac does not support them.
 static _Noreturn void unsupported_length(void) {
   tsac_out_flush();
   fprintf(stderr, "tsac: unsupported: an array length above %u\n", TSAC_ARR_MAX_LEN);
   exit(1);
 }
 
-// Stores holes at the positions from up to to
 static void store_holes(TsArray *a, uint32_t from, uint32_t to) {
   switch (holey_kind(a)) {
   case HOLEY_VAL:
@@ -199,7 +186,6 @@ static void store_holes(TsArray *a, uint32_t from, uint32_t to) {
   }
 }
 
-// Gives a length len >= a->len, storing holes in the new positions
 static void grow_with_holes(TsArray *a, uint64_t len) {
   if (len > TSAC_ARR_MAX_LEN) unsupported_length();
   if (len > a->cap) {
@@ -213,7 +199,6 @@ static void grow_with_holes(TsArray *a, uint64_t len) {
 }
 
 void tsac_arr_set_slow(TsArray *a, double i, TsValue v) {
-  // -0 names index 0. The comparisons are false for NaN.
   if (i >= 0 && i < 4294967295.0 && (double)(uint32_t)i == i) {
     uint32_t k = (uint32_t)i;
     if (k >= a->len) grow_with_holes(a, (uint64_t)k + 1);
@@ -265,7 +250,6 @@ void tsac_arr_set_length(TsArray *a, double len) {
     grow_with_holes(a, n);
     return;
   }
-  // The removed elements are overwritten so that the garbage collector does not keep their values
   store_holes(a, n, a->len);
   a->len = n;
 }

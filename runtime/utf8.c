@@ -1,4 +1,3 @@
-// tsac runtime: conversions between UTF-16 strings and UTF-8
 #include "internal.h"
 
 uint32_t tsac_next_code_point(TsString *s, uint32_t *i) {
@@ -78,7 +77,6 @@ TsString *tsac_utf8_decode(const unsigned char *b, size_t n, bool strip_bom) {
       continue;
     }
     if (c < lower || c > upper) {
-      // The byte is not part of the sequence; it is processed again as the start of the next one
       cp = 0;
       needed = 0;
       seen = 0;

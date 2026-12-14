@@ -1,9 +1,6 @@
-// tsac runtime: the output buffer for stdout and console.log
 #include "internal.h"
 
 #include <unistd.h>
-
-// ---- Output buffer for stdout ----
 
 static char *out_buf;
 static size_t out_len;
@@ -32,12 +29,9 @@ void tsac_out_bytes(const char *s, size_t n) {
   if (out_len >= 65536) tsac_out_flush();
 }
 
-// ---- console.log ----
-
 void tsac_log_sep(void) { tsac_out_bytes(" ", 1); }
 
 void tsac_log_num(double v) {
-  // console.log prints negative zero as "-0", unlike Number::toString
   if (v == 0 && signbit(v)) {
     tsac_out_bytes("-0", 2);
     return;

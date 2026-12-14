@@ -1,4 +1,3 @@
-// tsac runtime: host operations, the intrinsic functions (src/checker/intrinsics.ts)
 #include "internal.h"
 
 #include <errno.h>
@@ -12,7 +11,6 @@
 static int saved_argc;
 static char **saved_argv;
 
-// The time origin of performance.now(): the start of the process
 static struct timespec time_origin;
 
 void tsac_host_init(int argc, char **argv) {
@@ -33,8 +31,6 @@ void tsac_sys_write(TsString *text) {
   tsac_out_bytes(data, len);
 }
 
-// The UTF-8 encoding of a path; NULL when it contains a NUL character, which no file name can contain
-// (Deno then throws an exception)
 static char *encode_path(TsString *s) {
   size_t len;
   char *p = tsac_utf8_encode(s, &len);
@@ -60,7 +56,6 @@ TsString *tsac_sys_read_text_file(TsString *path) {
     if (n == 0) break;
     if (n < 0 && errno == EINTR) continue;
     if (n < 0) {
-      // For example EISDIR: Deno throws IsADirectory
       free(buf);
       close(fd);
       return NULL;
@@ -68,7 +63,6 @@ TsString *tsac_sys_read_text_file(TsString *path) {
     len += (size_t)n;
   }
   close(fd);
-  // A text longer than the maximum string length cannot be created; the exception is caught as well
   TsString *s = tsac_utf8_decode(buf, len, false);
   free(buf);
   return s;
@@ -96,8 +90,6 @@ bool tsac_sys_write_text_file(TsString *path, TsString *text) {
   return close(fd) == 0 && ok;
 }
 
-// The string decoded from the NUL-terminated UTF-8 bytes s; throws a RangeError when it exceeds the
-// maximum string length
 static TsString *decode_c_string(const char *s) {
   TsString *r = tsac_utf8_decode((const unsigned char *)s, strlen(s), false);
   if (r == NULL) tsac_throw("RangeError", "Invalid string length");
@@ -114,7 +106,6 @@ TsArray *tsac_sys_args(void) {
 }
 
 void tsac_sys_print_err(TsString *text) {
-  // Deno writes stdout and stderr without buffering, so earlier output to stdout comes first
   tsac_out_flush();
   size_t len;
   char *data = tsac_utf8_encode(text, &len);
@@ -123,9 +114,6 @@ void tsac_sys_print_err(TsString *text) {
 }
 
 _Noreturn void tsac_sys_exit(double code) {
-  // Deno converts the code like Rust's `code as i64 as i32` (measured with Deno 2.9.8): truncation
-  // toward zero saturating at the limits of int64, NaN as 0, then the low 32 bits. The process exit
-  // status is the low 8 bits of that.
   int64_t wide = 0;
   if (isnan(code)) wide = 0;
   else if (code >= 9223372036854775808.0) wide = INT64_MAX;
@@ -142,7 +130,6 @@ TsString *tsac_sys_current_directory(void) {
     char *buf = tsac_gc_alloc(cap, false);
     if (getcwd(buf, cap) != NULL) return decode_c_string(buf);
     if (errno != ERANGE) {
-      // Deno does not start when the current directory cannot be read
       int e = errno;
       tsac_out_flush();
       fprintf(stderr, "error: could not read current working directory: %s (os error %d)\n", strerror(e), e);
@@ -152,8 +139,6 @@ TsString *tsac_sys_current_directory(void) {
   }
 }
 
-// The class of the exception that Deno throws for an error number of a failed spawn. Measured with
-// Deno 2.9.8: ENOENT, EACCES and ENOTDIR; the others follow Deno's mapping of Rust's io::ErrorKind.
 static const char *spawn_error_class(int e) {
   if (e == ENOENT) return "NotFound";
   if (e == EACCES || e == EPERM) return "PermissionDenied";
@@ -168,8 +153,6 @@ static _Noreturn void spawn_error(const char *kind, const char *program, const c
   tsac_throw(kind, message);
 }
 
-// Removes the "." and ".." segments and repeated slashes of the absolute path p, as Deno does with the
-// path of a program before it spawns it
 static char *normalize_path(const char *p) {
   size_t n = strlen(p);
   char *out = tsac_gc_alloc(n + 2, false);
@@ -200,9 +183,6 @@ static bool is_executable_file(const char *path) {
   return stat(path, &sb) == 0 && S_ISREG(sb.st_mode) && access(path, X_OK) == 0;
 }
 
-// The path of the program that Deno spawns for cmd: a command containing '/' is resolved against the
-// current directory; otherwise the first executable regular file named cmd in a directory of PATH.
-// Throws the exceptions Deno throws when there is none.
 static char *resolve_program(TsString *cmd) {
   size_t len;
   char *c = tsac_utf8_encode(cmd, &len);
@@ -233,7 +213,6 @@ static char *resolve_program(TsString *cmd) {
   spawn_error("NotFound", c, "entity not found");
 }
 
-// Reads the pipes out and err until both are closed
 static void read_pipes(int out, int err, unsigned char **bufs, size_t *lens) {
   size_t caps[2] = {0, 0};
   struct pollfd fds[2] = {{out, POLLIN, 0}, {err, POLLIN, 0}};
@@ -263,9 +242,6 @@ static void read_pipes(int out, int err, unsigned char **bufs, size_t *lens) {
   }
 }
 
-// Spawns the program with stdin connected to /dev/null and stdout and stderr to pipes, as outputSync
-// does (measured with Deno 2.9.8). execvp runs a file without a recognized header with /bin/sh, as Deno
-// does. A process ended by a signal gives the code 128 + the signal number, as in Deno.
 TsCommandOutput tsac_sys_run_command(TsString *cmd, TsArray *args) {
   char *program = resolve_program(cmd);
   char **argv = tsac_gc_alloc(((size_t)args->len + 2) * sizeof(char *), true);

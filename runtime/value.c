@@ -1,4 +1,3 @@
-// tsac runtime: tagged values and the checks of `as`
 #include "internal.h"
 
 bool tsac_val_eq(TsValue a, TsValue b) {
@@ -57,7 +56,6 @@ static _Noreturn void cast_failed(const char *actual, const char *actual_suffix,
 }
 
 static _Noreturn void array_cast_failed(TsArray *a, const char *target) {
-  // The type text of an array of a union is written with parentheses, as tsc writes it
   if (strchr(a->elem_type, '|') != NULL) {
     char actual[256];
     snprintf(actual, sizeof actual, "(%s)", a->elem_type);

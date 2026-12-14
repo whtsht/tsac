@@ -1,10 +1,5 @@
-// tsac runtime: numbers (Number::toString, StringToNumber, ToUint32, parseInt and Math)
 #include "internal.h"
 
-// ---- Number formatting ----
-
-// Number::toString for finite, positive, non-zero v. Finds the shortest decimal digit string
-// that converts back to v, then lays it out according to the specification.
 static int format_positive(double v, char *buf) {
   char tmp[40];
   char digits[24];
@@ -13,7 +8,6 @@ static int format_positive(double v, char *buf) {
   for (int prec = 1; prec <= 17; prec++) {
     snprintf(tmp, sizeof tmp, "%.*e", prec - 1, v);
     if (strtod(tmp, NULL) == v || prec == 17) {
-      // tmp has the form d[.ddd]e[+-]xx
       char *e = strchr(tmp, 'e');
       k = 0;
       for (char *p = tmp; p < e; p++) {
@@ -24,7 +18,7 @@ static int format_positive(double v, char *buf) {
     }
   }
   while (k > 1 && digits[k - 1] == '0') k--;
-  int n = exp10 + 1; // position of the decimal point relative to the digits
+  int n = exp10 + 1;
   int len = 0;
   if (k <= n && n <= 21) {
     memcpy(buf, digits, (size_t)k);
@@ -70,9 +64,6 @@ int tsac_format_number(double v, char *buf) {
   return format_positive(v, buf);
 }
 
-// ---- StringToNumber ----
-
-// StrWhiteSpaceChar: WhiteSpace (TAB, VT, FF, ZWNBSP and the Zs category) and LineTerminator
 static bool is_str_whitespace(uint32_t c) {
   return c == 9 || c == 10 || c == 11 || c == 12 || c == 13 || c == 32 || c == 0xA0 || c == 0x1680 ||
          (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F ||
@@ -95,8 +86,6 @@ static const char *skip_decimal_digits(const char *p) {
   return p;
 }
 
-// Whether t matches StrUnsignedDecimalLiteral without Infinity: digits with an optional fraction (at
-// least one digit in all) and an optional exponent
 static bool is_unsigned_decimal(const char *t) {
   const char *p = skip_decimal_digits(t);
   bool digits = p != t;
@@ -116,8 +105,6 @@ static bool is_unsigned_decimal(const char *t) {
   return *p == '\0';
 }
 
-// The value of n digits in base 2^bits (vals holds the value of each digit), rounded to the nearest
-// double. The digits are rewritten in hexadecimal, which strtod rounds correctly.
 static double power_of_two_value(const uint8_t *vals, size_t n, int bits) {
   size_t total = n * (size_t)bits;
   size_t pad = (4 - total % 4) % 4;
@@ -143,7 +130,6 @@ static double power_of_two_value(const uint8_t *vals, size_t n, int bits) {
   return strtod(hex, NULL);
 }
 
-// The value of the octal (bits = 3) or binary (bits = 1) digits
 static double non_decimal_value(const char *digits, int bits) {
   size_t n = strlen(digits);
   uint8_t *vals = tsac_gc_alloc(n + 1, false);
@@ -164,11 +150,9 @@ double tsac_sys_number_from_string(TsString *text) {
     t[i - a] = (char)c;
   }
   t[b - a] = '\0';
-  // NonDecimalIntegerLiteral (no sign is allowed)
   if (t[0] == '0' && (t[1] | 0x20) == 'x') return all_digits(t + 2, 16) ? strtod(t, NULL) : NAN;
   if (t[0] == '0' && (t[1] | 0x20) == 'o') return all_digits(t + 2, 8) ? non_decimal_value(t + 2, 3) : NAN;
   if (t[0] == '0' && (t[1] | 0x20) == 'b') return all_digits(t + 2, 2) ? non_decimal_value(t + 2, 1) : NAN;
-  // StrDecimalLiteral; strtod in the C locale rounds correctly
   const char *u = t[0] == '+' || t[0] == '-' ? t + 1 : t;
   if (strcmp(u, "Infinity") == 0) return t[0] == '-' ? -INFINITY : INFINITY;
   return is_unsigned_decimal(u) ? strtod(t, NULL) : NAN;
@@ -176,14 +160,10 @@ double tsac_sys_number_from_string(TsString *text) {
 
 uint32_t tsac_to_uint32_slow(double v) {
   if (!isfinite(v)) return 0;
-  // fmod computes the remainder of the integer trunc(v) modulo 2^32 exactly. A negative remainder is
-  // moved into [0, 2^32).
   double m = fmod(trunc(v), 4294967296.0);
   if (m < 0) m += 4294967296.0;
   return (uint32_t)m;
 }
-
-// ---- parseInt ----
 
 static int digit_value(uint16_t c) {
   if (c >= '0' && c <= '9') return c - '0';
@@ -192,11 +172,6 @@ static int digit_value(uint16_t c) {
   return 99;
 }
 
-// parseInt(string, radix) as specified (ECMA-262, 19.2.5). Where the specification allows an
-// approximation, the value is computed as V8 computes it: for radix 10 the digits after the 309th
-// significant one are dropped and the rest is rounded correctly; for radix 2, 4, 8, 16 and 32 the
-// value is rounded correctly; for the other radixes digits are accumulated in groups that fit in 32
-// bits (V8's StringToIntHelper::HandleGenericCase), which can accumulate rounding errors above 2^53.
 double tsac_parse_int(TsString *s, double radix_arg) {
   uint32_t i = 0;
   uint32_t n = s->len;
@@ -222,7 +197,6 @@ double tsac_parse_int(TsString *s, double radix_arg) {
   while (i < n && digit_value(s->data[i]) < radix) i++;
   if (i == start) return NAN;
   uint32_t end = i;
-  // Leading zeros do not change the value
   uint32_t first = start;
   while (first < end && s->data[first] == '0') first++;
   if (first == end) return sign * 0.0;
@@ -259,14 +233,10 @@ double tsac_parse_int(TsString *s, double radix_arg) {
   return sign * value;
 }
 
-// ---- Math ----
-
 double tsac_math_round(double x) {
-  // Math.round rounds halves toward +Infinity and keeps the sign of zero. Values in [-0.5, 0) give -0.
   if (!isfinite(x) || x == 0) return x;
   if (x > 0 && x < 0.5) return 0.0;
   if (x < 0 && x >= -0.5) return -0.0;
-  // x - floor(x) is exact, so halves are recognized without rounding errors
   double r = floor(x);
   if (x - r >= 0.5) r += 1;
   return r;
@@ -274,7 +244,6 @@ double tsac_math_round(double x) {
 
 double tsac_math_max(double a, double b) {
   if (isnan(a) || isnan(b)) return NAN;
-  // +0 is larger than -0
   if (a == 0 && b == 0) return signbit(a) ? b : a;
   return a > b ? a : b;
 }

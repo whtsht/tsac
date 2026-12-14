@@ -1,22 +1,14 @@
-// tsac runtime: maps
 #include "internal.h"
 
-// Value tag of a deleted entry
 #define TAG_DELETED 255u
 
-// V8's OrderedHashTable::kInitialCapacity
 #define MAP_INITIAL_CAPACITY 4u
 
 struct TsMapTable {
-  // A power of two, at least 2
   uint32_t capacity;
-  // Number of entries appended (live and deleted), and number of deleted entries
   uint32_t used;
   uint32_t deleted;
-  // capacity / 2 buckets (V8's load factor), each holding the first entry of its chain or -1, followed
-  // by the next entry in the chain of each entry
   int32_t *links;
-  // The table that replaced this one; the entries of a replaced table do not change any more
   TsMapTable *next;
   TsMapEntry entries[];
 };
@@ -44,7 +36,6 @@ static uint32_t mix64(uint64_t x) {
   return (uint32_t)x;
 }
 
-// Equal keys under SameValueZero have equal hashes
 static uint32_t key_hash(const TsMap *m, TsMapKey k) {
   if (m->string_keys) {
     uint32_t h = 2166136261u;
@@ -68,7 +59,6 @@ static bool key_eq(const TsMap *m, TsMapKey a, TsMapKey b) {
 
 static bool entry_deleted(const TsMapEntry *e) { return e->value.tag == TAG_DELETED; }
 
-// Position of the live entry with the key in the current table, or -1
 static int64_t map_find(const TsMap *m, TsMapKey key, uint32_t hash) {
   const TsMapTable *t = m->table;
   uint32_t buckets = bucket_count(t);
@@ -81,7 +71,6 @@ static int64_t map_find(const TsMap *m, TsMapKey key, uint32_t hash) {
   return -1;
 }
 
-// Precondition: t->used < t->capacity
 static void table_append(TsMapTable *t, TsMapKey key, TsValue value, uint32_t hash) {
   uint32_t i = t->used++;
   t->entries[i].key = key;
@@ -92,7 +81,6 @@ static void table_append(TsMapTable *t, TsMapKey key, TsValue value, uint32_t ha
   t->links[b] = (int32_t)i;
 }
 
-// Moves the live entries, in order, to a new table of the given capacity
 static void map_rehash(TsMap *m, uint32_t capacity) {
   TsMapTable *old = m->table;
   TsMapTable *t = map_table_new(capacity);
@@ -131,13 +119,11 @@ TsMap *tsac_map_set(TsMap *m, TsMapKey key, TsValue value) {
     return m;
   }
   TsMapTable *t = m->table;
-  // V8's OrderedHashTable::EnsureCapacityForAdding
   if (t->used >= t->capacity) {
     uint32_t capacity = t->deleted >= t->capacity / 2 ? t->capacity : t->capacity * 2;
     if (capacity > TSAC_MAP_MAX_CAPACITY) tsac_throw("RangeError", "Map maximum size exceeded");
     map_rehash(m, capacity);
   }
-  // Map.prototype.set stores a key of -0 as +0
   if (!m->string_keys && key.num == 0) key.num = 0.0;
   table_append(m->table, key, value, hash);
   return m;
@@ -150,11 +136,9 @@ bool tsac_map_delete(TsMap *m, TsMapKey key) {
   if (i < 0) return false;
   TsMapTable *t = m->table;
   TsMapEntry *e = &t->entries[i];
-  // The cleared entry no longer keeps its key and value alive
   e->key.str = NULL;
   e->value = (TsValue){TAG_DELETED, {.num = 0}};
   t->deleted++;
-  // V8's Map.prototype.delete and OrderedHashTable::Shrink
   if (t->used - t->deleted < t->capacity / 4) map_rehash(m, t->capacity / 2);
   return true;
 }
@@ -166,8 +150,6 @@ TsMapIter tsac_map_iter(TsMap *m) { return (TsMapIter){m->table, 0}; }
 TsMapEntry *tsac_map_next(TsMapIter *it) {
   TsMapTable *t = it->table;
   while (t->next != NULL) {
-    // The entries of t that were live when t was replaced are the first entries of its successor, in
-    // the same order, so the entries before pos correspond to the first `live` entries there
     uint32_t live = 0;
     for (uint32_t i = 0; i < it->pos; i++) {
       if (!entry_deleted(&t->entries[i])) live++;

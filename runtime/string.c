@@ -1,8 +1,6 @@
-// tsac runtime: strings
 #include "internal.h"
 
 TsString *tsac_str_concat(TsString *a, TsString *b) {
-  // Strings are immutable and have no identity, so an operand can be returned as is
   if (a->len == 0) return b;
   if (b->len == 0) return a;
   TsString *s = tsac_str_alloc((uint64_t)a->len + b->len);
@@ -55,7 +53,6 @@ double tsac_str_char_code_at(TsString *s, double pos) {
 
 TsString tsac_str_empty = {0, {0}};
 
-// ToIntegerOrInfinity of a position, clamped to [0, len]
 static uint32_t clamp_pos(double pos, uint32_t len) {
   double p = tsac_to_integer(pos);
   if (p < 0) return 0;
@@ -86,7 +83,6 @@ TsString *tsac_str_slice(TsString *s, double start, double end) {
   return substring(s, tsac_relative_pos(start, s->len), tsac_relative_pos(end, s->len));
 }
 
-// StringIndexOf: the first position at or after from where search occurs, or -1
 static int64_t index_of(TsString *s, TsString *search, uint32_t from) {
   for (uint64_t i = from; i + search->len <= s->len; i++) {
     if (memcmp(s->data + i, search->data, (size_t)search->len * sizeof(uint16_t)) == 0) return (int64_t)i;
@@ -111,7 +107,6 @@ double tsac_str_index_of(TsString *s, TsString *search, double pos) {
 TsString *tsac_str_repeat(TsString *s, double count) {
   double n = tsac_to_integer(count);
   if (n < 0 || n == INFINITY) {
-    // V8's message shows the count as given, before ToIntegerOrInfinity
     char num[32];
     char msg[64];
     num[tsac_format_number(count, num)] = '\0';
@@ -129,7 +124,6 @@ TsString *tsac_str_repeat(TsString *s, double count) {
 }
 
 TsString *tsac_str_from_char_code(double code) {
-  // ToUint16: NaN and infinities become 0; other values are truncated and taken modulo 2^16
   double m = isfinite(code) ? fmod(trunc(code), 65536.0) : 0;
   if (m < 0) m += 65536.0;
   TsString *r = tsac_str_alloc(1);

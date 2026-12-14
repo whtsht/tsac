@@ -21,6 +21,7 @@
     "gate": "deno task check && deno task test",
     "cdiff": "deno run -A tests/cdiff.ts",
     "bench": "deno run -A benchmarks/bench.ts",
+    "protected": "deno run -A tests/protected.ts",
     "fmt:runtime": "clang-format -i runtime/*.c runtime/*.h",
     "check:runtime-fmt": "clang-format --dry-run --Werror runtime/*.c runtime/*.h"
   },

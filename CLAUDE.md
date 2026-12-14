@@ -11,13 +11,14 @@ profiling.
 
 ## Commands
 
-| command                          | what it checks                                                                 |
-| -------------------------------- | ------------------------------------------------------------------------------ |
-| `deno task check`                | fmt, lint, type check, clang-format of `runtime/`                              |
-| `deno task gate`                 | `check` and `test`                                                             |
-| `deno task test`                 | unit tests, e2e tests (Deno's output is the expected output), self-hosting     |
-| `deno task cdiff [--base <rev>]` | which files' generated C differs from the base revision; diffs in `out/cdiff/` |
-| `deno task bench [--base <rev>]` | AWFY benchmarks, base vs working tree; table and `out/bench/result.json`       |
+| command                              | what it checks                                                                 |
+| ------------------------------------ | ------------------------------------------------------------------------------ |
+| `deno task check`                    | fmt, lint, type check, clang-format of `runtime/`                              |
+| `deno task gate`                     | `check` and `test`                                                             |
+| `deno task test`                     | unit tests, e2e tests (Deno's output is the expected output), self-hosting     |
+| `deno task cdiff [--base <rev>]`     | which files' generated C differs from the base revision; diffs in `out/cdiff/` |
+| `deno task bench [--base <rev>]`     | AWFY benchmarks, base vs working tree; table and `out/bench/result.json`       |
+| `deno task protected [--base <rev>]` | changes from the base that need the owner's approval, one per line             |
 
 The base revision defaults to the merge base of HEAD and `origin/main`.
 
@@ -36,10 +37,10 @@ Every change: `deno task gate` passes.
 - Base optimizations and design changes on existing language implementations or published work, and name the
   source to the owner. An approach without a source needs the owner's approval first.
 - Add no code that the change does not need. Revert an optimization whose gain is within noise.
-- The protected files are `benchmarks/awfy/`, `benchmarks/bench.ts`, `tests/common.ts`, `tests/runner.ts`,
-  `tests/selfhost.ts`, `tests/cdiff.ts` and `deno.json`. A change to a protected file, a change to the
-  `// error:` / `// exit:` header of an existing test, and the removal of an existing test need the owner's
-  approval.
+- `tests/protected.ts` defines the changes that need the owner's approval. Do not stop to ask for that
+  approval. Run `deno task protected` before you open a pull request, or before the final report when there is
+  no pull request, and put every line that it prints with its reason in the pull request description or the
+  report. The owner approves these changes by merging. A change that it does not print needs no approval.
 - Write all text in English: commit messages, comments and documents.
 - Commit messages: one imperative line that says what the commit does, then a blank line and the
   `Co-Authored-By` line of the Claude model that wrote the commit, with no other body. Make each commit one

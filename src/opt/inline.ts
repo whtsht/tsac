@@ -157,8 +157,17 @@ function mapStmt(c: Copy, s: TStmt): TStmt {
     }
     case "throw":
       return { k: "throw", message: mapOptional(c, s.message) };
-    case "throwobj":
-      return { k: "throwobj", e: mapExpr(c, s.e) };
+    case "throwval":
+      return { k: "throwval", e: mapExpr(c, s.e) };
+    case "try": {
+      const body = mapStmts(c, s.body);
+      const h = s.handler;
+      const handler = h === undefined ? undefined : {
+        param: h.param === undefined ? undefined : fresh(c, h.param),
+        body: mapStmts(c, h.body),
+      };
+      return { k: "try", body: body, handler: handler, finalizer: mapStmts(c, s.finalizer) };
+    }
     case "return": {
       const self = c.self;
       if (s.e === undefined && self !== undefined) return { k: "return", e: { k: "var", sym: self } };

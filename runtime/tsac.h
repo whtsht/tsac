@@ -2,6 +2,7 @@
 #define TSAC_H
 
 #include <math.h>
+#include <setjmp.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -329,8 +330,26 @@ double tsac_map_size(TsMap *m);
 TsMapIter tsac_map_iter(TsMap *m);
 TsMapEntry *tsac_map_next(TsMapIter *it);
 
+typedef struct TsHandler {
+  struct TsHandler *prev;
+  jmp_buf buf;
+} TsHandler;
+
+extern TsHandler *tsac_handler;
+extern TsValue tsac_exception;
+
+static inline void tsac_try(TsHandler *h) {
+  h->prev = tsac_handler;
+  tsac_handler = h;
+}
+
+static inline TsValue tsac_catch(TsHandler *h) {
+  tsac_handler = h->prev;
+  return tsac_exception;
+}
+
+_Noreturn void tsac_throw_value(TsValue v);
 _Noreturn void tsac_throw_error(TsString *message);
-_Noreturn void tsac_throw_object(TsObject *o);
 _Noreturn void tsac_unreachable(void);
 
 void tsac_log_sep(void);

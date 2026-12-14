@@ -116,6 +116,11 @@ function addDecls(f: Flow, out: { key: string; init: TExpr }[], body: TStmt[]): 
       out.push({ key: s.sym.cname, init: s.init });
       for (const b of s.bodies) addDecls(f, out, b);
     }
+    if (s.k === "try") {
+      addDecls(f, out, s.body);
+      if (s.handler !== undefined) addDecls(f, out, s.handler.body);
+      addDecls(f, out, s.finalizer);
+    }
   }
 }
 

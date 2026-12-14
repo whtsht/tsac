@@ -22,6 +22,7 @@ import {
   repOf,
   repOfType,
   StrFn,
+  TCatch,
   TExpr,
   TIntrinsic,
   TProgram,
@@ -45,7 +46,17 @@ interface EmitState {
   arrowsDone: number;
   inlineRet: { v: string; label: string } | undefined;
   slots: string[];
+  enclosing: Enclosing[];
+  volatiles: Map<string, boolean>;
 }
+
+// A statement that a return, a break or a continue can leave. Leaving a protected block restores the
+// handler of the enclosing block, and leaving a block with a finally block runs it first.
+type Enclosing =
+  | { k: "loop" }
+  | { k: "switch" }
+  | { k: "handler"; h: string }
+  | { k: "finally"; h: string; body: TStmt[] };
 
 function cType(rep: Rep): string {
   if (isNullableRep(rep)) return cType(baseRep(rep));
@@ -354,9 +365,17 @@ function isIntVar(st: EmitState, sym: VarSym): boolean {
 
 function declareExpr(st: EmitState, sym: VarSym, init: TExpr | undefined): string {
   if (isIntVar(st, sym)) {
-    return "int32_t " + sym.cname + " = " + (init === undefined ? "0" : intExpr(st, init)) + ";";
+    return "int32_t" + qualifier(st, sym) + sym.cname + " = " +
+      (init === undefined ? "0" : intExpr(st, init)) +
+      ";";
   }
-  return declare(sym, init === undefined ? zeroValue(repOfType(sym.declared)) : expr(st, init));
+  return declare(st, sym, init === undefined ? zeroValue(repOfType(sym.declared)) : expr(st, init));
+}
+
+// C11 7.13.2.1: after longjmp, a local variable that changed between setjmp and longjmp has an
+// indeterminate value unless it is volatile.
+function qualifier(st: EmitState, sym: VarSym): string {
+  return st.volatiles.has(sym.cname) ? " volatile " : " ";
 }
 
 function isIntOp(op: string): boolean {
@@ -397,10 +416,10 @@ function varCType(sym: VarSym): string {
   return cType(repOfType(sym.declared)) + (sym.cell ? "*" : "");
 }
 
-function declare(sym: VarSym, init: string): string {
+function declare(st: EmitState, sym: VarSym, init: string): string {
   if (sym.global) return sym.cname + " = " + init + ";";
   const rep = repOfType(sym.declared);
-  if (!sym.cell) return cType(rep) + " " + sym.cname + " = " + init + ";";
+  if (!sym.cell) return cType(rep) + qualifier(st, sym) + sym.cname + " = " + init + ";";
   return varCType(sym) + " " + sym.cname + " = tsac_cell_new(sizeof(" + cType(rep) + "), " +
     (hasPointers(rep) ? "true" : "false") + "); *" + sym.cname + " = " + init + ";";
 }
@@ -1154,14 +1173,17 @@ function inlineBody(st: EmitState, params: VarSym[], args: TExpr[], body: TStmt[
   const out = st.out;
   const indent = st.indent;
   const ret = st.inlineRet;
+  const outer = st.enclosing;
   st.out = [];
   st.indent = 0;
   st.inlineRet = { v: v, label: label };
+  st.enclosing = [];
   for (const s of body) stmt(st, s);
   code += st.out.join("\n") + "\n" + label + ": ; " + (v === "" ? "" : v + "; ") + "})";
   st.out = out;
   st.indent = indent;
   st.inlineRet = ret;
+  st.enclosing = outer;
   return code;
 }
 
@@ -1173,6 +1195,143 @@ function block(st: EmitState, body: TStmt[]): void {
   st.indent += 1;
   for (const s of body) stmt(st, s);
   st.indent -= 1;
+}
+
+function enclosed(st: EmitState, f: Enclosing, body: TStmt[]): void {
+  st.enclosing.push(f);
+  block(st, body);
+  st.enclosing.pop();
+}
+
+// Emits the code that leaves the statements above depth: it restores the handlers and runs the finally
+// blocks, innermost first. A finally block runs with the statements that enclose its try statement.
+function unwind(st: EmitState, depth: number): void {
+  const outer = st.enclosing;
+  for (let i = outer.length - 1; i >= depth; i--) {
+    const f = outer[i];
+    if (f === undefined || f.k === "loop" || f.k === "switch") continue;
+    line(st, "tsac_handler = " + f.h + ".prev;");
+    if (f.k === "finally") {
+      st.enclosing = outer.slice(0, i);
+      finallyBlock(st, f.body);
+      st.enclosing = outer;
+    }
+  }
+}
+
+function protects(st: EmitState, depth: number): boolean {
+  for (let i = depth; i < st.enclosing.length; i++) {
+    const f = st.enclosing[i];
+    if (f !== undefined && (f.k === "handler" || f.k === "finally")) return true;
+  }
+  return false;
+}
+
+function jump(st: EmitState, isBreak: boolean): void {
+  let depth = st.enclosing.length;
+  while (depth > 0) {
+    const f = st.enclosing[depth - 1];
+    if (f !== undefined && (f.k === "loop" || (f.k === "switch" && isBreak))) break;
+    depth -= 1;
+  }
+  unwind(st, depth);
+  line(st, isBreak ? "break;" : "continue;");
+}
+
+function returnStmt(st: EmitState, e: TExpr | undefined): void {
+  const r = st.inlineRet;
+  if (r !== undefined) {
+    const value = e === undefined
+      ? ""
+      : (r.v === "" ? "(void)(" + expr(st, e) + ")" : r.v + " = " + expr(st, e)) + ";";
+    if (!protects(st, 0)) {
+      line(st, value === "" ? "goto " + r.label + ";" : "{ " + value + " goto " + r.label + "; }");
+      return;
+    }
+    if (value !== "") line(st, value);
+    unwind(st, 0);
+    line(st, "goto " + r.label + ";");
+    return;
+  }
+  if (e === undefined || !protects(st, 0)) {
+    unwind(st, 0);
+    line(st, e === undefined ? "return;" : "return " + expr(st, e) + ";");
+    return;
+  }
+  const t = temp(st);
+  line(st, cType(repOf(e)) + " " + t + " = " + expr(st, e) + ";");
+  unwind(st, 0);
+  line(st, "return " + t + ";");
+}
+
+// Lua's luaD_rawrunprotected and luaD_throw (ldo.c): a handler on the stack of handlers holds a jmp_buf,
+// and a throw longjmps to the innermost handler. A finally block is emitted at each exit of its protected
+// blocks, as javac inlines it at each exit of a try statement.
+function tryStmt(st: EmitState, s: TStmt & { k: "try" }): void {
+  const fin = s.finalizer;
+  if (fin.length === 0) {
+    if (s.handler === undefined) finallyBlock(st, s.body);
+    else protect(st, s.body, s.handler);
+    return;
+  }
+  const h = temp(st);
+  openTry(st, h);
+  st.enclosing.push({ k: "finally", h: h, body: fin });
+  if (s.handler === undefined) {
+    for (const b of s.body) stmt(st, b);
+  } else protect(st, s.body, s.handler);
+  st.enclosing.pop();
+  thrownTry(st, h);
+  const ex = temp(st);
+  line(st, "TsValue " + ex + " = tsac_catch(&" + h + ");");
+  finallyBlock(st, fin);
+  line(st, "tsac_throw_value(" + ex + ");");
+  st.indent -= 1;
+  line(st, "}");
+  finallyBlock(st, fin);
+  st.indent -= 1;
+  line(st, "}");
+}
+
+function protect(st: EmitState, body: TStmt[], handler: TCatch): void {
+  const h = temp(st);
+  openTry(st, h);
+  st.enclosing.push({ k: "handler", h: h });
+  for (const b of body) stmt(st, b);
+  st.enclosing.pop();
+  thrownTry(st, h);
+  const param = handler.param;
+  const caught = "tsac_catch(&" + h + ")";
+  line(st, param === undefined ? "(void)" + caught + ";" : declare(st, param, caught));
+  for (const b of handler.body) stmt(st, b);
+  st.indent -= 1;
+  line(st, "}");
+  st.indent -= 1;
+  line(st, "}");
+}
+
+// Emits the start of the block that handler h protects.
+function openTry(st: EmitState, h: string): void {
+  line(st, "{");
+  st.indent += 1;
+  line(st, "TsHandler " + h + ";");
+  line(st, "tsac_try(&" + h + ");");
+  line(st, "if (_setjmp(" + h + ".buf) == 0) {");
+  st.indent += 1;
+}
+
+// Emits the end of the block that handler h protects, and the start of the code that runs after a throw.
+function thrownTry(st: EmitState, h: string): void {
+  line(st, "tsac_handler = " + h + ".prev;");
+  st.indent -= 1;
+  line(st, "} else {");
+  st.indent += 1;
+}
+
+function finallyBlock(st: EmitState, body: TStmt[]): void {
+  line(st, "{");
+  block(st, body);
+  line(st, "}");
 }
 
 function stmt(st: EmitState, s: TStmt): void {
@@ -1194,12 +1353,12 @@ function stmt(st: EmitState, s: TStmt): void {
       return;
     case "while":
       line(st, "while (" + expr(st, s.cond) + ") {");
-      block(st, s.body);
+      enclosed(st, { k: "loop" }, s.body);
       line(st, "}");
       return;
     case "dowhile":
       line(st, "do {");
-      block(st, s.body);
+      enclosed(st, { k: "loop" }, s.body);
       line(st, "} while (" + expr(st, s.cond) + ");");
       return;
     case "for": {
@@ -1209,7 +1368,7 @@ function stmt(st: EmitState, s: TStmt): void {
       const cond = s.cond === undefined ? "" : expr(st, s.cond);
       const update = s.update === undefined ? "" : "(void)" + expr(st, s.update);
       line(st, "for (; " + cond + "; " + update + ") {");
-      block(st, s.body);
+      enclosed(st, { k: "loop" }, s.body);
       line(st, "}");
       st.indent -= 1;
       line(st, "}");
@@ -1226,9 +1385,15 @@ function stmt(st: EmitState, s: TStmt): void {
       st.indent += 1;
       line(
         st,
-        declare(s.sym, convert(elemRead(arr, elem, index), elemValueRep(elem), repOfType(s.sym.declared))),
+        declare(
+          st,
+          s.sym,
+          convert(elemRead(arr, elem, index), elemValueRep(elem), repOfType(s.sym.declared)),
+        ),
       );
+      st.enclosing.push({ k: "loop" });
       for (const b of s.body) stmt(st, b);
+      st.enclosing.pop();
       st.indent -= 1;
       line(st, "}");
       st.indent -= 1;
@@ -1246,46 +1411,37 @@ function stmt(st: EmitState, s: TStmt): void {
       const key = s.key;
       if (key !== undefined) {
         const rep = repOfType(key.declared);
-        line(st, declare(key, entry + "->key." + (rep === "str" ? "str" : "num")));
+        line(st, declare(st, key, entry + "->key." + (rep === "str" ? "str" : "num")));
       }
       const value = s.value;
       if (value !== undefined) {
         const rep = repOfType(value.declared);
-        line(st, declare(value, entryValue(entry, rep)));
+        line(st, declare(st, value, entryValue(entry, rep)));
       }
+      st.enclosing.push({ k: "loop" });
       for (const b of s.body) stmt(st, b);
+      st.enclosing.pop();
       st.indent -= 1;
       line(st, "}");
       st.indent -= 1;
       line(st, "}");
       return;
     }
-    case "return": {
-      const r = st.inlineRet;
-      if (r === undefined) {
-        line(st, s.e === undefined ? "return;" : "return " + expr(st, s.e) + ";");
-      } else if (s.e === undefined) {
-        line(st, "goto " + r.label + ";");
-      } else {
-        line(
-          st,
-          "{ " + (r.v === "" ? "(void)(" + expr(st, s.e) + ")" : r.v + " = " + expr(st, s.e)) + "; goto " +
-            r.label + "; }",
-        );
-      }
+    case "return":
+      returnStmt(st, s.e);
       return;
-    }
     case "throw":
       line(st, "tsac_throw_error(" + (s.message === undefined ? "NULL" : expr(st, s.message)) + ");");
       return;
-    case "throwobj":
-      line(st, "tsac_throw_object(" + expr(st, s.e) + ");");
+    case "throwval":
+      line(st, "tsac_throw_value(" + expr(st, s.e) + ");");
+      return;
+    case "try":
+      tryStmt(st, s);
       return;
     case "break":
-      line(st, "break;");
-      return;
     case "continue":
-      line(st, "continue;");
+      jump(st, s.k === "break");
       return;
     case "block":
       line(st, "{");
@@ -1319,7 +1475,7 @@ function switchStmt(st: EmitState, s: TStmt & { k: "switch" }): void {
   if (s.exhaustive) line(st, "default: tsac_unreachable();");
   for (let i = 0; i < s.bodies.length; i++) {
     line(st, "case " + i + ": {");
-    block(st, s.bodies[i] ?? []);
+    enclosed(st, { k: "switch" }, s.bodies[i] ?? []);
     line(st, "}");
   }
   line(st, "}");
@@ -1363,13 +1519,14 @@ function zeroValue(rep: Rep): string {
 }
 
 function paramName(st: EmitState, p: VarSym): string {
-  return p.cell || isIntVar(st, p) ? "arg_" + p.cname : p.cname;
+  return p.cell || isIntVar(st, p) || st.volatiles.has(p.cname) ? "arg_" + p.cname : p.cname;
 }
 
 function paramCells(st: EmitState, fn: FuncSym): void {
   for (const p of fn.params) {
-    if (p.cell) line(st, declare(p, paramName(st, p)));
-    if (isIntVar(st, p)) line(st, "int32_t " + p.cname + " = (int32_t)" + paramName(st, p) + ";");
+    if (isIntVar(st, p)) {
+      line(st, "int32_t" + qualifier(st, p) + p.cname + " = (int32_t)" + paramName(st, p) + ";");
+    } else if (p.cell || st.volatiles.has(p.cname)) line(st, declare(st, p, paramName(st, p)));
   }
 }
 
@@ -1399,6 +1556,52 @@ function signature(st: EmitState, fn: FuncSym): string {
   }
   return "static " + cType(repOfType(fn.ret)) + " " + fn.cname + "(" +
     (params.length === 0 ? "void" : params.join(", ")) + ")";
+}
+
+// The local variables that a protected block writes: a try block, and the catch block of a try statement
+// with a finally block.
+function volatileVars(body: TStmt[]): Map<string, boolean> {
+  const tries: (TStmt & { k: "try" })[] = [];
+  addTries(tries, body);
+  for (const e of exprsOfStmts(body)) {
+    if (e.k === "inline") addTries(tries, e.body);
+  }
+  const out: Map<string, boolean> = new Map();
+  for (const t of tries) {
+    const region = t.handler !== undefined && t.finalizer !== undefined
+      ? t.body.concat(t.handler.body)
+      : t.body;
+    for (const e of exprsOfStmts(region)) {
+      const written = e.k === "assign" || e.k === "compound" || e.k === "update" || e.k === "append";
+      if (written && e.target.k === "var") out.set(e.target.sym.cname, true);
+    }
+  }
+  return out;
+}
+
+function addTries(out: (TStmt & { k: "try" })[], body: TStmt[]): void {
+  for (const s of body) {
+    if (s.k === "if") {
+      addTries(out, s.then);
+      addTries(out, s.els);
+    }
+    if (s.k === "while" || s.k === "dowhile" || s.k === "forof" || s.k === "mapforof" || s.k === "block") {
+      addTries(out, s.body);
+    }
+    if (s.k === "for") {
+      addTries(out, s.init);
+      addTries(out, s.body);
+    }
+    if (s.k === "switch") {
+      for (const b of s.bodies) addTries(out, b);
+    }
+    if (s.k === "try") {
+      out.push(s);
+      addTries(out, s.body);
+      if (s.handler !== undefined) addTries(out, s.handler.body);
+      addTries(out, s.finalizer);
+    }
+  }
 }
 
 function beginFrame(st: EmitState): string[] {
@@ -1432,6 +1635,8 @@ export function emitC(prog: TProgram): string {
     slots: [],
     ranges: prog.ranges,
     fixedParams: new Map(),
+    enclosing: [],
+    volatiles: new Map(),
   };
   for (const g of prog.globals) line(st, "static " + cType(repOfType(g.declared)) + " " + g.cname + ";");
   for (const f of prog.funcs) {
@@ -1440,6 +1645,7 @@ export function emitC(prog: TProgram): string {
     if (f.intrinsic !== undefined) {
       intrinsicBody(st, f.sym, f.intrinsic);
     } else {
+      st.volatiles = volatileVars(f.body);
       st.indent += 1;
       paramCells(st, f.sym);
       st.indent -= 1;
@@ -1452,6 +1658,7 @@ export function emitC(prog: TProgram): string {
   }
   line(st, "");
   const mainOuter = beginFrame(st);
+  st.volatiles = volatileVars(prog.main);
   block(st, prog.main);
   endFrame(st, mainOuter, "void tsac_main(void)");
   line(st, "}");
@@ -1461,6 +1668,7 @@ export function emitC(prog: TProgram): string {
     if (a === undefined) break;
     line(st, "");
     const arrowOuter = beginFrame(st);
+    st.volatiles = volatileVars(a.body);
     st.indent += 1;
     let i = 0;
     for (const v of a.fn.env ?? []) {

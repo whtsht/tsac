@@ -57,8 +57,13 @@ function addStmt(out: TExpr[], s: TStmt): void {
     case "throw":
       addOptional(out, s.message);
       return;
-    case "throwobj":
+    case "throwval":
       addExpr(out, s.e);
+      return;
+    case "try":
+      addStmts(out, s.body);
+      if (s.handler !== undefined) addStmts(out, s.handler.body);
+      addStmts(out, s.finalizer);
       return;
     case "return":
       addOptional(out, s.e);

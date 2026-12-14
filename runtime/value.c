@@ -52,7 +52,7 @@ static _Noreturn void cast_failed(const char *actual, const char *actual_suffix,
   char msg[512];
   snprintf(msg, sizeof msg, "'as' failed: a value of type '%s%s' is not of type '%s'", actual, actual_suffix,
            target);
-  tsac_throw("TypeError", msg);
+  tsac_fatal("TypeError", msg);
 }
 
 static _Noreturn void array_cast_failed(TsArray *a, const char *target) {

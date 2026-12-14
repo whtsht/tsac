@@ -23,6 +23,7 @@ struct TsMap {
 #define TSAC_MAP_MAX_CAPACITY 16777216u
 
 _Noreturn void tsac_throw(const char *kind, const char *message);
+_Noreturn void tsac_fatal(const char *kind, const char *message);
 
 int tsac_format_number(double v, char *buf);
 

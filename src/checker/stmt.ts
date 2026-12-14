@@ -1,6 +1,6 @@
 import { Expr, StaticProp, Stmt, VarDecl } from "../ast.ts";
 import { numberToString } from "../sys.ts";
-import { hasSideEffect, repOfType, TExpr, TStmt, VarSym } from "../tir.ts";
+import { hasSideEffect, repOfType, TCatch, TExpr, TStmt, VarSym } from "../tir.ts";
 import {
   arrayElem,
   assignable,
@@ -15,6 +15,7 @@ import {
   typesComparable,
   typeToString,
   UNDEFINED,
+  UNKNOWN,
   widen,
 } from "../types.ts";
 import { acceptsUndefined, rejectUnknown } from "./call.ts";
@@ -34,7 +35,17 @@ import {
   Scope,
   unparen,
 } from "./context.ts";
-import { assignedKey, cloneEnv, deadEnv, envEquals, joinEnvs, narrowIn, narrowRef, setVar } from "./env.ts";
+import {
+  assignedKey,
+  cloneEnv,
+  deadEnv,
+  envEquals,
+  joinEnvs,
+  narrowIn,
+  narrowRef,
+  setVar,
+  thrownEnv,
+} from "./env.ts";
 import { checkExpr, checkValue } from "./expr.ts";
 import { lookup, newVarSym, predeclare } from "./names.ts";
 import { invarianceNote, resolveType } from "./resolve.ts";
@@ -321,6 +332,8 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
       return checkForOf(cx, s, env, out);
     case "Throw":
       return checkThrow(cx, s, env, out);
+    case "Try":
+      return checkTry(cx, s, env, out);
     case "Return": {
       let value: TExpr | undefined = undefined;
       const ret = cx.ret;
@@ -400,15 +413,16 @@ function checkThrow(cx: Cx, s: Stmt & { kind: "Throw" }, env: Env, out: TStmt[])
   ) {
     const r = checkExpr(cx, s.value, env, false);
     if (failed(r)) return deadEnv();
-    if (classOf(cx, r.ty) === undefined) {
+    if (classOf(cx, r.ty) === undefined && !typeEquals(r.ty, UNKNOWN)) {
       report(
         cx,
         s.value.pos,
-        "only 'throw new Error(message)' and throwing an instance of a class are supported",
+        "only 'throw new Error(message)' and throwing an instance of a class are supported, besides " +
+          "rethrowing a value of type 'unknown'",
       );
       return deadEnv();
     }
-    out.push({ k: "throwobj", e: r.e });
+    out.push({ k: "throwval", e: coerceTo(r, UNKNOWN) });
     return deadEnv();
   }
   if (v.args.length > 1) {
@@ -424,6 +438,70 @@ function checkThrow(cx: Cx, s: Stmt & { kind: "Throw" }, env: Env, out: TStmt[])
   }
   out.push({ k: "throw", message: message });
   return deadEnv();
+}
+
+function checkTry(cx: Cx, s: Stmt & { kind: "Try" }, env: Env, out: TStmt[]): Env {
+  const marks: { breaks: number; conts: number }[] = [];
+  for (const l of cx.loops) marks.push({ breaks: l.breaks.length, conts: l.conts.length });
+  const body: TStmt[] = [];
+  const bodyEnd = checkBlock(cx, s.block, cloneEnv(env), body);
+  let handler: TCatch | undefined = undefined;
+  let handlerEnd = deadEnv();
+  const h = s.handler;
+  if (h !== undefined) {
+    const scope = withScope(cx);
+    let param: VarSym | undefined = undefined;
+    const p = h.param;
+    if (p !== undefined) {
+      const annotation = p.type;
+      if (annotation !== undefined && !typeEquals(resolveType(cx, annotation), UNKNOWN)) {
+        report(
+          cx,
+          annotation.pos,
+          "Catch clause variable type annotation must be 'any' or 'unknown' if specified.",
+        );
+      }
+      param = newVarSym(cx, p.name, false, false, p.pos);
+      param.declared = UNKNOWN;
+      param.ready = true;
+      scope.names.set(p.name, { k: "var", sym: param });
+    }
+    const handlerBody: TStmt[] = [];
+    handlerEnd = checkBlock(cx, h.body, thrownEnv(cx, env, body), handlerBody);
+    popScope(cx, scope);
+    handler = { param: param, body: handlerBody };
+  }
+  const normal = joinEnvs([bodyEnd, handlerEnd]);
+  const fin = s.finalizer;
+  if (fin === undefined) {
+    out.push({ k: "try", body: body, handler: handler, finalizer: [] });
+    return normal;
+  }
+  // The finally block runs after normal completion, after an exception and before a jump out of the
+  // protected blocks. Its code is checked once in the join of these states, and its end state after
+  // normal completion is checked again in the state after normal completion only, as tsc does.
+  cx.dry += 1;
+  const after = checkBlock(cx, fin, cloneEnv(normal), []);
+  cx.dry -= 1;
+  const thrown = thrownEnv(cx, env, handler === undefined ? body : body.concat(handler.body));
+  const finalizer: TStmt[] = [];
+  checkBlock(cx, fin, joinEnvs([normal, thrown]), finalizer);
+  for (let i = 0; i < marks.length; i++) {
+    const l = cx.loops[i];
+    const m = marks[i];
+    if (l === undefined || m === undefined) continue;
+    l.breaks = throughFinally(cx, l.breaks, m.breaks, finalizer);
+    l.conts = throughFinally(cx, l.conts, m.conts, finalizer);
+  }
+  out.push({ k: "try", body: body, handler: handler, finalizer: finalizer });
+  return after;
+}
+
+// The states of the jumps from index first on, which leave the protected blocks through the finally block.
+function throughFinally(cx: Cx, jumps: Env[], first: number, finalizer: TStmt[]): Env[] {
+  const out = jumps.slice(0, first);
+  for (const j of jumps.slice(first)) out.push(thrownEnv(cx, j, finalizer));
+  return out;
 }
 
 function checkSwitch(cx: Cx, s: Stmt & { kind: "Switch" }, env: Env, out: TStmt[]): Env {
@@ -638,6 +716,9 @@ function stmtHasReturn(s: Stmt): boolean {
       return stmtHasReturn(s.body);
     case "Block":
       return hasReturn(s.body);
+    case "Try":
+      return hasReturn(s.block) || (s.handler !== undefined && hasReturn(s.handler.body)) ||
+        (s.finalizer !== undefined && hasReturn(s.finalizer));
     case "Switch":
       for (const c of s.clauses) {
         if (hasReturn(c.body)) return true;

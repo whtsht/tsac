@@ -161,6 +161,15 @@ function st(s: Stmt): string {
         )
           .join("") +
         ")";
+    case "Try": {
+      const h = s.handler;
+      const param = h === undefined || h.param === undefined
+        ? ""
+        : " " + h.param.name + (h.param.type ? ":" + ty(h.param.type) : "");
+      return "(try {" + s.block.map(st).join(" ") + "}" +
+        (h === undefined ? "" : " (catch" + param + " {" + h.body.map(st).join(" ") + "})") +
+        (s.finalizer === undefined ? "" : " (finally {" + s.finalizer.map(st).join(" ") + "})") + ")";
+    }
   }
 }
 
@@ -235,6 +244,10 @@ Deno.test("statements", () => {
     "(do {(continue)} (< x 1))\n(do (+= x 1) y)",
   );
   assertEquals(p('throw new Error("e");'), '(throw (new Error "e"))');
+  assertEquals(p("try { f(); } catch (e) { g(e); }"), "(try {(call f)} (catch e {(call g e)}))");
+  assertEquals(p("try {} catch {} finally { h(); }"), "(try {} (catch {}) (finally {(call h)}))");
+  assertEquals(p("try { f(); } finally {}"), "(try {(call f)} (finally {}))");
+  assertEquals(p("try {} catch (e: unknown) {}"), "(try {} (catch e:unknown {}))");
   assertEquals(p("let x: T | null = null;"), "(let x:(T|null) null)");
   assertEquals(p("function f(a: number, b?: string): void {}"), "(function f (a:number b?:string):void )");
   assertEquals(
@@ -307,7 +320,8 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "switch (x) { x; }",
       "switch (x) { case 1: continue; }",
       "throw\nx;",
-      "try {} catch {}",
+      "try {}",
+      "try {} catch ({ a }) {}",
       "function f(x): void {}",
       "function f(x: number) {}",
       "function f(x?: number, y: number): void {}",

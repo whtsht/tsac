@@ -1,6 +1,7 @@
 import { Expr } from "../ast.ts";
 import { numberToString } from "../sys.ts";
-import { FuncSym, repOfType, VarSym } from "../tir.ts";
+import { exprsOfStmts } from "../opt/walk.ts";
+import { FuncSym, repOfType, TStmt, VarSym } from "../tir.ts";
 import {
   applyNarrow,
   assignable,
@@ -191,6 +192,26 @@ export function invalidateAll(cx: Cx, env: Env): void {
   const w = currentWrites(cx);
   if (w !== undefined) w.all = true;
   dropAll(cx, env);
+}
+
+// The state in which an exception leaves a protected block that starts in state entry. The exception can
+// leave after any write in the block, so the variables that the block writes, the properties and the
+// variables that calls can change keep only their declared types. tsc joins the state after every
+// assignment in a try block into the catch clause (binder.ts, bindTryStatement); declared types cover that
+// join.
+export function thrownEnv(cx: Cx, entry: Env, block: TStmt[]): Env {
+  const env = cloneEnv(entry);
+  dropAll(cx, env);
+  for (const e of exprsOfStmts(block)) {
+    if (
+      (e.k === "assign" || e.k === "compound" || e.k === "update" || e.k === "append") && e.target.k === "var"
+    ) {
+      const key = varKey(e.target.sym);
+      env.vars.delete(key);
+      deleteBelow(env.vars, key);
+    }
+  }
+  return env;
 }
 
 function dropAll(cx: Cx, env: Env): void {

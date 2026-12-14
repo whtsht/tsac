@@ -678,6 +678,9 @@ function stmtUsesThis(s: Stmt): boolean {
       return s.value !== undefined && exprUsesThis(s.value);
     case "Throw":
       return exprUsesThis(s.value);
+    case "Try":
+      return stmtsUseThis(s.block) || (s.handler !== undefined && stmtsUseThis(s.handler.body)) ||
+        (s.finalizer !== undefined && stmtsUseThis(s.finalizer));
     case "Block":
       return stmtsUseThis(s.body);
     case "Switch":

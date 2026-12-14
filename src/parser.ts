@@ -2,6 +2,8 @@ import {
   ArrowParam,
   AssignOp,
   BinaryOp,
+  CatchClause,
+  CatchParam,
   ClassDecl,
   ClassField,
   Constructor,
@@ -1362,7 +1364,6 @@ function parseSwitch(st: ParseState): Stmt {
 
 const UNSUPPORTED_STMT_KEYWORDS: string[] = [
   "var",
-  "try",
   "import",
   "export",
   "enum",
@@ -1476,6 +1477,9 @@ function parseStatement(st: ParseState, topLevel: boolean): Stmt {
       expectSemicolon(st);
       return { kind: "Return", value: value, pos: t.pos };
     }
+    if (k === "try") {
+      return parseTry(st);
+    }
     if (k === "throw") {
       st.i += 1;
       if (cur(st).nlBefore) {
@@ -1512,6 +1516,39 @@ function parseStatement(st: ParseState, topLevel: boolean): Stmt {
   const expr = parseExpr(st);
   expectSemicolon(st);
   return { kind: "ExprStmt", expr: expr, pos: t.pos };
+}
+
+function parseTry(st: ParseState): Stmt {
+  const pos = cur(st).pos;
+  st.i += 1;
+  const block = parseBlock(st);
+  let handler: CatchClause | undefined = undefined;
+  if (!st.failed && isKeyword(st, "catch")) {
+    st.i += 1;
+    let param: CatchParam | undefined = undefined;
+    if (isPunct(st, "(")) {
+      st.i += 1;
+      const namePos = cur(st).pos;
+      const name = bindingName(st);
+      let type: TypeNode | undefined = undefined;
+      if (!st.failed && isPunct(st, ":")) {
+        st.i += 1;
+        type = parseType(st);
+      }
+      expectPunct(st, ")");
+      param = { name: name, type: type, pos: namePos };
+    }
+    handler = { param: param, body: parseBlock(st) };
+  }
+  let finalizer: Stmt[] | undefined = undefined;
+  if (!st.failed && isKeyword(st, "finally")) {
+    st.i += 1;
+    finalizer = parseBlock(st);
+  }
+  if (!st.failed && handler === undefined && finalizer === undefined) {
+    err(st, cur(st).pos, "'catch' or 'finally' expected.");
+  }
+  return { kind: "Try", block: block, handler: handler, finalizer: finalizer, pos: pos };
 }
 
 function parseTypeDecl(st: ParseState): TypeDecl {

@@ -195,6 +195,13 @@ export type Stmt =
   | { kind: "ForOf"; decl: "let" | "const"; binding: ForOfBinding; iter: Expr; body: Stmt; pos: number }
   | { kind: "Return"; value: Expr | undefined; pos: number }
   | { kind: "Throw"; value: Expr; pos: number }
+  | {
+    kind: "Try";
+    block: Stmt[];
+    handler: CatchClause | undefined;
+    finalizer: Stmt[] | undefined;
+    pos: number;
+  }
   | { kind: "Break"; pos: number }
   | { kind: "Continue"; pos: number }
   | { kind: "Block"; body: Stmt[]; pos: number }
@@ -204,6 +211,17 @@ export type Stmt =
 export type ForOfBinding =
   | { kind: "Name"; name: string; pos: number }
   | { kind: "Pair"; key: string; keyPos: number; value: string; valuePos: number };
+
+export interface CatchClause {
+  param: CatchParam | undefined;
+  body: Stmt[];
+}
+
+export interface CatchParam {
+  name: string;
+  type: TypeNode | undefined;
+  pos: number;
+}
 
 export interface SwitchClause {
   test: Expr | undefined;

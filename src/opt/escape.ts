@@ -207,8 +207,16 @@ function stmt(f: Frame, s: TStmt): void {
     case "throw":
       if (s.message !== undefined) flow(f, s.message, ESCAPE);
       return;
-    case "throwobj":
+    case "throwval":
       flow(f, s.e, ESCAPE);
+      return;
+    case "try":
+      stmts(f, s.body);
+      if (s.handler !== undefined) {
+        if (s.handler.param !== undefined) declare(f, s.handler.param);
+        stmts(f, s.handler.body);
+      }
+      stmts(f, s.finalizer);
       return;
     case "return":
       if (s.e !== undefined) flow(f, s.e, f.rets[f.rets.length - 1] ?? ESCAPE);

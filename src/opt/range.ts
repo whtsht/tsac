@@ -239,6 +239,11 @@ function addReturned(out: TExpr[], body: TStmt[]): void {
     if (s.k === "switch") {
       for (const b of s.bodies) addReturned(out, b);
     }
+    if (s.k === "try") {
+      addReturned(out, s.body);
+      if (s.handler !== undefined) addReturned(out, s.handler.body);
+      addReturned(out, s.finalizer);
+    }
   }
 }
 
@@ -302,7 +307,7 @@ function jumps(body: TStmt[]): boolean {
   const last = body[body.length - 1];
   if (last === undefined) return false;
   const k = last.k;
-  return k === "return" || k === "throw" || k === "throwobj" || k === "break" || k === "continue";
+  return k === "return" || k === "throw" || k === "throwval" || k === "break" || k === "continue";
 }
 
 function stmts(a: Analysis, body: TStmt[]): void {
@@ -386,8 +391,13 @@ function stmt(a: Analysis, s: TStmt): void {
     case "throw":
       if (s.message !== undefined) expr(a, s.message);
       return;
-    case "throwobj":
+    case "throwval":
       expr(a, s.e);
+      return;
+    case "try":
+      stmts(a, s.body);
+      if (s.handler !== undefined) stmts(a, s.handler.body);
+      stmts(a, s.finalizer);
       return;
     case "return":
       if (s.e !== undefined) expr(a, s.e);

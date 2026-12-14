@@ -203,18 +203,10 @@ function readNumber(st: LexState): number {
   const c1 = peek(st, 1);
   let text = "";
   if (c0 === 48 && (c1 === 120 || c1 === 88 || c1 === 111 || c1 === 79 || c1 === 98 || c1 === 66)) {
+    const base = c1 === 120 || c1 === 88 ? 16 : c1 === 111 || c1 === 79 ? 8 : 2;
     st.pos += 2;
-    let digits = "";
-    if (c1 === 120 || c1 === 88) {
-      digits = readDigits(st, 16);
-      text = "0x" + digits;
-    } else if (c1 === 111 || c1 === 79) {
-      digits = readDigits(st, 8);
-      text = "0o" + digits;
-    } else {
-      digits = readDigits(st, 2);
-      text = "0b" + digits;
-    }
+    const digits = readDigits(st, base);
+    text = (base === 16 ? "0x" : base === 8 ? "0o" : "0b") + digits;
     if (digits.length === 0 && st.diags.length === errorsBefore) {
       fail(st, start, "numeric literal has no digits");
       return 0;

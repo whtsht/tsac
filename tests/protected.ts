@@ -11,8 +11,9 @@
 
 import { header, resolveBase, root, run, TEST_DIRS } from "./common.ts";
 
-const PROTECTED = [
-  "benchmarks/awfy/",
+const PROTECTED_DIRS = ["benchmarks/awfy/"];
+
+const PROTECTED_FILES = [
   "benchmarks/bench.ts",
   "tests/common.ts",
   "tests/runner.ts",
@@ -24,11 +25,11 @@ const PROTECTED = [
 
 const HEADER_KEYS = ["error", "exit"];
 
-interface Change {
-  status: "added" | "changed" | "deleted" | "renamed";
-  from?: string;
-  to?: string;
-}
+type Change =
+  | { status: "added"; to: string }
+  | { status: "deleted"; from: string }
+  | { status: "changed"; from: string; to: string }
+  | { status: "renamed"; from: string; to: string };
 
 async function git(args: string[], env: Record<string, string> = {}): Promise<string> {
   const r = await run("git", args, root, env);
@@ -37,7 +38,7 @@ async function git(args: string[], env: Record<string, string> = {}): Promise<st
 }
 
 function isProtected(path: string): boolean {
-  return PROTECTED.some((p) => p.endsWith("/") ? path.startsWith(p) : path === p);
+  return PROTECTED_FILES.includes(path) || PROTECTED_DIRS.some((d) => path.startsWith(d));
 }
 
 function isTest(path: string): boolean {
@@ -69,7 +70,7 @@ async function changes(base: string): Promise<Change[]> {
     const status = fields[i] ?? "";
     const path = fields[i + 1] ?? "";
     if (status.startsWith("R")) {
-      result.push({ status: "renamed", from: path, to: fields[i + 2] });
+      result.push({ status: "renamed", from: path, to: fields[i + 2] ?? "" });
       i += 3;
       continue;
     }
@@ -89,16 +90,22 @@ async function findings(base: string): Promise<string[]> {
   const all = await changes(base);
   const lines: string[] = [];
   for (const c of all) {
-    if (![c.from, c.to].some((p) => p !== undefined && isProtected(p))) continue;
-    const path = c.status === "renamed" ? c.from + " -> " + c.to : c.to ?? c.from;
-    lines.push("protected " + c.status + " " + path);
+    if (c.status === "added") {
+      if (isProtected(c.to)) lines.push("protected added " + c.to);
+    } else if (c.status === "deleted") {
+      if (isProtected(c.from)) lines.push("protected deleted " + c.from);
+    } else if (c.status === "changed") {
+      if (isProtected(c.to)) lines.push("protected changed " + c.to);
+    } else if (isProtected(c.from) || isProtected(c.to)) {
+      lines.push("protected renamed " + c.from + " -> " + c.to);
+    }
   }
   const baseTests = new Set(
     (await git(["ls-tree", "-r", "--name-only", "-z", base, "--", ...TEST_DIRS])).split("\0").filter(isTest),
   );
   for (const c of all) {
-    if (c.from === undefined || !baseTests.has(c.from)) continue;
-    if (c.to === undefined) {
+    if (c.status === "added" || !baseTests.has(c.from)) continue;
+    if (c.status === "deleted") {
       lines.push("test removed " + c.from);
       continue;
     }

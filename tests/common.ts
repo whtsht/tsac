@@ -8,8 +8,13 @@ export interface Outcome {
   stderr: string;
 }
 
-export async function run(cmd: string, args: string[], cwd: string = root): Promise<Outcome> {
-  const out = await new Deno.Command(cmd, { args: args, cwd: cwd, env: { NO_COLOR: "1" } }).output();
+export async function run(
+  cmd: string,
+  args: string[],
+  cwd: string = root,
+  env: Record<string, string> = {},
+): Promise<Outcome> {
+  const out = await new Deno.Command(cmd, { args: args, cwd: cwd, env: { NO_COLOR: "1", ...env } }).output();
   const dec = new TextDecoder();
   return { code: out.code, stdout: dec.decode(out.stdout), stderr: dec.decode(out.stderr) };
 }

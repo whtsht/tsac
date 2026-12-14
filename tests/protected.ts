@@ -30,8 +30,8 @@ interface Change {
   to?: string;
 }
 
-async function git(args: string[]): Promise<string> {
-  const r = await run("git", args);
+async function git(args: string[], env: Record<string, string> = {}): Promise<string> {
+  const r = await run("git", args, root, env);
   if (r.code !== 0) throw new Error("git " + args.join(" ") + " failed:\n" + r.stderr);
   return r.stdout;
 }
@@ -56,11 +56,11 @@ async function changes(base: string): Promise<Change[]> {
   let fields: string[];
   try {
     Deno.copyFileSync(real, dir + "/index");
-    Deno.env.set("GIT_INDEX_FILE", dir + "/index");
-    await git(["add", "-A"]);
-    fields = (await git(["diff", "--cached", "--find-renames", "--name-status", "-z", base])).split("\0");
+    const env = { GIT_INDEX_FILE: dir + "/index" };
+    await git(["add", "-A"], env);
+    const diff = await git(["diff", "--cached", "--find-renames", "--name-status", "-z", base], env);
+    fields = diff.split("\0");
   } finally {
-    Deno.env.delete("GIT_INDEX_FILE");
     Deno.removeSync(dir, { recursive: true });
   }
   const result: Change[] = [];

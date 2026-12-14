@@ -108,34 +108,21 @@ export function tryBodies(s: TStmt & { k: "try" }): TStmt[][] {
   return out;
 }
 
-function addLValue(out: TExpr[], lv: LValue): void {
-  if (lv.k === "prop") addExpr(out, lv.obj);
-  if (lv.k === "elem") {
-    addExpr(out, lv.arr);
-    addExpr(out, lv.index);
-  }
-  if (lv.k === "arrlen") addExpr(out, lv.arr);
+export function lvalueExprs(lv: LValue): TExpr[] {
+  if (lv.k === "prop") return [lv.obj];
+  if (lv.k === "elem") return [lv.arr, lv.index];
+  if (lv.k === "arrlen") return [lv.arr];
+  return [];
 }
 
-function addExpr(out: TExpr[], e: TExpr): void {
-  out.push(e);
+export function childExprs(e: TExpr): TExpr[] {
   switch (e.k) {
-    case "num":
-    case "bool":
-    case "str":
-    case "undef":
-    case "null":
-    case "var":
-      return;
     case "assign":
     case "compound":
     case "append":
-      addLValue(out, e.target);
-      addExpr(out, e.value);
-      return;
+      return lvalueExprs(e.target).concat([e.value]);
     case "update":
-      addLValue(out, e.target);
-      return;
+      return lvalueExprs(e.target);
     case "neg":
     case "bitnot":
     case "not":
@@ -150,8 +137,7 @@ function addExpr(out: TExpr[], e: TExpr): void {
     case "tostr":
     case "strlen":
     case "arrlen":
-      addExpr(out, e.e);
-      return;
+      return [e.e];
     case "arith":
     case "cmp":
     case "logical":
@@ -159,13 +145,9 @@ function addExpr(out: TExpr[], e: TExpr): void {
     case "concat":
     case "and":
     case "or":
-      addExpr(out, e.l);
-      addExpr(out, e.r);
-      return;
+      return [e.l, e.r];
     case "seq":
-      addExpr(out, e.first);
-      addExpr(out, e.then);
-      return;
+      return [e.first, e.then];
     case "strfn":
     case "arrfn":
     case "mapfn":
@@ -174,48 +156,43 @@ function addExpr(out: TExpr[], e: TExpr): void {
     case "call":
     case "method":
     case "new":
-      addExprs(out, e.args);
-      return;
-    case "arrlit":
-      addExprs(out, e.elems);
-      return;
-    case "newarr":
-      addExpr(out, e.len);
-      return;
-    case "index":
-      addExpr(out, e.arr);
-      addExpr(out, e.index);
-      return;
-    case "push":
-      addExpr(out, e.arr);
-      addExpr(out, e.value);
-      return;
-    case "objlit":
-      for (const x of e.inits) addExpr(out, x.value);
-      return;
-    case "prop":
-      addExpr(out, e.obj);
-      return;
-    case "cond":
-      addExpr(out, e.cond);
-      addExpr(out, e.then);
-      addExpr(out, e.els);
-      return;
-    case "closure":
-      addExprs(out, e.caps);
-      addStmts(out, e.body);
-      return;
-    case "fcall":
-      addExpr(out, e.f);
-      addExprs(out, e.args);
-      return;
-    case "foreach":
-      addExpr(out, e.arr);
-      addExpr(out, e.f);
-      return;
     case "inline":
-      addExprs(out, e.args);
-      addStmts(out, e.body);
-      return;
+      return e.args;
+    case "arrlit":
+      return e.elems;
+    case "newarr":
+      return [e.len];
+    case "index":
+      return [e.arr, e.index];
+    case "push":
+      return [e.arr, e.value];
+    case "objlit": {
+      const out: TExpr[] = [];
+      for (const x of e.inits) out.push(x.value);
+      return out;
+    }
+    case "prop":
+      return [e.obj];
+    case "cond":
+      return [e.cond, e.then, e.els];
+    case "closure":
+      return e.caps;
+    case "fcall":
+      return [e.f].concat(e.args);
+    case "foreach":
+      return [e.arr, e.f];
+    case "num":
+    case "bool":
+    case "str":
+    case "undef":
+    case "null":
+    case "var":
+      return [];
   }
+}
+
+function addExpr(out: TExpr[], e: TExpr): void {
+  out.push(e);
+  addExprs(out, childExprs(e));
+  if (e.k === "closure" || e.k === "inline") addStmts(out, e.body);
 }

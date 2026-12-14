@@ -30,12 +30,6 @@ TsString *tsac_str_from_obj(TsObject *o) {
   return cls != NULL && cls->to_string != NULL ? cls->to_string(o) : &str_object_default;
 }
 
-bool tsac_str_eq(TsString *a, TsString *b) {
-  if (a == b) return true;
-  if (a->len != b->len) return false;
-  return memcmp(a->data, b->data, a->len * sizeof(uint16_t)) == 0;
-}
-
 int tsac_str_compare(TsString *a, TsString *b) {
   uint32_t n = a->len < b->len ? a->len : b->len;
   for (uint32_t i = 0; i < n; i++) {

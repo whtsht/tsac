@@ -1,6 +1,3 @@
-// A method of an instantiation of a generic class runs for an object that reaches it through a value
-// of another instantiation's type, so the calls in its body see the classes of that object and of the
-// arguments
 class Animal {
   name(): string {
     return "animal";

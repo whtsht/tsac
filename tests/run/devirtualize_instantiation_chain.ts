@@ -1,5 +1,3 @@
-// A DogBox and a Sub<Dog> run Box<Dog>.show, and its call of kind runs another method for each. The
-// Sub<Dog> reaches a value of type Box<Mammal> through Sub<Mammal>.
 class Animal {}
 class Mammal extends Animal {}
 class Dog extends Mammal {}

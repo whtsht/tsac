@@ -31,7 +31,7 @@ import {
 import { onlyArrayElem } from "./env.ts";
 import { checkValue } from "./expr.ts";
 import { lookup } from "./names.ts";
-import { invarianceNote, layoutOf } from "./resolve.ts";
+import { checkAssignable, layoutOf } from "./resolve.ts";
 
 export function checkArrayLit(
   cx: Cx,
@@ -44,14 +44,7 @@ export function checkArrayLit(
   let acc: Type = NEVER;
   for (const x of e.elems) {
     const r = checkValue(cx, x, env, ctxElem);
-    if (ctxElem !== undefined && !assignable(r.ty, ctxElem)) {
-      report(
-        cx,
-        x.pos,
-        "Type '" + typeToString(r.ty) + "' is not assignable to type '" + typeToString(ctxElem) + "'." +
-          invarianceNote(r.ty, ctxElem),
-      );
-    }
+    if (ctxElem !== undefined) checkAssignable(cx, x.pos, r.ty, ctxElem);
     acc = union(acc, r.ty);
     elems.push(r);
   }
@@ -119,14 +112,7 @@ export function checkObjectLit(
     }
     const r = checkValue(cx, p.value, env, target === undefined ? undefined : target.type);
     if (failed(r)) ok = false;
-    if (target !== undefined && !assignable(r.ty, target.type)) {
-      report(
-        cx,
-        p.value.pos,
-        "Type '" + typeToString(r.ty) + "' is not assignable to type '" + typeToString(target.type) + "'." +
-          invarianceNote(r.ty, target.type),
-      );
-    }
+    if (target !== undefined) checkAssignable(cx, p.value.pos, r.ty, target.type);
     names.push(p.name);
     values.push(r);
   }

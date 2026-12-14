@@ -3,7 +3,6 @@ import { numberToString } from "../sys.ts";
 import { hasSideEffect, repOfType, TExpr, TStmt, VarSym } from "../tir.ts";
 import {
   arrayElem,
-  assignable,
   assignmentReduced,
   hasMember,
   isExhaustiveSwitch,
@@ -50,7 +49,7 @@ import {
 } from "./env.ts";
 import { checkExpr, checkValue } from "./expr.ts";
 import { lookup, newVarSym, predeclare } from "./names.ts";
-import { invarianceNote, resolveType } from "./resolve.ts";
+import { checkAssignable, resolveType } from "./resolve.ts";
 
 function withScope(cx: Cx): Scope {
   const s: Scope = { names: new Map(), parent: cx.scope };
@@ -106,22 +105,13 @@ function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
     : undefined;
   const declared: Type = annotated !== undefined ? annotated : s.decl === "const" ? init.ty : widen(init.ty);
   if (annotated !== undefined) {
-    if (!assignable(init.ty, declared)) {
-      report(
-        cx,
-        value.pos,
-        "Type '" + typeToString(init.ty) + "' is not assignable to type '" + typeToString(declared) + "'." +
-          invarianceNote(init.ty, declared),
-      );
-    }
-  } else {
-    if (s.decl === "let" && init0.kind === "Ident" && typeEquals(init.ty, UNDEFINED)) {
-      report(
-        cx,
-        value.pos,
-        "a 'let' variable initialized with undefined needs a type annotation (tsc gives it an evolving type)",
-      );
-    }
+    checkAssignable(cx, value.pos, init.ty, declared);
+  } else if (s.decl === "let" && init0.kind === "Ident" && typeEquals(init.ty, UNDEFINED)) {
+    report(
+      cx,
+      value.pos,
+      "a 'let' variable initialized with undefined needs a type annotation (tsc gives it an evolving type)",
+    );
   }
   sym.declared = declared;
   sym.ready = true;
@@ -136,14 +126,7 @@ function checkStaticProp(cx: Cx, p: StaticProp, sym: VarSym, env: Env, out: TStm
   const annotated = p.type === undefined ? undefined : resolveType(cx, p.type);
   const init = checkValue(cx, p.init, env, annotated);
   const declared = annotated !== undefined ? annotated : widen(init.ty);
-  if (!assignable(init.ty, declared)) {
-    report(
-      cx,
-      p.init.pos,
-      "Type '" + typeToString(init.ty) + "' is not assignable to type '" + typeToString(declared) + "'." +
-        invarianceNote(init.ty, declared),
-    );
-  }
+  checkAssignable(cx, p.init.pos, init.ty, declared);
   sym.declared = declared;
   sym.ready = true;
   const order = cx.topOrder.get(sym.id);
@@ -365,14 +348,7 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
         }
       } else {
         const r = checkValue(cx, returned, env, ret);
-        if (!assignable(r.ty, ret)) {
-          report(
-            cx,
-            returned.pos,
-            "Type '" + typeToString(r.ty) + "' is not assignable to type '" + typeToString(ret) + "'." +
-              invarianceNote(r.ty, ret),
-          );
-        }
+        checkAssignable(cx, returned.pos, r.ty, ret);
         value = coerceTo(r, ret);
       }
       checkCtorEnd(cx, env, s.pos);

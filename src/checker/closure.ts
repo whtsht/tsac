@@ -29,7 +29,7 @@ import { assignedKeys, invalidateAll, newEnv, varType } from "./env.ts";
 import { checkExpr, checkValue } from "./expr.ts";
 import { checkThis } from "./class.ts";
 import { isConstantSym, newVarSym, predeclare } from "./names.ts";
-import { invarianceNote, resolveType } from "./resolve.ts";
+import { checkAssignable, invarianceNote, resolveType } from "./resolve.ts";
 import { checkFunctionEnd, checkStmt } from "./stmt.ts";
 
 export function onlyFn(t: Type): FnMember | undefined {
@@ -147,14 +147,7 @@ export function checkArrow(
     if (untyped) cx.dry -= 1;
   } else if (value !== undefined && ret !== undefined) {
     const r = checkValue(cx, value, inner, ret);
-    if (!failed(r) && !assignable(r.ty, ret)) {
-      report(
-        cx,
-        value.pos,
-        "Type '" + typeToString(r.ty) + "' is not assignable to type '" + typeToString(ret) + "'." +
-          invarianceNote(r.ty, ret),
-      );
-    }
+    checkAssignable(cx, value.pos, r.ty, ret);
     body.push({ k: "return", e: coerceTo(r, ret) });
   } else if (value !== undefined) {
     const r = checkExpr(cx, value, inner, true);

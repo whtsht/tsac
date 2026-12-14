@@ -780,6 +780,16 @@ export function newLayout(o: ObjType, prefix: string): Layout {
   return { id: prefix + parts.join(","), fields: fields, cls: undefined };
 }
 
+export function checkAssignable(cx: Cx, pos: number, s: Type, t: Type): void {
+  if (assignable(s, t)) return;
+  report(
+    cx,
+    pos,
+    "Type '" + typeToString(s) + "' is not assignable to type '" + typeToString(t) + "'." +
+      invarianceNote(s, t),
+  );
+}
+
 export function invarianceNote(s: Type, t: Type): string {
   const a = s[0];
   const b = t[0];

@@ -136,9 +136,10 @@ function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResu
   const r = checkExpr(cx, e.right, env, false);
   const leftSettled = cx.invalidations === mark;
   const tc = typeofComparison(e);
-  if (tc !== undefined) return checkTypeofEquality(cx, e, env, l, r, tc.operand, tc.name);
-  rejectUnknown(cx, l.ty, e.left.pos, "comparing");
-  rejectUnknown(cx, r.ty, e.right.pos, "comparing");
+  if (tc === undefined) {
+    rejectUnknown(cx, l.ty, e.left.pos, "comparing");
+    rejectUnknown(cx, r.ty, e.right.pos, "comparing");
+  }
   if (!equalityComparable(l.ty, r.ty)) {
     report(
       cx,
@@ -149,6 +150,7 @@ function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResu
   } else if (hasMember(l.ty, "map") && hasMember(r.ty, "map")) {
     report(cx, e.pos, "comparing Maps is not supported");
   }
+  if (tc !== undefined) return checkTypeofEquality(cx, e, env, l, r, tc.operand, tc.name);
   const isEq = e.op === "===";
   const t = cloneEnv(env);
   const f = cloneEnv(env);
@@ -177,14 +179,6 @@ function checkTypeofEquality(
   operand: Expr,
   name: string,
 ): CondResult {
-  if (!equalityComparable(l.ty, r.ty)) {
-    report(
-      cx,
-      e.pos,
-      "This comparison appears to be unintentional because the types '" + typeToString(l.ty) + "' and '" +
-        typeToString(r.ty) + "' have no overlap.",
-    );
-  }
   const isEq = e.op === "===";
   const t = cloneEnv(env);
   const f = cloneEnv(env);

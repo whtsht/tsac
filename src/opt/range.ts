@@ -1,5 +1,5 @@
 import { CmpOp, FuncSym, IntRange, LValue, repOfType, TExpr, TProgram, TStmt, VarSym } from "../tir.ts";
-import { childExprs, exprsOf, exprsOfStmts, tryBodies } from "./walk.ts";
+import { childExprs, exprsOf, exprsOfStmts, nestedStmts, tryBodies } from "./walk.ts";
 
 const INT_MIN = -2147483648;
 const INT_MAX = 2147483647;
@@ -218,31 +218,10 @@ function exprRange(a: Analysis, e: TExpr): IntRange | undefined {
 
 function returned(body: TStmt[]): TExpr[] {
   const out: TExpr[] = [];
-  addReturned(out, body);
-  return out;
-}
-
-function addReturned(out: TExpr[], body: TStmt[]): void {
-  for (const s of body) {
+  for (const s of nestedStmts(body)) {
     if (s.k === "return" && s.e !== undefined) out.push(s.e);
-    if (s.k === "if") {
-      addReturned(out, s.then);
-      addReturned(out, s.els);
-    }
-    if (s.k === "while" || s.k === "dowhile" || s.k === "forof" || s.k === "mapforof" || s.k === "block") {
-      addReturned(out, s.body);
-    }
-    if (s.k === "for") {
-      addReturned(out, s.init);
-      addReturned(out, s.body);
-    }
-    if (s.k === "switch") {
-      for (const b of s.bodies) addReturned(out, b);
-    }
-    if (s.k === "try") {
-      for (const b of tryBodies(s)) addReturned(out, b);
-    }
   }
+  return out;
 }
 
 function refine(r: IntRange, fact: Fact): IntRange {

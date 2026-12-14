@@ -101,6 +101,17 @@ export function childStmts(s: TStmt): TStmt[][] {
   }
 }
 
+export function nestedStmts(body: TStmt[]): TStmt[] {
+  const out: TStmt[] = [];
+  for (const s of body) {
+    out.push(s);
+    for (const c of childStmts(s)) {
+      for (const n of nestedStmts(c)) out.push(n);
+    }
+  }
+  return out;
+}
+
 export function tryBodies(s: TStmt & { k: "try" }): TStmt[][] {
   const out = [s.body];
   if (s.handler !== undefined) out.push(s.handler.body);

@@ -18,7 +18,11 @@ TsString *tsac_str_concat(TsString *a, TsString *b);
 TsString *tsac_str_from_num(double v);
 TsString *tsac_str_from_bool(bool v);
 TsString *tsac_str_from_obj(TsObject *o);
-bool tsac_str_eq(TsString *a, TsString *b);
+static inline bool tsac_str_eq(TsString *a, TsString *b) {
+  if (a == b) return true;
+  if (a->len != b->len) return false;
+  return memcmp(a->data, b->data, a->len * sizeof(uint16_t)) == 0;
+}
 int tsac_str_compare(TsString *a, TsString *b);
 double tsac_str_char_code_at(TsString *s, double pos);
 TsString *tsac_str_char_at(TsString *s, double pos);

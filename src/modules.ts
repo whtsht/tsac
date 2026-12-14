@@ -68,11 +68,6 @@ export function urlPath(path: string): string {
   return out;
 }
 
-function isRelativeTsPath(spec: string): boolean {
-  return (spec.startsWith("./") || spec.startsWith("../")) && spec.length > 3 &&
-    spec.slice(spec.length - 3) === ".ts";
-}
-
 export function loadModules(entry: string, diags: Diag[]): Module[] {
   const text = readTextFile(entry);
   if (text === undefined) return [];
@@ -92,36 +87,38 @@ export function loadModules(entry: string, diags: Diag[]): Module[] {
     const m = modules[i];
     if (m === undefined) break;
     for (const d of m.prog.imports) {
-      if (!isRelativeTsPath(d.from)) {
+      if (!d.from.startsWith("./") && !d.from.startsWith("../")) {
         diags.push({
           pos: d.fromPos,
-          message: "module specifiers must start with './' or '../' and end with '.ts' (got '" + d.from +
-            "')",
+          message: "module specifiers must start with './' or '../' (got '" + d.from + "')",
         });
         m.deps.push(-1);
         continue;
       }
-      const path = resolveModulePath(m.file.path, d.from);
-      const known = index.get(path);
-      if (known !== undefined) {
-        m.deps.push(known);
-        continue;
+      // TypeScript's "bundler" module resolution: ./x is ./x.ts, else ./x/index.ts.
+      const base = resolveModulePath(m.file.path, d.from);
+      const candidates = d.from.slice(d.from.length - 3) === ".ts"
+        ? [base]
+        : [base + ".ts", base + "/index.ts"];
+      let found = -1;
+      for (const path of candidates) {
+        found = index.get(path) ?? -1;
+        if (found >= 0) break;
+        const src = readTextFile(path);
+        if (src === undefined) continue;
+        found = modules.length;
+        index.set(path, found);
+        modules.push({
+          file: { path: path, text: src, base: nextBase },
+          prog: parse(src, nextBase, diags),
+          deps: [],
+          dir: urlPath(dirName(resolveModulePath(root, path))),
+        });
+        nextBase += src.length + 1;
+        break;
       }
-      const src = readTextFile(path);
-      if (src === undefined) {
-        diags.push({ pos: d.fromPos, message: "Cannot find module '" + d.from + "'." });
-        m.deps.push(-1);
-        continue;
-      }
-      index.set(path, modules.length);
-      m.deps.push(modules.length);
-      modules.push({
-        file: { path: path, text: src, base: nextBase },
-        prog: parse(src, nextBase, diags),
-        deps: [],
-        dir: urlPath(dirName(resolveModulePath(root, path))),
-      });
-      nextBase += src.length + 1;
+      if (found < 0) diags.push({ pos: d.fromPos, message: "Cannot find module '" + d.from + "'." });
+      m.deps.push(found);
     }
   }
   return modules;

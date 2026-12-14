@@ -3,7 +3,7 @@ import { Diag } from "./diag.ts";
 import { evaluationOrder, Module } from "./modules.ts";
 import { FuncSym, TFunc, TProgram, TStmt, VarSym } from "./tir.ts";
 import { Type } from "./types.ts";
-import { Cx, ModuleScope, report, Scope, TopCall, Writes } from "./checker/context.ts";
+import { Cx, ExportTarget, ModuleScope, report, Scope, TopCall, Writes } from "./checker/context.ts";
 import { addWrites, newEnv, sameWrites, summarizeWrites } from "./checker/env.ts";
 import { declares, declaresAny, predeclare } from "./checker/names.ts";
 import {
@@ -178,7 +178,8 @@ export function check(modules: Module[], diags: Diag[]): TProgram {
       for (let j = 0; j < m.prog.imports.length; j++) {
         const d = m.prog.imports[j];
         row.push(
-          d !== undefined && ((d.names.length === 0 && d.namespace === undefined) || scope.used.has(j)),
+          d !== undefined && !d.typeOnly &&
+            (d.reexport || (d.names.length === 0 && d.namespace === undefined) || scope.used.has(j)),
         );
       }
     }
@@ -253,6 +254,7 @@ function checkProgram(
       types: new Map(),
       imports: new Map(),
       used: new Map(),
+      exports: new Map(),
     });
   }
   const main: TStmt[] = [];
@@ -312,6 +314,7 @@ function checkProgram(
     registerTypes(cx, m.prog.body);
     rejectGenerics(cx, m.prog.body);
   }
+  collectExports(cx, modules, scopes);
   for (const i of order) importNames(cx, modules, scopes, i);
   for (const i of order) {
     const scope = scopes[i];
@@ -393,6 +396,92 @@ function checkProgram(
   };
 }
 
+// Fills each module's export table: its exported declarations and export list, then its re-exports.
+function collectExports(cx: Cx, modules: Module[], scopes: ModuleScope[]): void {
+  for (let i = 0; i < modules.length; i++) {
+    const m = modules[i];
+    const scope = scopes[i];
+    if (m === undefined || scope === undefined) continue;
+    const body = m.prog.body;
+    for (const s of body) {
+      if (s.kind !== "TypeDecl" && s.kind !== "FuncDecl" && s.kind !== "VarDecl" && s.kind !== "ClassDecl") {
+        continue;
+      }
+      if (s.exported) scope.exports.set(s.name, exportOf(scope, body, s.name, true));
+    }
+    for (const e of m.prog.exports) {
+      if (declaresAny(body, e.name)) scope.exports.set(e.as, exportOf(scope, body, e.name, false));
+      else {
+        report(
+          cx,
+          e.pos,
+          "Cannot export '" + e.name + "'. Only local declarations can be exported from a module.",
+        );
+      }
+    }
+  }
+  for (let i = 0; i < modules.length; i++) {
+    const m = modules[i];
+    const scope = scopes[i];
+    if (m === undefined || scope === undefined) continue;
+    for (let j = 0; j < m.prog.imports.length; j++) {
+      const d = m.prog.imports[j];
+      const dep = m.deps[j] ?? -1;
+      const target = modules[dep];
+      if (d === undefined || !d.reexport || target === undefined) continue;
+      for (const n of d.names) {
+        const t = resolveExport(modules, scopes, dep, n.name, 0);
+        if (t === undefined) missingExport(cx, d.from, target.prog.body, n.name, n.pos);
+        else scope.exports.set(n.name, t);
+      }
+    }
+  }
+}
+
+function exportOf(scope: ModuleScope, body: Stmt[], local: string, exportedOnly: boolean): ExportTarget {
+  return {
+    mod: scope,
+    local: local,
+    type: declares(body, local, true, exportedOnly),
+    value: declares(body, local, false, exportedOnly),
+  };
+}
+
+// ECMA-262 ResolveExport: follows re-exports to the module that declares the name. The depth bound ends a
+// cycle of re-exports, which resolves to nothing.
+function resolveExport(
+  modules: Module[],
+  scopes: ModuleScope[],
+  i: number,
+  name: string,
+  depth: number,
+): ExportTarget | undefined {
+  const m = modules[i];
+  const scope = scopes[i];
+  if (m === undefined || scope === undefined || depth > modules.length) return undefined;
+  const t = scope.exports.get(name);
+  if (t !== undefined) return t;
+  for (let j = 0; j < m.prog.imports.length; j++) {
+    const d = m.prog.imports[j];
+    if (d === undefined || !d.reexport) continue;
+    for (const n of d.names) {
+      if (n.name === name) return resolveExport(modules, scopes, m.deps[j] ?? -1, name, depth + 1);
+    }
+  }
+  return undefined;
+}
+
+function missingExport(cx: Cx, from: string, body: Stmt[], name: string, pos: number): void {
+  report(
+    cx,
+    pos,
+    "Module '\"" + from + "\"' " +
+      (declaresAny(body, name)
+        ? "declares '" + name + "' locally, but it is not exported."
+        : "has no exported member '" + name + "'."),
+  );
+}
+
 function importNames(cx: Cx, modules: Module[], scopes: ModuleScope[], i: number): void {
   const m = modules[i];
   const scope = scopes[i];
@@ -402,8 +491,7 @@ function importNames(cx: Cx, modules: Module[], scopes: ModuleScope[], i: number
     const d = m.prog.imports[j];
     const target = modules[m.deps[j] ?? -1];
     const targetScope = scopes[m.deps[j] ?? -1];
-    if (d === undefined || target === undefined || targetScope === undefined) continue;
-    const from = target.prog.body;
+    if (d === undefined || d.reexport || target === undefined || targetScope === undefined) continue;
     const ns = d.namespace;
     if (ns !== undefined) {
       if (declaresAny(m.prog.body, ns.name)) {
@@ -412,7 +500,7 @@ function importNames(cx: Cx, modules: Module[], scopes: ModuleScope[], i: number
         report(cx, ns.pos, "Duplicate identifier '" + ns.name + "'.");
       } else {
         scope.imports.set(ns.name, j);
-        scope.top.names.set(ns.name, { k: "ns", mod: targetScope, body: from, from: d.from });
+        scope.top.names.set(ns.name, { k: "ns", mod: targetScope, from: d.from });
       }
     }
     for (const n of d.names) {
@@ -424,39 +512,30 @@ function importNames(cx: Cx, modules: Module[], scopes: ModuleScope[], i: number
         report(cx, n.pos, "Duplicate identifier '" + n.name + "'.");
         continue;
       }
-      const isType = declares(from, n.name, true, true);
-      if (!isType && !declares(from, n.name, false, true)) {
-        const declared = declaresAny(from, n.name);
-        report(
-          cx,
-          n.pos,
-          "Module '\"" + d.from + "\"' " +
-            (declared
-              ? "declares '" + n.name + "' locally, but it is not exported."
-              : "has no exported member '" + n.name + "'."),
-        );
+      const t = targetScope.exports.get(n.name);
+      if (t === undefined) {
+        missingExport(cx, d.from, target.prog.body, n.name, n.pos);
         continue;
       }
       scope.imports.set(n.name, j);
-      const entry = isType ? targetScope.types.get(n.name) : undefined;
+      const entry = t.type ? t.mod.types.get(t.local) : undefined;
       if (entry !== undefined) scope.types.set(n.name, entry);
     }
   }
 }
 
+// An `import type` binds no value, as TypeScript elides it.
 function importValues(modules: Module[], scopes: ModuleScope[], i: number): void {
   const m = modules[i];
   const scope = scopes[i];
   if (m === undefined || scope === undefined) return;
   for (const [name, j] of scope.imports) {
     const decl = m.prog.imports[j];
-    if (decl !== undefined && decl.namespace !== undefined) continue;
-    const d = m.deps[j] ?? -1;
-    const target = modules[d];
-    const targetScope = scopes[d];
-    if (target === undefined || targetScope === undefined) continue;
-    const b = targetScope.top.names.get(name);
-    if (b !== undefined && declares(target.prog.body, name, false, true)) scope.top.names.set(name, b);
+    if (decl === undefined || decl.namespace !== undefined || decl.typeOnly) continue;
+    const targetScope = scopes[m.deps[j] ?? -1];
+    const t = targetScope === undefined ? undefined : targetScope.exports.get(name);
+    const b = t === undefined || !t.value ? undefined : t.mod.top.names.get(t.local);
+    if (b !== undefined) scope.top.names.set(name, b);
   }
 }
 

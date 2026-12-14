@@ -39,7 +39,7 @@ async function buildAndRun(
     errors.push("tsac failed:\n" + build.stderr);
     return undefined;
   }
-  return { expected: await run("deno", ["run", "-A", file]), actual: await run(exe, []) };
+  return { expected: await run("deno", ["run", "-A", "--sloppy-imports", file]), actual: await run(exe, []) };
 }
 
 async function testCast(file: string): Promise<string[]> {

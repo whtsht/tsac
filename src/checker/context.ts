@@ -7,7 +7,7 @@ export type Binding =
   | { k: "var"; sym: VarSym }
   | { k: "func"; fn: FuncSym }
   | { k: "class"; cls: ClassSym }
-  | { k: "ns"; mod: ModuleScope; body: Stmt[]; from: string };
+  | { k: "ns"; mod: ModuleScope; from: string };
 
 export interface ClassSym {
   name: string;
@@ -58,6 +58,16 @@ export interface ModuleScope {
   types: Map<string, TypeEntry>;
   imports: Map<string, number>;
   used: Map<number, boolean>;
+  exports: Map<string, ExportTarget>;
+}
+
+// The local binding that an exported name resolves to (ECMA-262 ResolveExport), and whether the export
+// carries its type and its value meaning.
+export interface ExportTarget {
+  mod: ModuleScope;
+  local: string;
+  type: boolean;
+  value: boolean;
 }
 
 export interface Env {

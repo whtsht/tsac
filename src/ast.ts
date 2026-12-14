@@ -215,6 +215,8 @@ export interface ImportDecl {
   namespace: ImportName | undefined;
   from: string;
   fromPos: number;
+  typeOnly: boolean;
+  reexport: boolean;
 }
 
 export interface ImportName {
@@ -222,7 +224,14 @@ export interface ImportName {
   pos: number;
 }
 
+export interface ExportName {
+  name: string;
+  as: string;
+  pos: number;
+}
+
 export interface Program {
   imports: ImportDecl[];
+  exports: ExportName[];
   body: Stmt[];
 }

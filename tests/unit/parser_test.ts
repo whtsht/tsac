@@ -169,10 +169,11 @@ function p(src: string): string {
   const prog = parse(src, 0, diags);
   if (diags.length > 0) return "ERROR: " + diags.map((d) => d.message).join("; ");
   const imports = prog.imports.map((d) =>
-    "(import " + (d.namespace ? "* as " + d.namespace.name : d.names.map((n) => n.name).join(" ")) + " " +
-    d.from + ")"
+    (d.reexport ? "(export " : "(import ") + (d.typeOnly ? "type " : "") +
+    (d.namespace ? "* as " + d.namespace.name : d.names.map((n) => n.name).join(" ")) + " " + d.from + ")"
   );
-  return imports.concat(prog.body.map(st)).join("\n");
+  const exports = prog.exports.map((e) => "(export " + e.name + (e.as === e.name ? "" : " as " + e.as) + ")");
+  return imports.concat(exports, prog.body.map(st)).join("\n");
 }
 
 function rejects(src: string): boolean {
@@ -403,6 +404,9 @@ Deno.test("named imports and exported declarations", () => {
     "(import a b ./m.ts)\n(import  ../n.ts)\n(export const x a)",
   );
   assertEquals(p('import * as m from "./m.ts";'), "(import * as m ./m.ts)");
+  assertEquals(p('import type { A, B } from "./m";'), "(import type A B ./m)");
+  assertEquals(p('export { a, b } from "./m";'), "(export a b ./m)");
+  assertEquals(p("export { a, b as c };\nconst a = 1;"), "(export a)\n(export b as c)\n(const a 1)");
   assertEquals(p("let x: m.T = y;"), "(let x:m.T y)");
   assertEquals(p("export function f(): void {}"), "(export function f ():void )");
   assertEquals(
@@ -414,14 +418,15 @@ Deno.test("named imports and exported declarations", () => {
       'import x from "./m.ts";',
       'import * from "./m.ts";',
       'import { a as b } from "./m.ts";',
-      'import type { A } from "./m.ts";',
+      'import type * as m from "./m.ts";',
       'import { type A } from "./m.ts";',
       'import "./m.ts";',
       "import { a } from m;",
       'import { a } "./m.ts";',
       'function f(): void { import { a } from "./m.ts"; }',
       "export let x = 1;",
-      "export { a };",
+      "export { a as b } from './m.ts';",
+      "export type { A };",
       "export default 1;",
       "export * from './m.ts';",
       "function f(): void { export const x = 1; }",

@@ -28,7 +28,6 @@ import {
 } from "../types.ts";
 import { Cx, NEVER, PendingObj, report, TypeEntry } from "./context.ts";
 import { classSymOf, findMethod } from "./class.ts";
-import { declares } from "./names.ts";
 
 const BUILTIN_TYPE_NAMES: string[] = [
   "number",
@@ -628,7 +627,8 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
         report(cx, t.pos, "Cannot find namespace '" + t.qualifier + "'.");
         return NUMBER;
       }
-      if (declares(ns.body, t.name, true, true)) entry = ns.mod.types.get(t.name);
+      const ex = ns.mod.exports.get(t.name);
+      if (ex !== undefined && ex.type) entry = ex.mod.types.get(ex.local);
       if (entry === undefined) {
         report(cx, t.pos, "Namespace '\"" + ns.from + "\"' has no exported member '" + t.name + "'.");
         return NUMBER;

@@ -5,6 +5,7 @@ import {
   ClassDecl,
   ClassField,
   Constructor,
+  ExportName,
   Expr,
   ForOfBinding,
   FuncDecl,
@@ -1559,9 +1560,11 @@ function parseTypeDecl(st: ParseState): TypeDecl {
 
 function parseImport(st: ParseState): ImportDecl {
   st.i += 1;
-  if (isKeyword(st, "type")) err(st, cur(st).pos, "type-only imports are not supported");
-  const names: ImportName[] = [];
-  let namespace: ImportName | undefined = undefined;
+  const typeOnly = isKeyword(st, "type");
+  if (typeOnly) {
+    st.i += 1;
+    if (isPunct(st, "*")) err(st, cur(st).pos, "type-only namespace imports are not supported");
+  }
   if (!st.failed && isPunct(st, "*")) {
     st.i += 1;
     if (!st.failed && !isKeyword(st, "as")) {
@@ -1570,31 +1573,52 @@ function parseImport(st: ParseState): ImportDecl {
     if (!st.failed) st.i += 1;
     const t = cur(st);
     const name = bindingName(st);
-    namespace = { name: name, pos: t.pos };
-    return importFrom(st, names, namespace);
+    return importFrom(st, [], { name: name, pos: t.pos }, typeOnly, false);
   }
   if (!st.failed && !isPunct(st, "{")) {
     err(st, cur(st).pos, 'only named and namespace imports are supported (import { a } from "./m.ts";)');
   }
-  if (!st.failed) st.i += 1;
+  const names = unrenamed(st, parseSpecifiers(st), "renaming imports (as) is not supported");
+  return importFrom(st, names, undefined, typeOnly, false);
+}
+
+// Parses `{ a, b as c }`.
+function parseSpecifiers(st: ParseState): ExportName[] {
+  const names: ExportName[] = [];
+  expectPunct(st, "{");
   while (!st.failed && !isPunct(st, "}")) {
     const t = cur(st);
     if (t.kind === "ident" && t.text === "type" && next(st).kind === "ident") {
-      err(st, t.pos, "type-only imports are not supported");
+      err(st, t.pos, "'type' modifiers on imported or exported names are not supported");
     }
     const name = bindingName(st);
-    if (!st.failed && isKeyword(st, "as")) err(st, cur(st).pos, "renaming imports (as) is not supported");
-    names.push({ name: name, pos: t.pos });
+    let as = name;
+    if (!st.failed && isKeyword(st, "as")) {
+      st.i += 1;
+      as = bindingName(st);
+    }
+    names.push({ name: name, as: as, pos: t.pos });
     if (!isPunct(st, "}")) expectPunct(st, ",");
   }
   expectPunct(st, "}");
-  return importFrom(st, names, namespace);
+  return names;
+}
+
+function unrenamed(st: ParseState, specs: ExportName[], message: string): ImportName[] {
+  const names: ImportName[] = [];
+  for (const n of specs) {
+    if (n.as !== n.name) err(st, n.pos, message);
+    names.push({ name: n.name, pos: n.pos });
+  }
+  return names;
 }
 
 function importFrom(
   st: ParseState,
   names: ImportName[],
   namespace: ImportName | undefined,
+  typeOnly: boolean,
+  reexport: boolean,
 ): ImportDecl {
   if (!st.failed && !isKeyword(st, "from")) {
     err(st, cur(st).pos, "expected 'from' but found " + describe(cur(st)));
@@ -1606,7 +1630,28 @@ function importFrom(
   }
   if (!st.failed) st.i += 1;
   expectSemicolon(st);
-  return { names: names, namespace: namespace, from: spec.value, fromPos: spec.pos };
+  return {
+    names: names,
+    namespace: namespace,
+    from: spec.value,
+    fromPos: spec.pos,
+    typeOnly: typeOnly,
+    reexport: reexport,
+  };
+}
+
+// `export { a, b as c };` adds to exports; `export { a, b } from "./m.ts";` is a re-export, added to imports.
+function parseExportList(st: ParseState, imports: ImportDecl[], exports: ExportName[]): void {
+  st.i += 1;
+  const specs = parseSpecifiers(st);
+  if (!isKeyword(st, "from")) {
+    expectSemicolon(st);
+    for (const n of specs) exports.push(n);
+    return;
+  }
+  const names = unrenamed(st, specs, "renaming re-exports (as) is not supported");
+  const d = importFrom(st, names, undefined, false, true);
+  if (!st.failed) imports.push(d);
 }
 
 function parseExport(st: ParseState): Stmt {
@@ -1623,7 +1668,8 @@ function parseExport(st: ParseState): Stmt {
       err(
         st,
         t.pos,
-        "'export' is only supported before a function, const, class, interface or type declaration",
+        "'export' is only supported before a function, const, class, interface or type declaration, " +
+          "or an export list ('export { a, b as c };')",
       );
     }
     return { kind: "Empty", pos: pos };
@@ -1657,11 +1703,14 @@ export function parse(src: string, base: number, diags: Diag[]): Program {
     usedMarks: new Map(),
   };
   const imports: ImportDecl[] = [];
+  const exports: ExportName[] = [];
   const body: Stmt[] = [];
   while (!st.failed && cur(st).kind !== "eof") {
     if (isKeyword(st, "import")) {
       const d = parseImport(st);
       if (!st.failed) imports.push(d);
+    } else if (isKeyword(st, "export") && next(st).kind === "punct" && next(st).text === "{") {
+      parseExportList(st, imports, exports);
     } else if (isKeyword(st, "export")) body.push(parseExport(st));
     else body.push(parseStatement(st, true));
   }
@@ -1671,5 +1720,5 @@ export function parse(src: string, base: number, diags: Diag[]): Program {
       err(st, t.pos, "'" + INTRINSIC_MARK + "' must be followed by a function declaration");
     }
   }
-  return { imports: imports, body: body };
+  return { imports: imports, exports: exports, body: body };
 }

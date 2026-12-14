@@ -29,7 +29,8 @@ export function namespaceMember(cx: Cx, e: Expr & { kind: "Member" }): Namespace
   if (obj.kind !== "Ident") return { isNamespace: false, binding: undefined };
   const ns = lookup(cx, obj.name);
   if (ns === undefined || ns.k !== "ns") return { isNamespace: false, binding: undefined };
-  if (!declares(ns.body, e.name, false, true)) {
+  const t = ns.mod.exports.get(e.name);
+  if (t === undefined || !t.value) {
     report(
       cx,
       e.pos,
@@ -37,7 +38,7 @@ export function namespaceMember(cx: Cx, e: Expr & { kind: "Member" }): Namespace
     );
     return { isNamespace: true, binding: undefined };
   }
-  return { isNamespace: true, binding: ns.mod.top.names.get(e.name) };
+  return { isNamespace: true, binding: t.mod.top.names.get(t.local) };
 }
 
 export function lookup(cx: Cx, name: string): Binding | undefined {

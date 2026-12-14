@@ -38,11 +38,10 @@ function singleTarget(fn: FuncSym, cls: ClassDesc, created: Map<string, ClassDes
   return methods.length === 1 ? methods[0] : undefined;
 }
 
-// The methods that the created classes that a receiver of static class cls can have run for the slot of fn
 function createdMethods(fn: FuncSym, cls: ClassDesc, created: Map<string, ClassDesc>): FuncSym[] {
   const slot = fn.vslot;
   if (slot === undefined) return [];
-  const roots = staticClasses(cls);
+  const roots = rootClasses(cls);
   const out = new Map<string, FuncSym>();
   for (const c of created.values()) {
     const m = c.vtable[slot.index];
@@ -53,12 +52,10 @@ function createdMethods(fn: FuncSym, cls: ClassDesc, created: Map<string, ClassD
   return methods;
 }
 
-// The layout ids of cls and of the classes whose instances a value of its instance type can hold through
-// covariance
-function staticClasses(cls: ClassDesc): Map<string, boolean> {
+function rootClasses(cls: ClassDesc): Map<string, boolean> {
   const out = new Map<string, boolean>();
   out.set(cls.layout.id, true);
-  for (const s of cls.covariantSources) out.set(s.layout.id, true);
+  for (const s of cls.heldClasses) out.set(s.layout.id, true);
   return out;
 }
 

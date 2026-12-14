@@ -176,28 +176,30 @@ export function reportCovariantUses(cx: Cx): void {
   cx.instance = saved;
 }
 
-// Records, for the optimizer (see src/opt/devirt.ts), each class whose instances a value of the instance
-// type of another class can hold: a class from whose instance type a chain of steps leads to it, each
-// step going to a base class or to another instance type of the same generic class that accepts it by
-// covariance. The chains go through every instance type, with a class or not, and do not depend on the
-// conversions that the checker has found, because a property read through a covariant instance gives a
-// value of another instance type without one.
-export function recordCovariantSources(cx: Cx): void {
+export function recordHeldClasses(cx: Cx): void {
   for (const c of cx.classes.values()) {
-    const reached = new Map<number, boolean>();
-    const todo: ObjType[] = [c.obj];
-    for (let x = todo.pop(); x !== undefined; x = todo.pop()) {
-      for (const g of cx.genericClasses.values()) {
-        for (const u of g.instances.values()) {
-          if (reached.has(u.id) || !derivesFrom(x, u)) continue;
-          reached.set(u.id, true);
-          todo.push(u);
-          const t = cx.classes.get(u.id);
-          if (t !== undefined) t.desc.covariantSources.push(c.desc);
-        }
+    for (const u of genericSupertypes(cx, c.obj)) {
+      const t = cx.classes.get(u.id);
+      if (t !== undefined) t.desc.heldClasses.push(c.desc);
+    }
+  }
+}
+
+function genericSupertypes(cx: Cx, obj: ObjType): ObjType[] {
+  const out: ObjType[] = [];
+  const reached = new Map<number, boolean>();
+  const todo: ObjType[] = [obj];
+  for (let x = todo.pop(); x !== undefined; x = todo.pop()) {
+    for (const g of cx.genericClasses.values()) {
+      for (const u of g.instances.values()) {
+        if (reached.has(u.id) || !derivesFrom(x, u)) continue;
+        reached.set(u.id, true);
+        todo.push(u);
+        out.push(u);
       }
     }
   }
+  return out;
 }
 
 // The statements that start method f of the class instance cls, whose function has the parameters

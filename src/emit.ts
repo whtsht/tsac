@@ -1006,7 +1006,12 @@ function expr(st: EmitState, e: TExpr): string {
       return withDecls(s.decls, arrFnName(e.fn, e.elem) + "(" + s.vals.join(", ") + ")");
     }
     case "cond":
+      if (e.rep === "void") {
+        return "(" + expr(st, e.cond) + " ? (void)" + expr(st, e.then) + " : (void)" + expr(st, e.els) + ")";
+      }
       return "(" + expr(st, e.cond) + " ? " + expr(st, e.then) + " : " + expr(st, e.els) + ")";
+    case "let":
+      return "({ " + declare(st, e.sym, expr(st, e.init)) + " " + expr(st, e.body) + "; })";
     case "and":
       return "(" + expr(st, e.l) + " && " + expr(st, e.r) + ")";
     case "or":

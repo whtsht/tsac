@@ -1,5 +1,15 @@
-import { Expr } from "../ast.ts";
-import { baseRep, CmpOp, hasSideEffect, isNullableRep, Rep, repOfType, TExpr, truthyKinds } from "../tir.ts";
+import { CHAIN_BASE, Expr } from "../ast.ts";
+import {
+  baseRep,
+  CmpOp,
+  hasSideEffect,
+  isNullableRep,
+  Rep,
+  repOfType,
+  TExpr,
+  truthyKinds,
+  VarSym,
+} from "../tir.ts";
 import {
   assignable,
   assignmentReduced,
@@ -14,6 +24,7 @@ import {
   NULL,
   removeNullish,
   Type,
+  typeEquals,
   typeofImplied,
   typeToString,
   UNDEFINED,
@@ -22,6 +33,7 @@ import {
 import { writableVar } from "./access.ts";
 import { rejectUnknown } from "./call.ts";
 import {
+  Binding,
   Checked,
   coerce,
   coerceTo,
@@ -29,6 +41,8 @@ import {
   condTest,
   Cx,
   Env,
+  errorResult,
+  failed,
   NEVER,
   NO_NARROWING,
   report,
@@ -48,6 +62,7 @@ import {
   setVar,
 } from "./env.ts";
 import { checkExpr, checkValue } from "./expr.ts";
+import { newVarSym } from "./names.ts";
 
 function anyAssignsTo(es: Expr[], name: string): boolean {
   for (const e of es) {
@@ -91,7 +106,11 @@ function assignsTo(e: Expr, name: string): boolean {
     case "Index":
       return assignsTo(e.object, name) || assignsTo(e.index, name);
     case "As":
+    case "NonNull":
+    case "AsConst":
       return assignsTo(e.expr, name);
+    case "OptChain":
+      return assignsTo(e.object, name) || assignsTo(e.rest, name);
     case "Cond":
       return assignsTo(e.cond, name) || assignsTo(e.then, name) || assignsTo(e.else, name);
     case "Arrow":
@@ -167,6 +186,8 @@ function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResu
     narrowIn(f, rr, { k: "eq", value: l.ty, isEq: !isEq }, true);
     n = bothNarrowing(n, refNarrowing(rr, { k: "eq", value: l.ty, isEq: isEq }));
   }
+  narrowChainByEquality(cx, e.left, r.ty, isEq, env, { t: t, f: f }, leftSettled);
+  narrowChainByEquality(cx, e.right, l.ty, isEq, env, { t: t, f: f }, true);
   return { e: equalityExpr(isEq ? "===" : "!==", l, r), ty: BOOLEAN, rep: "bool", t: t, f: f, n: n };
 }
 
@@ -227,11 +248,12 @@ export function equalityExpr(op: CmpOp, l: Checked, r: Checked): TExpr {
 
 function nullishSyntaxError(e: Expr): string | undefined {
   let u = e;
-  while (u.kind === "Paren" || u.kind === "As") u = u.expr;
+  while (u.kind === "Paren" || u.kind === "As" || u.kind === "NonNull" || u.kind === "AsConst") u = u.expr;
   switch (u.kind) {
     case "Call":
     case "Member":
     case "Index":
+    case "OptChain":
       return undefined;
     case "Ident":
       return u.name === "undefined" ? "This expression is always nullish." : undefined;
@@ -242,6 +264,7 @@ function nullishSyntaxError(e: Expr): string | undefined {
       break;
     case "Assign":
       if (u.op === "=") return nullishSyntaxError(u.value);
+      if (u.op === "&&=" || u.op === "||=" || u.op === "??=") return undefined;
       break;
     case "Cond": {
       const err = nullishSyntaxError(u.then);
@@ -291,6 +314,124 @@ export function checkCoalesce(
   const r = checkValue(cx, e.right, p.nullish, ctx);
   assignEnv(env, joinEnvs([p.nonNull, p.nullish]));
   return coalesceResult(p.l, r);
+}
+
+// Binds name in a new scope to a new constant variable that holds the value of r, with type ty in env.
+function bindTemp(cx: Cx, name: string, r: Checked, ty: Type, env: Env, pos: number): VarSym {
+  const sym = newVarSym(cx, name, true, false, pos);
+  sym.cname = "v_tmp_" + sym.id;
+  sym.declared = r.ty;
+  sym.ready = true;
+  setVar(env, sym, ty);
+  const names = new Map<string, Binding>();
+  names.set(name, { k: "var", sym: sym });
+  cx.scope = { names: names, parent: cx.scope };
+  return sym;
+}
+
+// An optional chain binds the value of its object to a variable, which rest reads with null and undefined
+// removed from its type, and short-circuits to undefined when the value is null or undefined, as
+// TypeScript's ES2020 transform lowers it.
+export function checkOptChain(cx: Cx, e: Expr & { kind: "OptChain" }, env: Env): Checked {
+  const object = checkExpr(cx, e.object, env, false);
+  if (failed(object)) return errorResult();
+  rejectUnknown(cx, object.ty, e.object.pos, "'?.' on");
+  const outer = cx.scope;
+  const nonNull = cloneEnv(env);
+  const sym = bindTemp(cx, CHAIN_BASE, object, removeNullish(object.ty), nonNull, e.pos);
+  const r = checkExpr(cx, e.rest, nonNull, true);
+  cx.scope = outer;
+  const isUndef = hasMember(object.ty, "undef");
+  const isNull = hasMember(object.ty, "null");
+  const init = coerceTo(object, object.ty);
+  if (!isUndef && !isNull) {
+    assignEnv(env, nonNull);
+    return { e: { k: "let", sym: sym, init: init, body: r.e }, ty: r.ty, rep: r.rep };
+  }
+  assignEnv(env, joinEnvs([cloneEnv(env), nonNull]));
+  const v: TExpr = { k: "var", sym: sym };
+  const undefTest: TExpr = { k: "isundef", e: v };
+  const nullTest: TExpr = { k: "isnull", e: v };
+  const test: TExpr = isUndef && isNull
+    ? { k: "or", l: undefTest, r: nullTest }
+    : isUndef
+    ? undefTest
+    : nullTest;
+  const ty = union(r.ty, UNDEFINED);
+  const rep = r.rep === "void" ? "void" : repOfType(ty);
+  const undef: Checked = { e: { k: "undef" }, ty: UNDEFINED, rep: "val" };
+  const skipped = rep === "void" ? undef.e : coerce(undef, rep);
+  const body: TExpr = { k: "cond", cond: test, then: skipped, els: coerce(r, rep), rep: rep };
+  return { e: { k: "let", sym: sym, init: init, body: body }, ty: ty, rep: rep };
+}
+
+// Whether evaluating e twice is the same as evaluating it once: TypeScript's isSimpleCopiableExpression.
+function isSimpleCopiable(e: Expr): boolean {
+  return e.kind === "Ident" || e.kind === "Num" || e.kind === "Str" || e.kind === "Bool" || e.kind === "Null";
+}
+
+// `t ??= v` is `t ?? (t = v)`, and `||=` and `&&=` likewise, as TypeScript's ES2021 transform lowers them.
+// The object and the index of t are evaluated once: one that is not simple to copy is held in a variable.
+export function checkLogicalAssign(cx: Cx, e: Expr & { kind: "Assign" }, env: Env): Checked {
+  const op = e.op === "&&=" ? "&&" : e.op === "||=" ? "||" : "??";
+  const outer = cx.scope;
+  const temps: { sym: VarSym; init: TExpr }[] = [];
+  let target = e.target;
+  if ((target.kind === "Member" || target.kind === "Index") && !isSimpleCopiable(target.object)) {
+    const o = checkExpr(cx, target.object, env, false);
+    if (failed(o)) return errorResult();
+    temps.push({ sym: bindTemp(cx, "?.object", o, o.ty, env, e.pos), init: coerceTo(o, o.ty) });
+    const object: Expr = { kind: "Ident", name: "?.object", pos: target.object.pos };
+    target = target.kind === "Member"
+      ? { kind: "Member", object: object, name: target.name, pos: target.pos }
+      : { kind: "Index", object: object, index: target.index, pos: target.pos };
+  }
+  if (target.kind === "Index" && !isSimpleCopiable(target.index)) {
+    const i = checkExpr(cx, target.index, env, false);
+    if (failed(i)) return errorResult();
+    temps.push({ sym: bindTemp(cx, "?.index", i, i.ty, env, e.pos), init: coerceTo(i, i.ty) });
+    const index: Expr = { kind: "Ident", name: "?.index", pos: target.index.pos };
+    target = { kind: "Index", object: target.object, index: index, pos: target.pos };
+  }
+  const assign: Expr = { kind: "Assign", op: "=", target: target, value: e.value, pos: e.pos };
+  const r = checkValue(
+    cx,
+    { kind: "Binary", op: op, left: target, right: assign, pos: e.pos },
+    env,
+    undefined,
+  );
+  cx.scope = outer;
+  let out = r.e;
+  for (let i = temps.length - 1; i >= 0; i--) {
+    const t = temps[i];
+    if (t !== undefined) out = { k: "let", sym: t.sym, init: t.init, body: out };
+  }
+  return { e: out, ty: r.ty, rep: r.rep };
+}
+
+// A chain whose value is not undefined has an object that is neither null nor undefined.
+function narrowChainObject(cx: Cx, e: Expr, env: Env, into: Env, settled: boolean): void {
+  const u = unparen(e);
+  if (u.kind !== "OptChain") return;
+  const ref = narrowRef(cx, u.object, env);
+  if (ref === undefined) return;
+  narrowIn(into, ref, { k: "eq", value: UNDEFINED, isEq: false }, settled);
+  narrowIn(into, ref, { k: "eq", value: NULL, isEq: false }, settled);
+}
+
+// `chain === other` shows that the chain is not undefined when other cannot be undefined, and
+// `chain !== undefined` shows it too.
+function narrowChainByEquality(
+  cx: Cx,
+  chain: Expr,
+  other: Type,
+  isEq: boolean,
+  env: Env,
+  envs: { t: Env; f: Env },
+  settled: boolean,
+): void {
+  if (!hasMember(other, "undef")) narrowChainObject(cx, chain, env, isEq ? envs.t : envs.f, settled);
+  else if (typeEquals(other, UNDEFINED)) narrowChainObject(cx, chain, env, isEq ? envs.f : envs.t, settled);
 }
 
 export function checkConditional(
@@ -434,10 +575,12 @@ export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
   ) {
     return checkAssignCond(cx, e, env);
   }
+  const mark = cx.invalidations;
   const r = checkExpr(cx, e, env, false);
   let t = cloneEnv(env);
   let f = cloneEnv(env);
   let n = NO_NARROWING;
+  narrowChainObject(cx, e, env, t, cx.invalidations === mark);
   const ref = narrowRef(cx, e, env);
   if (ref !== undefined) {
     narrowIn(t, ref, { k: "truthy", truthy: true }, true);

@@ -159,6 +159,8 @@ export function childExprs(e: TExpr): TExpr[] {
       return [e.l, e.r];
     case "seq":
       return [e.first, e.then];
+    case "let":
+      return [e.init, e.body];
     case "strfn":
     case "arrfn":
     case "mapfn":

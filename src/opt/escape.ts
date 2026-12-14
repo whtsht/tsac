@@ -309,6 +309,10 @@ function flow(f: Frame, e: TExpr, dst: string): void {
       flow(f, e.first, USE);
       flow(f, e.then, dst);
       return;
+    case "let":
+      flow(f, e.init, declare(f, e.sym));
+      flow(f, e.body, dst);
+      return;
     case "cast":
       flow(f, e.e, dst);
       return;

@@ -13,6 +13,7 @@ import {
   NUMBER,
   numLit,
   ObjType,
+  removeNullish,
   STRING,
   strLit,
   Type,
@@ -32,7 +33,7 @@ import {
   rejectUnknown,
 } from "./call.ts";
 import { checkThis, checkThisReady, toStringsOf } from "./class.ts";
-import { checkCoalesce, checkConditional, condAsValue } from "./cond.ts";
+import { checkCoalesce, checkConditional, checkLogicalAssign, checkOptChain, condAsValue } from "./cond.ts";
 import {
   Binding,
   Checked,
@@ -48,7 +49,7 @@ import {
   unparen,
 } from "./context.ts";
 import { invalidateCall, isDefinitelyAssigned, varType } from "./env.ts";
-import { checkArrayLit, checkObjectLit } from "./literal.ts";
+import { checkArrayLit, checkConst, checkObjectLit } from "./literal.ts";
 import { checkNew } from "./map.ts";
 import { closuresCrossed, isImported, lookup } from "./names.ts";
 import { checkArrow, uncapturedMessage } from "./closure.ts";
@@ -184,8 +185,8 @@ function toStr(cx: Cx, r: Checked, pos: number, env: Env): TExpr {
 
 export function checkValue(cx: Cx, e: Expr, env: Env, expected: Type | undefined): Checked {
   const u = unparen(e);
-  if (u.kind === "ArrayLit") return checkArrayLit(cx, u, env, expected);
-  if (u.kind === "ObjectLit") return checkObjectLit(cx, u, env, expected);
+  if (u.kind === "ArrayLit") return checkArrayLit(cx, u, env, expected, false);
+  if (u.kind === "ObjectLit") return checkObjectLit(cx, u, env, expected, false);
   if (u.kind === "Binary" && u.op === "??") return checkCoalesce(cx, u, env, expected);
   if (u.kind === "Cond") return checkConditional(cx, u, env, expected);
   if (u.kind === "New") return checkNew(cx, u, env, expected);
@@ -240,9 +241,9 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
     case "Paren":
       return checkExpr(cx, e.expr, env, false);
     case "ArrayLit":
-      return checkArrayLit(cx, e, env, undefined);
+      return checkArrayLit(cx, e, env, undefined, false);
     case "ObjectLit":
-      return checkObjectLit(cx, e, env, undefined);
+      return checkObjectLit(cx, e, env, undefined, false);
     case "Unary": {
       if (e.op === "!") return condAsValue(cx, e, env);
       if (e.op === "typeof") {
@@ -310,6 +311,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return { e: { k: "arith", op: op, l: l.e, r: r.e }, ty: NUMBER, rep: "f64" };
     }
     case "Assign": {
+      if (e.op === "&&=" || e.op === "||=" || e.op === "??=") return checkLogicalAssign(cx, e, env);
       const tgt = checkTarget(cx, e.target, env, e.op !== "=");
       if (tgt === undefined) {
         checkExpr(cx, e.value, env, false);
@@ -409,7 +411,38 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       const target = resolveType(cx, e.type);
       return checkCast(cx, checkValue(cx, e.expr, env, target), target, e.pos);
     }
+    case "NonNull":
+      return checkNonNull(cx, checkExpr(cx, e.expr, env, false), e.pos);
+    case "AsConst":
+      return checkConst(cx, e.expr, env);
+    case "OptChain":
+      return checkOptChain(cx, e, env);
   }
+}
+
+// Every type tag but undefined, null and the hole of an array.
+const NON_NULLISH_TAGS = [1, 2, 3, 4, 5, 6, 9];
+
+// `e!` removes null and undefined from the type of e. JavaScript does not check the value; zelk checks it
+// as it checks 'as', because the representation of a type without null and undefined may have no room for
+// them.
+function checkNonNull(cx: Cx, r: Checked, pos: number): Checked {
+  const ty = removeNullish(r.ty);
+  if (failed(r) || ty.length === r.ty.length) return r;
+  if (ty.length === 0) {
+    report(cx, pos, neverMessage("the operand of '!' without null and undefined"));
+    return errorResult();
+  }
+  const cast: TExpr = {
+    k: "cast",
+    e: r.e,
+    tags: NON_NULLISH_TAGS,
+    arrType: undefined,
+    cls: undefined,
+    target: typeToString(ty),
+  };
+  const rep = repOfType(ty);
+  return { e: coerce({ e: cast, ty: ty, rep: r.rep }, rep), ty: ty, rep: rep };
 }
 
 function memberTag(m: Member): number {

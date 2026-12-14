@@ -61,6 +61,12 @@ function ex(e: Expr): string {
       return "(idx " + ex(e.object) + " " + ex(e.index) + ")";
     case "As":
       return "(as " + ex(e.expr) + " " + ty(e.type) + ")";
+    case "NonNull":
+      return "(! " + ex(e.expr) + ")";
+    case "AsConst":
+      return "(as-const " + ex(e.expr) + ")";
+    case "OptChain":
+      return "(?. " + ex(e.object) + " " + ex(e.rest) + ")";
     case "Cond":
       return "(? " + ex(e.cond) + " " + ex(e.then) + " " + ex(e.else) + ")";
     case "New":
@@ -91,7 +97,12 @@ function st(s: Stmt): string {
     case "DoWhile":
       return "(do " + st(s.body) + " " + ex(s.cond) + ")";
     case "For":
-      return "(for " + (s.init === undefined ? "_" : s.init.kind === "VarDecl" ? st(s.init) : ex(s.init)) +
+      return "(for " +
+        (s.init === undefined
+          ? "_"
+          : s.init.kind === "VarList"
+          ? s.init.decls.map(st).join(" ")
+          : ex(s.init)) +
         " " +
         (s.cond ? ex(s.cond) : "_") + " " + (s.update ? ex(s.update) : "_") + " " + st(s.body) + ")";
     case "ForOf":
@@ -246,6 +257,10 @@ Deno.test("statements", () => {
     p("for (let i = 0; i < n; i += 1) { continue; } for (;;) break;"),
     "(for (let i 0) (< i n) (+= i 1) {(continue)})\n(for _ _ _ (break))",
   );
+  assertEquals(
+    p("let a = 1, b: string = c; for (let i = 0, n = a; i < n; i++) {}"),
+    "(let a 1)\n(let b:string c)\n(for (let i 0) (let n a) (< i n) (++post i) {})",
+  );
   assertEquals(p("for (const v of xs) { while (v) break; }"), "(for-of const v xs {(while v (break))})");
   assertEquals(
     p("do { continue; } while (x < 1); do x += 1; while (y)"),
@@ -287,6 +302,13 @@ Deno.test("object literals, object types and type declarations", () => {
   assertEquals(p("type = 1;"), "(= type 1)");
   assertEquals(p("{ a; }"), "{a}");
   assertEquals(p("o.p.q = o.r;"), "(= (. (. o p) q) (. o r))");
+  assertEquals(p("a ??= b ||= c &&= d;"), "(??= a (||= b (&&= c d)))");
+  assertEquals(p("`a${x}b${y}`;"), '(+ (+ (+ "a" x) "b") y)');
+  assertEquals(p("[1] as const as T;"), "(as (as-const [1]) T)");
+  assertEquals(p("a?.b.c(x)?.[0];"), "(?. a (?. (call (. (. ?. b) c) x) (idx ?. 0)))");
+  for (const src of ["f?.();", "a?.b = 1;", "a?.b++;", "a?.;"]) assertEquals(rejects(src), true, src);
+  assertEquals(rejects("`a${x`;"), true);
+  assertEquals(rejects("`a${}`;"), true);
 });
 
 Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
@@ -296,7 +318,6 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "[, 1];",
       "var x = 1;",
       "let x;",
-      "let a = 1, b = 2;",
       "x == y;",
       "x ** 2;",
       "a ? b;",
@@ -304,8 +325,6 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "(a ? b : c) = 1;",
       "a ?? b || c;",
       "a && b ?? c;",
-      "x?.y;",
-      "x!;",
       "class A extends b.B {}",
       "class A { override x: number; }",
       "class A { override static m(): void {} }",
@@ -354,7 +373,6 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "(x = 1) => x;",
       "f(x) => x;",
       "for (;;) { () => { break; }; }",
-      "x as const;",
       "let undefined = 1;",
       "1 = 2;",
       "let o = { ...a };",

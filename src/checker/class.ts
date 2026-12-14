@@ -849,7 +849,11 @@ function stmtUsesThis(s: Stmt): boolean {
       return exprUsesThis(s.cond) || stmtUsesThis(s.body);
     case "For": {
       const init = s.init;
-      if (init !== undefined && (init.kind === "VarDecl" ? stmtUsesThis(init) : exprUsesThis(init))) {
+      if (init !== undefined && init.kind === "VarList") {
+        for (const d of init.decls) {
+          if (stmtUsesThis(d)) return true;
+        }
+      } else if (init !== undefined && exprUsesThis(init)) {
         return true;
       }
       if (s.cond !== undefined && exprUsesThis(s.cond)) return true;
@@ -921,7 +925,11 @@ function exprUsesThis(e: Expr): boolean {
     case "Index":
       return exprUsesThis(e.object) || exprUsesThis(e.index);
     case "As":
+    case "NonNull":
+    case "AsConst":
       return exprUsesThis(e.expr);
+    case "OptChain":
+      return exprUsesThis(e.object) || exprUsesThis(e.rest);
     case "Cond":
       return exprUsesThis(e.cond) || exprUsesThis(e.then) || exprUsesThis(e.else);
     case "Arrow": {

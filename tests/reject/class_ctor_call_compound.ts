@@ -1,5 +1,4 @@
 // error: 'this' cannot be used here because property 'y' is not definitely assigned
-// A compound assignment reads the property
 class P {
   declare n: number;
   declare y: number;

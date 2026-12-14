@@ -1,5 +1,3 @@
-// `as` from a base class to a derived class checks that the instance belongs to the derived class or to
-// a class derived from it
 class A {
   name(): string {
     return "A";

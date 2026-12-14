@@ -1,5 +1,3 @@
-// Element access a[i]: the result is undefined when a has no element at i (noUncheckedIndexedAccess
-// gives the type T | undefined); conditions on a[i] narrow it as in tsc.
 const a = [10, 20, 30];
 console.log(a[0], a[2], a[3], a[-1], a[1.5], a[-0], a[0 / 0], a[1e21]);
 const xs = [[1, 2], [3]];
@@ -18,7 +16,6 @@ function sum(a: number[]): number {
 }
 console.log(sum([1, 2, 3, 4]));
 
-// Narrowing by a numeric literal, a constant with a literal type, a parameter and an unassigned let
 function first(a: number[]): number {
   if (a[0] !== undefined) return a[0] + 1;
   return -1;
@@ -41,7 +38,6 @@ function viaLet(a: string[], n: number): number {
 console.log(first([5]), first([]), viaConst([2, 3]), viaConst([2]), viaParam([4, 5], 1), viaParam([4], 1));
 console.log(viaLet(["abc", "de"], 1), viaLet([], 0), viaParam([7], 0.5), viaParam([7], -0));
 
-// Nested elements, typeof and ??
 function corner(m: number[][]): number {
   if (m[0] !== undefined && m[0][1] !== undefined) return m[0][1];
   return -1;
@@ -58,7 +54,6 @@ function orZero(a: number[], i: number): number {
 }
 console.log(orZero([3], 0), orZero([3], 1));
 
-// Elements of other types
 const flags = [true, false];
 const words = ["x", "yz"];
 const maybe: (number | undefined)[] = [undefined, 1];
@@ -68,16 +63,13 @@ if (words[1] !== undefined) console.log(words[1].length);
 if (maybe[1] !== undefined) console.log(maybe[1] * 2);
 if (typeof anything[1] === "number") console.log(anything[1] + 1);
 
-// The array is evaluated before the index
 function order(): string {
   let calls = "";
-  // Evaluating the index first would give calls "a" and v 1
   const v = [(calls = "a").length, 2][(calls = calls + "i").length - 1];
   return calls + " " + v;
 }
 console.log(order());
 
-// An element that exists stays readable after a push; a new array discards the narrowing
 const grow: number[] = [];
 grow.push(1);
 if (grow[0] !== undefined) {
@@ -90,8 +82,6 @@ if (other[0] !== undefined) {
   console.log(other[0]);
 }
 
-// tsc keeps the type undefined for grow2[0] after the push; comparisons and typeof read the element
-// at run time
 const grow2: number[] = [];
 if (grow2[0] === undefined) {
   grow2.push(5);

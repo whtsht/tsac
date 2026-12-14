@@ -1,6 +1,3 @@
-// The conditional operator: evaluation of one branch only, narrowing by the condition in each branch,
-// the union of the branch types, representation changes and the contextual type of the branches.
-
 function mark(n: number): number {
   console.log("mark", n);
   return n;

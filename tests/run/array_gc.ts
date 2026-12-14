@@ -1,4 +1,3 @@
-// Arrays of strings and of arrays keep their elements alive across garbage collections.
 function label(i: number): string {
   return "item" + i;
 }
@@ -10,7 +9,6 @@ while (i < 20000) {
   rows.push([i, i + 1]);
   i += 1;
 }
-// Allocate garbage so that the collector runs several times
 let junk = "";
 let j = 0;
 while (j < 200000) {

@@ -1,6 +1,3 @@
-// let declarations without an initializer: a type that includes undefined gives the value undefined, and
-// other variables are read only where they are definitely assigned
-
 function pick(b: boolean): string {
   let s: string;
   if (b) {

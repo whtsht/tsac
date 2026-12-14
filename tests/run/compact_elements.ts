@@ -1,6 +1,3 @@
-// Arrays of `boolean | undefined` and of `number | undefined`, which store their elements as bytes and
-// as doubles. Holes, undefined, false, 0, -0 and NaN stay distinct where JavaScript distinguishes them.
-
 function count(a: (number | undefined)[] | (boolean | undefined)[]): number {
   return a.length;
 }

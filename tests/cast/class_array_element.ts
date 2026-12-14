@@ -1,4 +1,3 @@
-// The element type of an array is checked also when the target type includes a class
 class A {
   hello(): string {
     return "A";

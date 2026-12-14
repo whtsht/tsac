@@ -1,5 +1,3 @@
-// a * b + c must round the product before the addition (no fused multiply-add).
-// The recurrence keeps the C compiler from evaluating the result at compile time.
 function madd(a: number, b: number, c: number): number {
   return a * b + c;
 }

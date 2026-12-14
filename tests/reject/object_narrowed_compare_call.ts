@@ -1,6 +1,4 @@
 // error: Object is possibly 'undefined'.
-// t.leaf is read before clearLeaf(t) sets it to undefined, so the comparison is true while t.leaf is
-// undefined afterwards. tsc narrows t.leaf to Leaf; tsac does not narrow it
 interface Leaf {
   v: number;
 }

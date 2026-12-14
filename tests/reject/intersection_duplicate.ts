@@ -1,4 +1,3 @@
-// The right operand of the intersection declares a property twice
 // error: Duplicate identifier 'kind'.
 
 type Shape = { kind: "circle"; r: number } | { kind: "rect"; w: number };

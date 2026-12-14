@@ -1,6 +1,3 @@
-// Objects and function values that the optimizer keeps in the frame of a function, and the ones that it
-// must allocate on the heap because they outlive the frame or a loop iteration
-
 class Pt {
   x: number;
   y: number;
@@ -31,7 +28,6 @@ function each(xs: number[], f: (x: number) => void): void {
   for (const x of xs) f(x);
 }
 
-// cur stays in one iteration, but prev keeps the previous iteration's object
 function previous(): number {
   let prev = new Pt(0, 0);
   let sum = 0;
@@ -43,7 +39,6 @@ function previous(): number {
   return sum + prev.x;
 }
 
-// best is declared outside the inner loop, which allocates the objects
 function bestOf(rows: number[][]): number {
   let total = 0;
   for (const row of rows) {

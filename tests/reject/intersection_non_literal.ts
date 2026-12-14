@@ -1,4 +1,3 @@
-// The selected property has a non-literal type in a member, so tsc does not reduce that member to never
 // error: a member of the left operand has no property 'kind' of a literal type
 
 type Shape = { kind: string; r: number } | { kind: "rect"; w: number };

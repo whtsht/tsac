@@ -1,4 +1,3 @@
-// JavaScript evaluates operands and arguments left to right; C leaves the order unspecified.
 function show(n: number): number {
   console.log(n);
   return n;

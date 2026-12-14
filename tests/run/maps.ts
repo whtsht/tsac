@@ -1,6 +1,3 @@
-// Maps with string and number keys: insertion order, SameValueZero keys, changes during iteration,
-// copies, and maps stored in objects and arrays.
-
 interface Scope {
   names: Map<string, Entry>;
   depth: number;
@@ -48,7 +45,6 @@ const c = counts(["a", "b", "a", "c", "b", "a"]);
 for (const [w, n] of c) console.log("|", w, n);
 console.log("|", sameEntries(c, counts(["c", "b", "b", "a", "a", "a"])), sameEntries(c, counts(["a"])));
 
-// Updating a key keeps its position; deleting and setting it again moves it to the end
 const order = new Map<string, number>();
 order.set("one", 1).set("two", 2).set("three", 3);
 order.set("one", 11);
@@ -61,7 +57,6 @@ let total = 0;
 for (const v of order.values()) total += v;
 console.log(total);
 
-// +0 and -0 are one key, stored as +0; all NaNs are one key
 const nums = new Map<number, string>();
 nums.set(-0, "zero");
 nums.set(0 / 0, "nan");
@@ -69,7 +64,6 @@ console.log("|", nums.get(0), nums.get(-0), nums.get(Math.sqrt(-1)), nums.size);
 for (const k of nums.keys()) console.log(k);
 console.log("|", nums.delete(0), nums.delete(0), nums.size);
 
-// Entries deleted before they are reached are not visited; entries added during the iteration are
 const live = new Map<number, string>();
 for (let i = 0; i < 10; i++) live.set(i, "v" + i);
 let visited = "";
@@ -85,7 +79,6 @@ for (const [k, v] of live) {
 console.log(visited);
 console.log(live.size);
 
-// Deleting every key while iterating over the keys
 const all = new Map<string, boolean>();
 for (let i = 0; i < 50; i++) all.set("k" + i, i % 2 === 0);
 for (const k of all.keys()) {
@@ -93,7 +86,6 @@ for (const k of all.keys()) {
 }
 console.log("|", all.size, all.get("k7"), all.has("k8"));
 
-// A copy is independent of the original
 const orig = new Map<number, string>();
 orig.set(3, "c").set(1, "a").set(2, "b");
 orig.delete(1);
@@ -103,7 +95,6 @@ orig.set(5, "e");
 console.log(show(orig));
 console.log(show(copy));
 
-// Maps of arrays and of maps
 const groups = new Map<string, number[]>();
 for (let i = 0; i < 10; i++) {
   const key = i % 3 === 0 ? "three" : "other";
@@ -123,7 +114,6 @@ if (inner !== undefined) inner.set(1, "x").set(2, "y");
 const again = nested.get("a");
 console.log(again === undefined ? "none" : show(again));
 
-// Values of a union type and a list of maps
 const optional = new Map<string, number | undefined>();
 optional.set("u", undefined);
 optional.set("n", 5);
@@ -131,7 +121,6 @@ console.log("|", optional.get("u"), optional.get("n"), optional.has("u"), option
 const list: Map<string, number>[] = [new Map(), counts(["q"])];
 for (const m of list) console.log(m.size);
 
-// size is narrowed like length; a call to set discards only the sound narrowing
 const sized = new Map<string, number>();
 if (sized.size === 0) {
   console.log(sized.size);

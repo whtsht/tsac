@@ -1,6 +1,3 @@
-// Intersections that select members of a discriminated union, including one in an interface declared
-// before the union, so that the members' properties are resolved later.
-
 interface Holder {
   e: Shape & { kind: "circle" };
 }

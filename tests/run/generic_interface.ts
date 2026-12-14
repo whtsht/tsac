@@ -1,4 +1,3 @@
-// Generic interfaces and object type aliases, also as F-bounded constraints that classes satisfy
 interface Box<T> {
   value: T;
 }
@@ -28,7 +27,6 @@ class Sorted<K extends Comparable<K>> {
   constructor() {
     this.items = [];
   }
-  // The number of items smaller than k
   rank(k: K): number {
     let n = 0;
     for (const x of this.items) {

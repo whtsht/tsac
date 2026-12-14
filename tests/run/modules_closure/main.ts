@@ -1,4 +1,3 @@
-// Function values created in one module and called in another
 import { double, each, scaler } from "./lib.ts";
 import * as lib from "./lib.ts";
 

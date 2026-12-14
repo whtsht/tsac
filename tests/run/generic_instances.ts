@@ -1,4 +1,3 @@
-// Instances of generic classes, functions and methods with type arguments without type parameters
 interface Hash {
   hash(): number;
 }

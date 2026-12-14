@@ -1,5 +1,3 @@
-// null is a value distinct from undefined. It narrows with === null, is skipped by ??, prints as
-// "null", converts to the string "null" and has typeof "object".
 interface Node {
   value: number;
   next: Node | null;
@@ -38,7 +36,6 @@ const o: { a: number | null } = { a: null };
 console.log(o.a === null ? "empty" : "full");
 o.a = 2;
 console.log(o.a ?? 0);
-// The type of l ?? r excludes null and undefined from the type of l
 function orDefault(x: string | null): string {
   const y: string = x ?? "default";
   return y;

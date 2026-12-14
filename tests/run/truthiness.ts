@@ -1,5 +1,3 @@
-// Conditions that are not booleans are converted with ToBoolean: 0, -0, NaN, "", null and undefined
-// are false, and arrays, objects and maps are true. `&&` and `||` give one of their operands.
 interface Node {
   value: number;
   left: Node | null;
@@ -45,7 +43,6 @@ for (let i = 0; i < 4; i++) {
   if (flags[i]) console.log("flag", i);
 }
 
-// && and || give an operand, which keeps its type
 function rowColumn(
   a: boolean | undefined,
   b: boolean | undefined,
@@ -81,8 +78,6 @@ const arr: number[] = [];
 const map = new Map<string, number>();
 console.log(arr ? "arr" : "", map ? "map" : "", arr.length ? "nonempty" : "empty");
 
-// The left operand is tested before it is converted to the type of the result, which excludes its
-// falsy values
 class Leaf {
   v: number;
   constructor(v: number) {

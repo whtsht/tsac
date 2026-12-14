@@ -1,4 +1,3 @@
-// Number formatting (Number::toString and console.log's "-0") and IEEE 754 arithmetic.
 console.log(0, -0, 1, -1, 0.5, 100, 1e21, 1e20, 123456789012345680000);
 console.log(0.1, 0.1 + 0.2, 1 / 3, 2 / 3, 1e-6, 1e-7, 1.5e-7, 5e-324, 1.7976931348623157e308);
 console.log(0 / 0, 1 / 0, -1 / 0, -0 * 1, 0 * -1);

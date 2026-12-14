@@ -1,5 +1,4 @@
 // error: Operator '+' cannot be applied
-// i does not have a literal type, so a[i] and a[0] are different references for tsc
 function f(a: number[], n: number): number {
   const i = n + 0;
   if (a[i] !== undefined) return a[0] + 1;

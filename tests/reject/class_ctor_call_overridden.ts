@@ -1,5 +1,4 @@
 // error: 'this' cannot be used here because property 'x' is not definitely assigned
-// B overrides m, and new B() runs B.m from the constructor of A, before B assigns y
 class A {
   declare x: number;
   constructor() {

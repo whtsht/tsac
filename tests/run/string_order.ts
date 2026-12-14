@@ -1,4 +1,3 @@
-// Left-to-right evaluation of string operands, string compound assignment and string arguments.
 function show(s: string): string {
   console.log(s);
   return s;

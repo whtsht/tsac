@@ -1,5 +1,4 @@
 // error: 'this' cannot be used here because property 'y' is not definitely assigned
-// The arrow function in the method captures this
 class P {
   declare y: number;
   constructor() {

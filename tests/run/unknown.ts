@@ -1,4 +1,3 @@
-// unknown (and any, which tsac treats as unknown), typeof and as.
 function describe(x: unknown): string {
   if (typeof x === "number") return "number " + (x + 1);
   if (typeof x === "string") return "string of length " + x.length;
@@ -10,14 +9,12 @@ const values: unknown[] = [1, "ab", true, undefined, [1, 2]];
 values.push(-0);
 for (const v of values) console.log(typeof v, describe(v));
 
-// typeof on values that are not tagged is known statically
 const n = 5;
 const s = "s";
 const arr = [1];
 console.log(typeof n, typeof s, typeof arr, typeof (n > 1), typeof undefined);
 console.log(typeof n === "number", typeof s === "number", "object" === typeof arr, typeof arr !== "object");
 
-// Narrowing of unions by typeof, including through an aliased condition
 function size(x: number | string | undefined): number {
   const isString = typeof x === "string";
   if (isString) return x.length;
@@ -31,7 +28,6 @@ function count(a: number[] | undefined): number {
 }
 console.log(count([1, 2, 3]), count(undefined));
 
-// as: upcasts box the value; downcasts check it at run time
 const u: unknown = 42;
 const back = u as number;
 console.log(back * 2);
@@ -53,7 +49,6 @@ function either(b: boolean): number[] | string[] {
 const ns = either(true) as number[];
 console.log(ns.length, typeof either(false));
 
-// unknown values can be stored, passed and returned
 function id(x: unknown): unknown {
   return x;
 }

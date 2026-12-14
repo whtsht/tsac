@@ -1,5 +1,3 @@
-// An instance of a derived class passes `as` to its base class, and an instance of the base class does
-// not pass `as` to the derived class
 class Base {
   declare n: number;
   constructor(n: number) {

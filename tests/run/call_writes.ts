@@ -1,5 +1,3 @@
-// A call keeps the narrowings of the properties that the called function, and the functions it can call,
-// do not write
 class Task {
   next: Task | null;
   count: number;
@@ -23,7 +21,6 @@ class Scheduler {
     this.current = first;
     this.steps = 0;
   }
-  // Writes only steps
   step(): void {
     this.steps += 1;
   }
@@ -48,7 +45,6 @@ function clearW(b: Box): void {
   b.w = undefined;
 }
 
-// Mutual recursion that writes only w
 function even(b: Box, n: number): boolean {
   if (n === 0) return true;
   clearW(b);

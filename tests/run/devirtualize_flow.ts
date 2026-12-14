@@ -1,5 +1,3 @@
-// Method calls that the classes flowing into variables, properties and parameters resolve (see
-// src/opt/devirt.ts and tests/unit/devirt_test.ts)
 class Shape {
   area(): number {
     return 0;

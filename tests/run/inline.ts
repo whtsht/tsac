@@ -1,5 +1,3 @@
-// Calls of small functions, which the optimizer expands in place
-
 class Trace {
   s: string;
   constructor() {

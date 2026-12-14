@@ -1,5 +1,3 @@
-// Converting an instance of a class to a string calls the toString method of its class, or gives
-// "[object Object]" (Object.prototype.toString)
 class Plain {}
 
 class Named {
@@ -37,7 +35,6 @@ let s = "s:";
 s += new Named("b");
 console.log(s);
 const c = new Counter();
-// Both operands are evaluated before either is converted
 console.log(c + "/" + c.n);
 const before = c.n;
 const text = "" + c;

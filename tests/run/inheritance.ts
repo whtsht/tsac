@@ -1,6 +1,3 @@
-// Derived classes: inherited properties and methods, overriding methods called through the base class,
-// constructors that call super, and classes without a constructor.
-
 class Animal {
   declare name: string;
   declare legs: number;
@@ -40,13 +37,11 @@ class Dog extends Animal {
   }
 }
 
-// Inherits the constructor of Dog
 class Puppy extends Dog {
   override sound(): string {
     return "yip";
   }
 
-  // Declares fewer parameters than the overridden method
   override describe(times: number): string {
     return "puppy " + this.name + " " + times + " " + this.tricks.length;
   }
@@ -84,7 +79,6 @@ const animals: Animal[] = [
 ];
 for (const a of animals) console.log("animal", a.describe(2, "!"), a.walk(), a.legs);
 
-// A value of a derived class is assignable to the base class
 const a: Animal = puppy;
 let d: Dog = dog;
 d = puppy;
@@ -94,7 +88,6 @@ function loudest(x: Animal): string {
 }
 console.log("loudest", loudest(dog), loudest(puppy));
 
-// A base class without a constructor or properties
 class Counter {
   bump(n: number): number {
     return n + this.step();
@@ -123,8 +116,6 @@ let total = 0;
 for (const c of counters) total = c.bump(total);
 console.log(total);
 
-// The constructor of a base class calls a method that a derived class overrides; the derived class
-// has no properties that the method could read before they are assigned
 class Base {
   declare log: string[];
   constructor() {
@@ -142,7 +133,6 @@ class Derived extends Base {
 }
 console.log("init", new Base().log.join(), new Derived().log.join());
 
-// Arguments of super are evaluated before the constructor of the base class runs
 class Point {
   declare x: number;
   declare y: number;
@@ -166,8 +156,6 @@ class Point3 extends Point {
 const p = new Point3(1, 2, 3);
 console.log(p.x + p.y + p.z);
 
-// A union of a class and a class derived from it is the base class (tsc's subtype reduction), so an
-// array literal of both is an array of the base class
 function count(xs: Animal[]): number {
   return xs.length;
 }

@@ -1,4 +1,3 @@
-// runCommand: exit codes, signals, decoding of the output, stdin, arguments
 import { print, runCommand } from "../../../src/sys.ts";
 
 function show(cmd: string, args: string[]): void {

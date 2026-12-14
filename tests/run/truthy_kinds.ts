@@ -1,4 +1,3 @@
-// ToBoolean of tagged values whose types allow only some tags; the generated test looks only for those.
 class Box {
   n: number;
   constructor(n: number) {
@@ -44,7 +43,6 @@ console.log("fn", fnOrNum(() => 0), fnOrNum(0), fnOrNum(1));
 console.log("map", mapOrStr(new Map<string, number>()), mapOrStr(""), mapOrStr("k"), mapOrStr(undefined));
 console.log("none", nothing(null), nothing(undefined));
 
-// The left operand of && and || decides the value
 const flags: (boolean | undefined)[] = [true, undefined, false];
 const nums: (number | undefined)[] = [5, 0, undefined];
 const both = flags[0] && flags[2];

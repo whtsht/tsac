@@ -1,4 +1,3 @@
-// Math.sin and Math.cos, at values whose results every correctly rounded implementation prints the same
 console.log(Math.sin(0), Math.cos(0));
 console.log(Math.sin(-0), Math.cos(-0));
 console.log(Math.sin(0 / 0), Math.cos(1 / 0));

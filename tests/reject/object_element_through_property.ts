@@ -1,5 +1,4 @@
 // error: Operator '+' cannot be applied to types 'number | undefined' and 'number'.
-// reset(h) replaces h.items. tsc keeps the narrowing of h.items[0] after the call; tsac discards it
 type Holder = { items: number[] };
 function reset(h: Holder): void {
   h.items = [];

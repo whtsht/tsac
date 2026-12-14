@@ -1,6 +1,3 @@
-// Arrays whose element types are a pointer type with undefined or null, which store their elements as
-// nullable pointers. Holes, undefined and null stay distinct where JavaScript distinguishes them.
-
 class Node {
   name: string;
   constructor(name: string) {
@@ -31,7 +28,6 @@ piles.forEach((p) => {
 });
 console.log("forEach calls", calls);
 
-// Numbers that are not array indices name properties
 piles[-1] = new Node("minus");
 piles[0.5] = null;
 console.log(piles.length, show(piles[-1]), show(piles[0.5]), show(piles[1.5]));
@@ -61,7 +57,6 @@ fns[1] = () => 42;
 const f = fns[1];
 console.log(fns[0] === undefined, f === undefined ? -1 : f());
 
-// A read of an array of objects is undefined past the end
 const bodies: Node[] = [new Node("x"), new Node("y")];
 let seen = "";
 for (let i = 0; i < 3; i += 1) {

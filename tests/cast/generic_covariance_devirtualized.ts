@@ -1,5 +1,3 @@
-// A method call on a value of type Box<Animal> that holds a Box<Dog> runs the method of Box<Dog>, which
-// checks its argument, also when instances of Box<Animal> are created
 class Animal {}
 class Dog extends Animal {}
 class Cat extends Animal {}

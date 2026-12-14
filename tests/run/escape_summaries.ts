@@ -1,8 +1,3 @@
-// Values passed to functions that are not inlined. A function that only reads the properties of a
-// parameter lets the caller keep the argument in its frame; one that stores, returns or passes on the
-// parameter does not. Each function creates a function value, so that it is not inlined. Values that
-// were wrongly kept in a frame would be overwritten by the next iteration of the loop.
-
 class Box {
   v: number;
   constructor(v: number) {
@@ -36,7 +31,6 @@ function forward(b: Box): number {
   const zero = (): number => 0;
   return store(b) + zero();
 }
-// Recursion that only reads, and recursion that stores at the end
 function depthRead(b: Box, n: number): number {
   const zero = (): number => 0;
   return n === 0 ? b.v + zero() : depthRead(b, n - 1);
@@ -46,7 +40,6 @@ function depthStore(b: Box, n: number): number {
   return n === 0 ? store(b) + zero() : depthStore(b, n - 1);
 }
 
-// A virtual call lets the argument escape when one method of the slot stores it
 class Sink {
   take(b: Box): number {
     const zero = (): number => 0;
@@ -62,7 +55,6 @@ class KeepingSink extends Sink {
 }
 const sinks: Sink[] = [new Sink(), new KeepingSink()];
 
-// A constructor that is not inlined and stores the new instance
 const nodes: Node[] = [];
 class Node {
   v: number;

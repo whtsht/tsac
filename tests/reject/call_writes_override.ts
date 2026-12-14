@@ -1,5 +1,4 @@
 // error: Operator '+' cannot be applied to types 'number | undefined' and 'number'.
-// read() of Base writes nothing, but the call b.read() can run read() of Derived, which writes p
 class Base {
   p: number | undefined;
   constructor() {

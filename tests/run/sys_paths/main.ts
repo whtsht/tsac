@@ -1,4 +1,3 @@
-// currentDirectory, dirOfModule, args and printErr
 import { args, currentDirectory, dirOfModule, print, printErr } from "../../../src/sys.ts";
 
 print(currentDirectory());

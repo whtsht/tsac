@@ -1,4 +1,3 @@
-// undefined, T | undefined, equality with undefined and the ?? operator.
 function find(a: number[], x: number): number | undefined {
   let i = 0;
   for (const v of a) {
@@ -23,7 +22,6 @@ const a = [10, 20, 30];
 console.log(find(a, 20), find(a, 5), firstWord(""), firstWord("w"), maybe(true), maybe(false));
 console.log("show", show(find(a, 30)), show(undefined), show(-0));
 
-// Narrowing by equality and by assignment
 let n: number | undefined = undefined;
 console.log(n, n === undefined, n !== undefined);
 n = 5;
@@ -36,7 +34,6 @@ if (s !== undefined) console.log(s.length, s.charCodeAt(0));
 s = firstWord("");
 console.log("concat", "[" + s + "]", s + "!", 1 + "" + s);
 
-// ?? evaluates the right operand only when the left operand is undefined
 function side(label: string, v: number): number {
   console.log("side", label);
   return v;
@@ -57,7 +54,6 @@ let m: number | undefined = undefined;
 m ?? (m = 3);
 console.log(m * 2);
 
-// Arrays with union element types
 const holes: (number | undefined)[] = [1, undefined, 3];
 holes.push(undefined);
 holes.push(-0);
@@ -72,7 +68,6 @@ for (const x of mixed) console.log("mixed", x, x === "two", x === 1);
 const nested: (string[] | undefined)[] = [["a"], undefined];
 for (const x of nested) console.log(x === undefined);
 
-// Comparisons between a tagged value and an unboxed value
 function pick(i: number): number | string | undefined {
   if (i === 0) return "x";
   if (i === 1) return 7;
@@ -84,7 +79,6 @@ const z = -0;
 const zb: number | undefined = z;
 console.log(zb, "" + zb, zb === 0);
 
-// The right operand of ?? takes the left operand's type as its contextual type
 function lengthOf(a: number[] | undefined): number {
   const b = a ?? [];
   let c = a ?? [];

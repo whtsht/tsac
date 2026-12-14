@@ -1,6 +1,3 @@
-// Arrow functions: parameter and return types from the expected function type, inferred return types,
-// function values passed, returned and stored, captured variables, and nested arrow functions
-
 function apply(f: (x: number) => number, v: number): number {
   return f(v);
 }
@@ -14,12 +11,10 @@ function makeAdder(n: number): (x: number) => number {
   return (x) => x + n + m;
 }
 
-// k is captured through two arrow functions
 function curry(k: number): (a: number) => (b: number) => number {
   return (a) => (b) => a * 100 + b * 10 + k;
 }
 
-// The narrowing of k where the function is created applies in its body
 function describe(k: string | undefined): string {
   if (k === undefined) return "none";
   const f = () => k.length;
@@ -33,7 +28,6 @@ class Counter {
     this.n = 0;
     this.step = step;
   }
-  // `this` is captured
   incrementer(): () => number {
     return () => {
       this.n += this.step;
@@ -59,20 +53,17 @@ const inc = c.incrementer();
 inc();
 console.log(inc(), c.n);
 
-// Each iteration has its own x, which the function value keeps
 const fs: (() => number)[] = [];
 for (const x of [1, 2, 3]) fs.push(() => x * x);
 let sum = 0;
 for (const f of fs) sum += f();
 console.log(sum);
 
-// Literal types are widened in an inferred return type
 const one = () => 1;
 let n = one();
 n += 1;
 console.log(n);
 
-// A function type in a union
 let maybe: ((x: number) => number) | undefined = undefined;
 if (sum > 0) maybe = add3;
 if (maybe !== undefined) console.log(maybe(0));

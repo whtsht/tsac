@@ -1,6 +1,4 @@
 // error: Operator '+' cannot be applied to types 'number | undefined' and 'number'.
-// drop(a) removes a[0]. tsc keeps the narrowing of a[0] after the call; tsac discards it, so a[0]
-// has type number | undefined
 function drop(b: number[]): void {
   b.pop();
 }

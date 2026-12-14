@@ -1,4 +1,3 @@
-// The global Infinity is the IEEE 754 positive infinity, and arithmetic on it follows IEEE 754.
 const inf = Infinity;
 const negInf = -Infinity;
 console.log(inf, negInf, Infinity + 1, Infinity - Infinity, Infinity * 0, 1 / Infinity, -1 / Infinity);

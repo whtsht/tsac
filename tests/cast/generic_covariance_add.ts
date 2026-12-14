@@ -1,5 +1,3 @@
-// Adding an instance of another class through an instance for a base class throws a TypeError, since the
-// instance for Dog would then hold an element that is not a Dog
 class Animal {}
 class Dog extends Animal {}
 class Cat extends Animal {}

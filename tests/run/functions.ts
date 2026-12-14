@@ -1,4 +1,3 @@
-// Recursion, mutual recursion, void functions and calls before declaration.
 console.log(fib(20), isEven(10), isEven(7));
 
 function fib(n: number): number {

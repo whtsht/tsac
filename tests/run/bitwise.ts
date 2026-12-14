@@ -1,5 +1,3 @@
-// Bitwise operators convert their operands with ToInt32 or ToUint32. NaN and the infinities become 0,
-// and other values are truncated toward zero and reduced modulo 2^32. Shift counts are taken modulo 32.
 const values: number[] = [
   0,
   -0,

@@ -1,7 +1,3 @@
-// String.prototype.slice, charAt, startsWith, includes, indexOf and repeat, String.fromCharCode and
-// Array.prototype.join on arrays of strings, with the conversions of their positions (negative,
-// fractional, NaN and infinite values) and the evaluation order of their arguments.
-
 function nan(): number {
   return 0 / 0;
 }

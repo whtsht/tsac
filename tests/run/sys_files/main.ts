@@ -1,4 +1,3 @@
-// readTextFile and writeTextFile: UTF-8 decoding with U+FFFD, the byte order mark, failures
 import { print, readTextFile, writeTextFile } from "../../../src/sys.ts";
 
 function codes(s: string | undefined): string {

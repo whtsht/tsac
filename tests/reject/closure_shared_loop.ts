@@ -1,5 +1,4 @@
 // error: Object is possibly 'null'.
-// From the second iteration on, g is the function created at the end of the previous one
 function f(): number {
   let x: string | null = "a";
   let g: () => void = () => {};

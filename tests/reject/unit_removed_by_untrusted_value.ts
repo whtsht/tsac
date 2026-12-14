@@ -1,6 +1,4 @@
 // error: Type 'number | "b"' is not assignable to type 'number'.
-// setA(b) sets b.k to "a". tsc keeps b.k: "b" after the call, so x !== b.k would remove "b" from x;
-// tsac discards that narrowing, so x keeps its type
 interface Box {
   k: "a" | "b";
 }

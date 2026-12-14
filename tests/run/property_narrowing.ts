@@ -1,5 +1,3 @@
-// Narrowed properties and elements below properties are read while no call to a user-defined
-// function and no write to a property with the same name has happened since the narrowing
 interface Leaf {
   v: number;
 }

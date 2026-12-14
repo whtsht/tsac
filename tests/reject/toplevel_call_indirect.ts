@@ -1,5 +1,4 @@
 // error: 'g' can read 'x' before its declaration has run
-// g reads x through f
 function f(): number {
   return x;
 }

@@ -1,5 +1,3 @@
-// String literals, concatenation with ToString, comparison, length and charCodeAt.
-
 function greet(name: string): string {
   return "Hello, " + name + "!";
 }

@@ -12,7 +12,6 @@ function tyParams(ps: TypeParam[]): string {
   return "<" + ps.map((p) => p.name + (p.constraint ? " extends " + ty(p.constraint) : "")).join(",") + ">";
 }
 
-// Converts the syntax tree to an S-expression string for comparison
 function ty(t: TypeNode): string {
   if (t.kind === "TPrim") return t.name;
   if (t.kind === "TArray") return ty(t.elem) + "[]";
@@ -246,7 +245,6 @@ Deno.test("statements", () => {
 Deno.test("code relying on automatic semicolon insertion is rejected", () => {
   assertEquals(rejects("let x = 1\nlet y = 2;"), true);
   assertEquals(rejects("function f(): number { return\n1; }"), true);
-  // JavaScript parses a\n++b as `a; ++b;`. tsac rejects it because `;` is missing after `a`
   assertEquals(rejects("a\n++b;"), true);
 });
 

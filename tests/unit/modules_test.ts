@@ -14,7 +14,6 @@ Deno.test("module specifiers resolve against the directory of the importing file
 });
 
 Deno.test("file paths are percent-encoded as the paths of Deno's module URLs", () => {
-  // Expected values measured with Deno 2.9.8 (new URL(".", import.meta.url).pathname)
   assertEquals(
     urlPath("/m/x !\"#$%&'()*+,-.:;<=>?@[\\]^_`{|}~\u0001\u007fé/"),
     "/m/x%20!%22%23$%25&'()*+,-.:;%3C=%3E%3F@[%5C]^_%60%7B|%7D~%01%7F%C3%A9/",

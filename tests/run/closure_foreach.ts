@@ -1,6 +1,3 @@
-// Array.prototype.forEach: the callback gets the element, the index and the array; holes and indices at or
-// beyond the current length are skipped, and elements added during the iteration are not visited
-
 const xs: number[] = [10, 20, 30];
 xs.forEach((v, i, a) => {
   console.log("visit", i, v, a.length);
@@ -14,14 +11,12 @@ holes.forEach((s, i) => {
   console.log("slot", i, s === undefined ? "undefined" : s);
 });
 
-// Shortening the array during the iteration
 const ys: (number | undefined)[] = [1, 2, 3, 4];
 ys.forEach((v, i) => {
   console.log("y", i, v === undefined ? -1 : v);
   if (i === 1) ys.length = 2;
 });
 
-// A function value with fewer parameters and a return value, which forEach discards
 function square(v: number): number {
   return v * v;
 }

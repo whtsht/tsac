@@ -1,4 +1,3 @@
-// Boolean operators and comparisons, including narrowing that tsc accepts.
 function ops(t: boolean, f: boolean): void {
   console.log(t && f, t || f, !t, !f, t === f, t !== f);
 }

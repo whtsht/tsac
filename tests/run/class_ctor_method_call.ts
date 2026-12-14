@@ -1,6 +1,3 @@
-// A constructor may call, before every property is assigned, a method on `this` that uses `this` only to
-// assign properties and that no derived class overrides
-
 class Flags {
   declare a: boolean;
   declare b: boolean;
@@ -20,7 +17,6 @@ class Flags {
   }
 }
 
-// The methods are inherited, and the calls come before name is assigned
 class Task extends Flags {
   declare name: string;
   declare items: number[];
@@ -31,7 +27,6 @@ class Task extends Flags {
     this.items = this.makeItems(3);
     this.name = name;
   }
-  // The method does not use `this`; the arrow function assigns a captured variable
   makeItems(n: number): number[] {
     const out: number[] = [];
     let total = 0;

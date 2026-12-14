@@ -1,4 +1,3 @@
-// A void function may return the result of a void call
 const log: string[] = [];
 
 function add(s: string): void {

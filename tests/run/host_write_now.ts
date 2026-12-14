@@ -1,6 +1,3 @@
-// The intrinsic functions write (no newline, in order with console.log, lone surrogates as U+FFFD)
-// and nowMicros (a clock that does not go back)
-
 // @tsac-intrinsic
 function write(text: string): void {
   Deno.stdout.writeSync(new TextEncoder().encode(text));

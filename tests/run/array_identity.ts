@@ -1,4 +1,3 @@
-// === and !== on arrays compare references: two arrays with the same elements are different values.
 const a = [1, 2];
 const b = a;
 const c = [1, 2];
@@ -11,7 +10,6 @@ console.log(empty === empty2);
 b.push(3);
 console.log(a === b, a.length);
 
-// Comparing with a union narrows the union to the array type
 const found: number[] | undefined = nested.length > 1 ? c : undefined;
 if (found === c) console.log(found.length);
 function pick(n: number): number[] | string | undefined {

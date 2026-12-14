@@ -1,5 +1,3 @@
-// Array.prototype.includes, pop, concat, slice and fill
-
 function show(a: number[]): string {
   let s = "[";
   for (const x of a) s += (s === "[" ? "" : ",") + x;
@@ -13,7 +11,6 @@ function showStr(a: string[]): string {
 const nan = 0 / 0;
 const inf = 1 / 0;
 
-// includes compares with SameValueZero: NaN is found, and +0 and -0 are equal
 const nums = [1, 2, nan, -0];
 console.log(nums.includes(2), nums.includes(3), nums.includes(nan), nums.includes(0), nums.includes(-0));
 const empty: number[] = [];
@@ -24,10 +21,8 @@ type Kind = "x" | "y";
 const kinds: Kind[] = ["x"];
 const k: Kind = "x";
 console.log(kinds.includes(k), kinds.includes("y"));
-// The search string is compared by contents, not by identity
 console.log(words.includes("a" + "b"));
 
-// pop returns the removed element, or undefined for an empty array
 const stack = [1, 2, 3];
 console.log(stack.pop(), stack.length, stack.pop(), stack.pop(), stack.pop(), stack.length);
 const flags = [true, false];
@@ -48,13 +43,11 @@ console.log(holes.pop(), holes.pop(), holes.length);
 const nested = [[1], [2, 3]];
 const inner = nested.pop();
 console.log("-", inner === undefined ? "none" : show(inner), nested.length);
-// A push after a pop stores the new element where the removed one was
 const reuse = [1, 2];
 const removed = reuse.pop();
 reuse.push(7);
 console.log(removed, show(reuse));
 
-// concat returns a new array; the receiver and the argument are not changed
 const left = [1, 2];
 const right = [3];
 const both = left.concat(right);
@@ -68,7 +61,6 @@ console.log(objs.length, objs[1] === undefined ? 0 : objs[1].x);
 const flagsBoth = [true].concat([false, true]);
 console.log(flagsBoth.length, flagsBoth[2]);
 
-// slice counts negative positions from the end and clamps positions to the length
 const xs = [10, 20, 30, 40, 50];
 console.log(
   "-",
@@ -91,7 +83,6 @@ copy.push(60);
 console.log(copy.length, xs.length);
 console.log("-", showStr(words.slice(0, 1)), words.slice(1).length);
 
-// Arguments are evaluated after the receiver, from left to right
 const trace = { log: "" };
 function arr(tag: string, a: number[]): number[] {
   trace.log += tag;
@@ -107,11 +98,9 @@ console.log(
   show(arr("a", [1]).concat(arr("b", [2]))),
 );
 console.log(arr("i", xs).includes(num("v", 20)), trace.log);
-// The argument of concat is evaluated before the receiver's elements are copied
 const grow = [1];
 console.log("-", show(grow.concat(grow.slice(0, grow.push(2)))), show(grow));
 
-// fill stores the value in each representation of the elements, counting negative positions from the end
 const bools = [false, false, false, false];
 bools.fill(true, 1, -1);
 console.log(bools[0], bools[1], bools[2], bools[3]);

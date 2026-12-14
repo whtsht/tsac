@@ -1,6 +1,4 @@
 // error: Property 'w' does not exist on type 'T'.
-// setA(b) sets b.k to "a". tsc keeps b.k: "b" after the call, so t.k === b.k would select the member
-// of "b"; tsac discards that narrowing, so t keeps both members
 type T = { k: "a"; v: number } | { k: "b"; w: string };
 interface Box {
   k: "a" | "b";

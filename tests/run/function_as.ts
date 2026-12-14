@@ -1,4 +1,3 @@
-// `as` removes the members other than the function type from a union that has that function type
 type Compare = (a: number, b: number) => boolean;
 
 function pick(b: boolean): Compare | null {

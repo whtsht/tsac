@@ -1,5 +1,3 @@
-// A type whose members other than undefined and null are strings, arrays, objects, Maps or functions of
-// one kind is stored as a pointer, with undefined and null as two special pointer values.
 class Item {
   n: number;
   next: Item | null;
@@ -10,7 +8,6 @@ class Item {
 }
 
 class Slot {
-  // A property that the constructor does not assign reads as undefined
   item: Item | undefined;
   label: string | null;
   constructor() {
@@ -50,13 +47,11 @@ function describe(x: Item | null | undefined): string {
 }
 console.log("describe", describe(undefined), describe(null), describe(list));
 
-// Truthiness: the empty string is falsy
 function truthy(s: string | null | undefined): string {
   return s ? "yes" : "no";
 }
 console.log("truthy", truthy(""), truthy("a"), truthy(null), truthy(undefined));
 
-// Equality of strings compares contents; equality of objects compares identity
 function sameText(a: string | undefined, b: string | undefined): boolean {
   return a === b;
 }
@@ -75,7 +70,6 @@ console.log("eq", mixed("q", "q"), mixed(null, undefined), mixed(null, "null"));
 const other: Item | null = list.next;
 console.log("eq", other === list, list === list, other !== null && other === list.next);
 
-// A comparison with a constant whose type is null or undefined tests for that value
 const NOTHING = null;
 const MISSING = undefined;
 function isNothing(x: Item | null): boolean {
@@ -93,7 +87,6 @@ console.log(
   isMissing(list),
 );
 
-// ?? and ||
 function orDefault(s: string | undefined): string {
   return s ?? "default";
 }
@@ -103,7 +96,6 @@ function firstItem(a: Item | null, b: Item): Item {
 }
 console.log("||", firstItem(null, list).n, firstItem(other, list).n);
 
-// typeof, conversion to a string and console.log
 function kind(x: Item[] | null | undefined): string {
   return typeof x;
 }
@@ -112,7 +104,6 @@ const maybe: string | null = null;
 const text: string | undefined = "t";
 console.log("str", "s " + maybe + " " + text, maybe, text);
 
-// Conversion from and to a union whose values are tagged
 function widen(x: Item | null): Item | number | null {
   return x;
 }
@@ -126,11 +117,9 @@ console.log("widen", back === list, narrow(widen(null)) === null, narrow(7) === 
 const anything: unknown = slot.item;
 console.log("unknown", (anything as Item).n, typeof anything);
 
-// `as` checks the value as a tagged value
 const asItem = other as Item;
 console.log("as", asItem.n);
 
-// Map values and array elements are stored as tagged values
 const byName = new Map<string, Item | null>();
 byName.set("a", list);
 byName.set("b", null);
@@ -145,7 +134,6 @@ items.forEach((it: Item | undefined, i: number) => {
 const first = items[0];
 if (first !== undefined) console.log("index", first.n);
 
-// Captured variables and optional parameters
 function counter(start: Item | undefined): () => number {
   return () => start === undefined ? -1 : start.n;
 }
@@ -155,7 +143,6 @@ function opt(x?: string): string {
 }
 console.log("optional", opt(), opt("s"));
 
-// Functions and Maps
 let callback: (() => string) | null = null;
 console.log("fn", callback === null);
 callback = () => "called";
@@ -166,8 +153,6 @@ table = new Map<string, number>();
 table.set("x", 1);
 if (table !== undefined) console.log("map", table.size);
 
-// A property that one member of a union of object types stores as a tagged value and another as a
-// nullable pointer is read as a tagged value
 type Lit = { k: "num"; lit: number | undefined } | { k: "str"; lit: string | undefined } | {
   k: "item";
   lit: Item | null;

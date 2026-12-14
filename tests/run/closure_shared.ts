@@ -1,7 +1,3 @@
-// Arrow functions that capture variables assigned after their declaration: the function that declares
-// a variable and the function values read and write the same variable, and each run of a declaration
-// creates a new variable
-
 function sum(xs: number[]): number {
   let total = 0;
   xs.forEach((x) => {
@@ -11,7 +7,6 @@ function sum(xs: number[]): number {
 }
 console.log("sum", sum([1, 2, 3]));
 
-// Each call creates a new n
 function counter(): () => number {
   let n = 0;
   return () => {
@@ -23,7 +18,6 @@ const c1 = counter();
 const c2 = counter();
 console.log("counter", c1(), c1(), c2(), c1());
 
-// The function value reads the value assigned after it was created
 function late(): number {
   let n = 1;
   const g = () => n;
@@ -42,7 +36,6 @@ function param(n: number): () => number {
 }
 console.log("param", param(1)());
 
-// Each iteration runs the declaration of y again
 function perIteration(): string {
   const fs: (() => number)[] = [];
   for (const x of [1, 2, 3]) {
@@ -63,7 +56,6 @@ function perIteration(): string {
 }
 console.log("perIteration" + perIteration());
 
-// A for-of `let` variable is also created for each iteration
 function forOfLet(): number {
   const fs: (() => number)[] = [];
   for (let x of [1, 2]) {
@@ -76,7 +68,6 @@ function forOfLet(): number {
 }
 console.log("forOfLet", forOfLet());
 
-// inner reaches s through outer
 function nested(): string {
   let s = "a";
   const outer = (): void => {
@@ -92,7 +83,6 @@ function nested(): string {
 }
 console.log("nested", nested());
 
-// A parameter of an arrow function that a nested arrow function assigns
 function arrowParam(): number {
   const f = (k: number): number => {
     const g = (): void => {
@@ -121,7 +111,6 @@ interface Point {
   y: number;
 }
 
-// The cells of arrays and objects keep their values alive across collections
 function pointers(): string {
   let p: Point = { x: 1, y: 2 };
   let xs: string[] = [];
@@ -170,7 +159,6 @@ function inSwitch(k: number): number {
 }
 console.log("switch", inSwitch(1));
 
-// A top-level variable that an arrow function in the top-level code assigns
 let top = 0;
 const bump = (): void => {
   top += 5;

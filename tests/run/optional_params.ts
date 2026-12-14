@@ -1,4 +1,3 @@
-// An omitted optional parameter is undefined; passing undefined explicitly is the same
 function greet(name: string, greeting?: string): string {
   return (greeting ?? "Hello") + ", " + name;
 }

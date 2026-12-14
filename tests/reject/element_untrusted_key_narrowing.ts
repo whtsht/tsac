@@ -1,6 +1,4 @@
 // error: Operator '*' cannot be applied to types 'number | string | undefined' and 'number'.
-// bump(b) sets b.n to 1, so i is 1 and the typeof check narrows a[1]. tsc keeps b.n: 0 after the call
-// and would narrow a[0]; tsac discards that narrowing, so i has type number and the check narrows a[i]
 interface Box {
   n: number;
 }

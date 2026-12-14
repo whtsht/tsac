@@ -1,6 +1,4 @@
 // error: Type 'number | undefined' is not assignable to type 'number'.
-// clear(b) sets b.p to undefined. tsc keeps b.p: number after the call, so x === b.p would narrow x to
-// number; tsac discards that narrowing, so x keeps its type
 interface Box {
   p: number | undefined;
 }

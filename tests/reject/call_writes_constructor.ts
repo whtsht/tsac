@@ -1,5 +1,4 @@
 // error: Operator '+' cannot be applied to types 'number | undefined' and 'number'.
-// The constructor of Clearer writes p of its argument
 interface Box {
   p: number | undefined;
 }

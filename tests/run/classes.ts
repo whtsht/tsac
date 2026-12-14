@@ -1,4 +1,3 @@
-// Classes without inheritance: properties, a constructor, methods and `this`
 class Point {
   declare x: number;
   y: number;
@@ -32,7 +31,6 @@ console.log(q.x, q.y, typeof q, q === p, q === q);
 p.y = 100;
 console.log(p.y);
 
-// A class whose property refers to the class itself
 class Node {
   declare val: number;
   declare next: Node | null;
@@ -62,7 +60,6 @@ function makeList(n: number): Node | null {
 const list = makeList(5);
 console.log((list as Node).length(), list === null);
 
-// A class without a constructor or properties, and a property whose type accepts undefined
 class Counter {
   count: number;
   label: string | undefined;
@@ -88,7 +85,6 @@ const c = new Counter();
 c.bump();
 console.log(c.count, c.label, new Empty().hello());
 
-// Instances in arrays and in values of type unknown
 const points: Point[] = [new Point(1, 2), new Point(3, 4)];
 let sum = 0;
 for (const pt of points) sum += pt.x + pt.y;
@@ -101,8 +97,6 @@ function first(xs: unknown[]): unknown {
 const u = first([new Point(7, 8)]);
 console.log((u as Point).y);
 
-// Properties assigned on every path, a property read before its assignment when its type accepts
-// undefined, and `this` passed on once every property is assigned
 class Pair {
   declare a: number;
   declare b: string;

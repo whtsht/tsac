@@ -1,5 +1,4 @@
 // error: types 'true' and 'false' have no overlap
-// An assignment used as a condition narrows the assigned variable by truthiness
 function next(): boolean {
   return true;
 }

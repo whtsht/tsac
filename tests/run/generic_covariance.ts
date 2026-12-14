@@ -1,5 +1,3 @@
-// An instance of a generic class for a derived class is used where an instance for its base class is
-// expected; reads and checked writes through it see the elements of the derived class
 class Animal {
   name(): string {
     return "animal";

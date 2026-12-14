@@ -1,5 +1,3 @@
-// The body of a generic function is checked with its type parameters standing for every type argument.
-// This program does not call them, so only the generic bodies are checked.
 interface CustomHash {
   customHash(): number;
 }

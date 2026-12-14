@@ -1,6 +1,3 @@
-// Static methods: calls through the class name, inheritance by derived classes, hiding, and calls from
-// instance methods, constructors and other static methods
-
 class Vec {
   declare x: number;
   declare y: number;
@@ -43,7 +40,6 @@ class Vec3 extends Vec {
     this.z = z;
   }
 
-  // Hides Vec.kind; static methods are not called through an instance, so Vec.kind still gives "vec"
   static override kind(): string {
     return "vec3";
   }
@@ -56,10 +52,8 @@ class Vec3 extends Vec {
 console.log("vec", Vec.origin().describe(), Vec.of(2).describe(), Vec.of(2, 3).describe());
 console.log(Vec.of(1).plus(Vec.of(2, 5)).describe());
 console.log("kind", Vec3.kind(), Vec.kind(), Vec3.unit().describe(), Vec3.unit().z);
-// A static method is inherited
 console.log("inherited", Vec3.origin().describe(), Vec3.sum(Vec3.unit(), Vec.of(1)).describe());
 
-// A static method named like an instance method
 class Counter {
   declare n: number;
   constructor() {
@@ -76,7 +70,6 @@ class Counter {
 const c = new Counter();
 console.log(c.start(), c.start(), Counter.start());
 
-// Recursion through static methods
 class MathUtil {
   static fib(n: number): number {
     return n < 2 ? n : MathUtil.fib(n - 1) + MathUtil.fib(n - 2);

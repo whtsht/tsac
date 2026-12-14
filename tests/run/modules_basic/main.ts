@@ -1,7 +1,3 @@
-// Imported functions, constants and types; two modules that import each other's functions; functions
-// and types of the same name in different modules; a parameter that shadows an imported name; one
-// module imported through two specifiers.
-
 import { isEven } from "./even.ts";
 import { isOdd } from "./sub/../odd.ts";
 import { area, distance2, who } from "./geometry.ts";

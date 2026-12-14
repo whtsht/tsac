@@ -1,5 +1,4 @@
 // error: declarations directly in a case clause are not supported
-// A declaration in a case clause is in scope in the other clauses, where it may be uninitialized
 function f(x: number): number {
   switch (x) {
     case 1:

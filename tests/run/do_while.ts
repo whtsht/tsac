@@ -1,4 +1,3 @@
-// do-while runs the body before the condition; continue goes to the condition
 let i = 0;
 do {
   i += 1;

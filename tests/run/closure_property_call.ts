@@ -1,5 +1,3 @@
-// Calls of function values stored in properties of class instances and of objects
-
 type Op = (a: number, b: number) => number;
 
 class Calc {

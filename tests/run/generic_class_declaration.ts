@@ -1,5 +1,3 @@
-// The bodies of generic classes are checked with their type parameters standing for every type argument.
-// This program creates no instances, so only the generic bodies are checked.
 interface CustomHash {
   customHash(): number;
 }

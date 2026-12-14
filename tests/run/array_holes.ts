@@ -1,6 +1,3 @@
-// Element assignment, new Array(len), length assignment and fill on arrays whose element type includes
-// undefined. Holes read as undefined. Numbers that are not array indices name properties, which do not
-// change the length.
 const a = new Array<number | undefined>(3);
 console.log(a.length, a[0], a[2], a[3]);
 for (const v of a) console.log("elem", v);
@@ -65,7 +62,6 @@ u[0] = "s";
 u[1] = 3;
 console.log(typeof u[0], typeof u[1], u.length);
 
-// The sieve of Eratosthenes as in the Are We Fast Yet benchmark Sieve
 const primes = new Array<boolean | undefined>(5000);
 primes.fill(true);
 let count = 0;

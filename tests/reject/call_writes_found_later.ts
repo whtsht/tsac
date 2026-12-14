@@ -1,6 +1,4 @@
 // error: Operator '+' cannot be applied to types 'number | undefined' and 'number'.
-// The first pass discards the narrowing of b.w at noop(), so it reports b.w.touch and does not check
-// clearV(b). A later pass checks it and finds that g() writes v.
 class Box {
   v: number | undefined;
   w: Box | undefined;

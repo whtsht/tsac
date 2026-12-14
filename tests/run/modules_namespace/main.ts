@@ -1,6 +1,3 @@
-// A namespace import: calls of the exported functions and reads of the exported constants through it.
-// The module is evaluated before main.ts, as with named imports, and an unused namespace import does
-// not cause its module to be evaluated.
 import * as shapes from "./shapes.ts";
 import * as unused from "./unused.ts";
 

@@ -1,4 +1,3 @@
-// A general intersection of object types
 // error: intersection types are supported only in the form
 
 interface A {

@@ -1,4 +1,3 @@
-// Math.abs, Math.round, Math.max and Math.min with halves, signed zeros, NaN and infinities
 const xs: number[] = [0, -0, 0.5, -0.5, 1.5, -1.5, 2.5, -2.5, 0.49999999999999994, -0.49999999999999994];
 for (const x of xs) {
   console.log(Math.abs(x), Math.round(x), 1 / Math.round(x));

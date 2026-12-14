@@ -1,4 +1,3 @@
-// An uncaught instance of a class ends the program; the message names the class of the instance
 class Failure {
   declare message: string;
   constructor(message: string) {

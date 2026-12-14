@@ -1,5 +1,4 @@
 // error: types '1' and '2' have no overlap
-// tsc inlines five aliased conditions into one another
 let x = 1;
 const c1 = x === 1;
 const c2 = c1;

@@ -1,4 +1,3 @@
-// Static properties are initialized in order where the class is declared, and are inherited
 class Counter {
   declare n: number;
   constructor(n: number) {

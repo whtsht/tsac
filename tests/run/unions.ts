@@ -1,8 +1,3 @@
-// Discriminated unions: literal types, property reads on unions of object types (looked up through
-// the shape), narrowing by a discriminant property with ===, !==, aliased conditions and switch,
-// object literals whose member is selected by a discriminant, recursive unions of anonymous object
-// types, and switch statements (clause groups, fallthrough, default in any position, break, continue,
-// exhaustiveness).
 type Expr =
   | { kind: "num"; value: number }
   | { kind: "neg"; e: Expr }
@@ -51,7 +46,6 @@ function area(s: Shape): number {
   return s.w * s.h;
 }
 function rename(s: Shape, label: string): void {
-  // label has the same type in both members, so it can be written through the union
   s.label = label;
 }
 const shapes: Shape[] = [{ kind: "circle", r: 2, label: "c" }, { label: "r", kind: "rect", w: 3, h: 4 }];
@@ -60,7 +54,6 @@ for (const s of shapes) {
   console.log(s.kind, s.label, area(s));
 }
 
-// Literal types in annotations
 type Dir = "up" | "down" | -1 | 0 | true;
 function code(d: Dir): number {
   switch (d) {
@@ -77,7 +70,6 @@ function code(d: Dir): number {
 }
 console.log(code("up"), code("down"), code(-1), code(0), code(true));
 
-// Fallthrough, default in the middle, break and continue inside a loop
 function classify(n: number): string {
   let out = "";
   switch (n % 4) {
@@ -109,7 +101,6 @@ for (let i = 0; i < 6; i++) {
 }
 console.log(total);
 
-// The case expressions are compared in clause order, also when the default clause comes first
 function pick(s: string): number {
   switch (s) {
     default:
@@ -122,7 +113,6 @@ function pick(s: string): number {
 }
 console.log(pick("a"), pick("b"), pick("c"));
 
-// A switch without a matching case and without a default clause continues after the switch
 function maybe(n: number): number {
   switch (n) {
     case 1:
@@ -132,7 +122,6 @@ function maybe(n: number): number {
 }
 console.log(maybe(1), maybe(2));
 
-// Narrowing in clauses: the default clause excludes the unit types of the cases
 type Token = { t: "num"; v: number } | { t: "op"; op: string } | { t: "end" };
 function describe(k: Token): string {
   switch (k.t) {
@@ -146,7 +135,6 @@ function describe(k: Token): string {
 const tokens: Token[] = [{ t: "num", v: 7 }, { t: "op", op: "+" }, { t: "end" }];
 for (const k of tokens) console.log(describe(k));
 
-// A discriminant read after a call is still the discriminant of the narrowed member
 function touch(k: Token): void {
   if (k.t === "op") k.op = k.op + k.op;
 }
@@ -159,7 +147,6 @@ function afterCall(k: Token): string {
 }
 console.log("after call", afterCall({ t: "op", op: "*" }), afterCall({ t: "end" }));
 
-// A union with a member that is not an object: the property is read after the narrowing
 function size(x: Shape | undefined): number {
   if (x === undefined) return 0;
   if (x.kind === "rect") return x.w;

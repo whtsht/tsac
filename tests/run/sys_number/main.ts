@@ -1,4 +1,3 @@
-// Number(text) through numberFromString: whitespace, the literal forms, rounding and invalid text
 import { numberFromString, numberToString, print, stringFromCharCodes } from "../../../src/sys.ts";
 
 const inputs: string[] = [

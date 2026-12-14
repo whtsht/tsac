@@ -25,28 +25,22 @@ The base revision defaults to the merge base of HEAD and `origin/main`.
 
 Every change: `deno task gate` passes.
 
-| change           | additional gate                                                                                              |
-| ---------------- | ------------------------------------------------------------------------------------------------------------ |
-| refactoring      | `deno task cdiff` reports 0 files                                                                            |
-| performance      | `deno task bench`: geometric mean verdict `faster`; every benchmark reported `slower` is explained in the PR |
-| feature, bug fix | a new test in `tests/run`, `tests/throw`, `tests/cast` or `tests/reject` that fails before the change        |
-
-## Workflow
-
-Tasks come from GitHub issues. An issue with the `idea` label records a problem or a change noticed during
-other work.
+| change           | additional gate                                                                                                 |
+| ---------------- | --------------------------------------------------------------------------------------------------------------- |
+| refactoring      | `deno task cdiff` reports 0 files                                                                               |
+| performance      | `deno task bench`: geometric mean verdict `faster`; every benchmark reported `slower` is explained to the owner |
+| feature, bug fix | a new test in `tests/run`, `tests/throw`, `tests/cast` or `tests/reject` that fails before the change           |
 
 ## Rules
 
 - Base optimizations and design changes on existing language implementations or published work, and name the
-  source in the PR. An approach without a source needs the owner's approval first.
+  source to the owner. An approach without a source needs the owner's approval first.
 - Add no code that the change does not need. Revert an optimization whose gain is within noise.
 - The protected files are `benchmarks/awfy/`, `benchmarks/bench.ts`, `tests/common.ts`, `tests/runner.ts`,
   `tests/selfhost.ts`, `tests/cdiff.ts` and `deno.json`. A change to a protected file, a change to the
-  `// error:` / `// exit:` header of an existing test, and the removal of an existing test stay in a pull
-  request only when the owner approves them.
-- Work on a branch and open a pull request to `main`. Never merge it; the owner merges.
-- Write all text in English: commit messages, PR titles and descriptions, comments and documents.
+  `// error:` / `// exit:` header of an existing test, and the removal of an existing test need the owner's
+  approval.
+- Write all text in English: commit messages, comments and documents.
 - Commit messages: one imperative line that says what the commit does, then a blank line and the
   `Co-Authored-By` line of the Claude model that wrote the commit, with no other body. Make each commit one
   change that the first line describes.

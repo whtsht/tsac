@@ -219,6 +219,16 @@ export function neverMessage(what: string): string {
   return what + " has type 'never' here; tsac does not support using such a value";
 }
 
+export function arityOk(cx: Cx, pos: number, got: number, required: number, max: number): boolean {
+  if (got >= required && got <= max) return true;
+  report(
+    cx,
+    pos,
+    "Expected " + (required === max ? "" + max : required + "-" + max) + " arguments, but got " + got + ".",
+  );
+  return false;
+}
+
 export function failed(r: Checked): boolean {
   return r.ty.length === 0 && r.e.k === "num";
 }

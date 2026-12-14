@@ -11,6 +11,7 @@ import {
   recordRead,
 } from "./call.ts";
 import {
+  arityOk,
   Checked,
   ClassSym,
   Cx,
@@ -849,10 +850,7 @@ export function checkSuperCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): TE
   const init = base === undefined ? undefined : base.init;
   let out: TExpr | undefined = undefined;
   if (init === undefined) {
-    if (e.args.length > 0) {
-      report(cx, e.pos, "Expected 0 arguments, but got " + e.args.length + ".");
-      return undefined;
-    }
+    if (!arityOk(cx, e.pos, e.args.length, 0, 0)) return undefined;
   } else {
     const args = checkCallArgs(cx, e.args, e.pos, env, init.params.slice(1), init.required - 1);
     if (args === undefined) return undefined;
@@ -1034,10 +1032,7 @@ export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, generic: ClassS
     recordCall(cx, ctor, e.pos);
     invalidateCall(cx, env, ctor);
   } else if (ctor === undefined) {
-    if (e.args.length > 0) {
-      report(cx, e.pos, "Expected 0 arguments, but got " + e.args.length + ".");
-      return errorResult();
-    }
+    if (!arityOk(cx, e.pos, e.args.length, 0, 0)) return errorResult();
   } else {
     const checked = checkCallArgs(cx, e.args, e.pos, env, ctor.params.slice(1), ctor.required - 1);
     if (checked === undefined) return errorResult();

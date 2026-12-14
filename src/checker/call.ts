@@ -33,6 +33,7 @@ import {
   widen,
 } from "../types.ts";
 import {
+  arityOk,
   Binding,
   Checked,
   ClassSym,
@@ -108,10 +109,7 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     const mathFn = mathFunction(callee.name);
     if (mathFn !== undefined) {
       const variadic = mathFn === "max" || mathFn === "min";
-      if (!variadic && e.args.length !== 1) {
-        report(cx, e.pos, "Expected 1 arguments, but got " + e.args.length + ".");
-        return errorResult();
-      }
+      if (!variadic && !arityOk(cx, e.pos, e.args.length, 1, 1)) return errorResult();
       const args: TExpr[] = [];
       for (const a of e.args) {
         const r = checkExpr(cx, a, env, false);
@@ -124,14 +122,7 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
   if (
     callee.kind === "Member" && isBuiltinObject(cx, callee.object, "String") && callee.name === "fromCharCode"
   ) {
-    if (e.args.length !== 1) {
-      report(
-        cx,
-        e.pos,
-        "String.fromCharCode is only supported with exactly one argument (got " + e.args.length + ")",
-      );
-      return errorResult();
-    }
+    if (onlyArg(cx, e, "String.fromCharCode") === undefined) return errorResult();
     const args = checkArgs(cx, e, env, undefined, [NUMBER], 1, []);
     if (args === undefined) return errorResult();
     return strFnResult("fromCharCode", args);
@@ -194,12 +185,7 @@ export function inferCall(
   params: VarSym[],
   required: number,
 ): { args: TExpr[]; map: Map<number, Type> } | undefined {
-  if (argExprs.length < required || argExprs.length > params.length) {
-    const n = params.length;
-    const expected = required === n ? "" + n : required + "-" + n;
-    report(cx, pos, "Expected " + expected + " arguments, but got " + argExprs.length + ".");
-    return undefined;
-  }
+  if (!arityOk(cx, pos, argExprs.length, required, params.length)) return undefined;
   const checked: (Checked | undefined)[] = [];
   for (let i = 0; i < argExprs.length; i++) {
     const a = argExprs[i];
@@ -378,12 +364,7 @@ export function checkCallArgs(
   params: VarSym[],
   required: number,
 ): TExpr[] | undefined {
-  if (argExprs.length < required || argExprs.length > params.length) {
-    const n = params.length;
-    const expected = required === n ? "" + n : required + "-" + n;
-    report(cx, pos, "Expected " + expected + " arguments, but got " + argExprs.length + ".");
-    return undefined;
-  }
+  if (!arityOk(cx, pos, argExprs.length, required, params.length)) return undefined;
   const args: TExpr[] = [];
   let i = 0;
   for (const a of argExprs) {
@@ -422,10 +403,7 @@ function checkClassMethodCall(
 ): Checked {
   const fn = findMethod(cls, callee.name);
   if (fn === undefined && callee.name === "toString") {
-    if (e.args.length > 0) {
-      report(cx, e.pos, "Expected 0 arguments, but got " + e.args.length + ".");
-      return errorResult();
-    }
+    if (!arityOk(cx, e.pos, e.args.length, 0, 0)) return errorResult();
     for (const f of toStringsOf(cx, obj.ty)) {
       recordCall(cx, f, e.pos);
       invalidateCall(cx, env, f);
@@ -535,11 +513,7 @@ function checkArgs(
   required: number,
   defaults: TExpr[],
 ): TExpr[] | undefined {
-  if (e.args.length < required || e.args.length > params.length) {
-    const expected = required === params.length ? "" + required : required + "-" + params.length;
-    report(cx, e.pos, "Expected " + expected + " arguments, but got " + e.args.length + ".");
-    return undefined;
-  }
+  if (!arityOk(cx, e.pos, e.args.length, required, params.length)) return undefined;
   const out: TExpr[] = receiver === undefined ? [] : [receiver];
   let i = 0;
   for (const a of e.args) {
@@ -651,10 +625,7 @@ function checkArrayMethod(
   }
   if (name === "fill") {
     const first = e.args[0];
-    if (first === undefined || e.args.length > 3) {
-      report(cx, e.pos, "Expected 1-3 arguments, but got " + e.args.length + ".");
-      return errorResult();
-    }
+    if (!arityOk(cx, e.pos, e.args.length, 1, 3) || first === undefined) return errorResult();
     const value = elemArgTo(cx, first.pos, checkValue(cx, first, env, elem), elem);
     const rest: Expr & { kind: "Call" } = {
       kind: "Call",

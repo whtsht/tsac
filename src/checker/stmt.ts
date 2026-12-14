@@ -21,6 +21,7 @@ import { acceptsUndefined, rejectUnknown } from "./call.ts";
 import { checkBaseReady, checkCtorEnd, classOf } from "./class.ts";
 import { checkCond, condValue, equalityExpr } from "./cond.ts";
 import {
+  arityOk,
   Checked,
   coerce,
   coerceTo,
@@ -405,10 +406,7 @@ function checkThrow(cx: Cx, s: Stmt & { kind: "Throw" }, env: Env, out: TStmt[])
     out.push({ k: "throwval", e: coerce(r, "val") });
     return deadEnv();
   }
-  if (v.args.length > 1) {
-    report(cx, v.pos, "Expected 0-1 arguments, but got " + v.args.length + ".");
-    return deadEnv();
-  }
+  if (!arityOk(cx, v.pos, v.args.length, 0, 1)) return deadEnv();
   const a = v.args[0];
   let message: TExpr | undefined = undefined;
   if (a !== undefined) {

@@ -12,6 +12,7 @@ import {
   widen,
 } from "../types.ts";
 import {
+  arityOk,
   Binding,
   Checked,
   ClosureCtx,
@@ -252,10 +253,7 @@ export function checkFnCall(cx: Cx, f: Checked, args: Expr[], pos: number, env: 
     report(cx, pos, nullish);
     return errorResult();
   }
-  if (args.length !== ft.params.length) {
-    report(cx, pos, "Expected " + ft.params.length + " arguments, but got " + args.length + ".");
-    return errorResult();
-  }
+  if (!arityOk(cx, pos, args.length, ft.params.length, ft.params.length)) return errorResult();
   const out: TExpr[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];

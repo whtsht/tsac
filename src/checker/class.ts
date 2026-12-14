@@ -119,6 +119,7 @@ function ctorSym(
     fn.params.push(sym);
   }
   fn.required = init.required;
+  fn.rest = init.rest;
   return fn;
 }
 
@@ -1104,7 +1105,10 @@ export function checkSuperCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): TE
   if (init === undefined) {
     if (!arityOk(cx, e.pos, e.args.length, 0, 0)) return undefined;
   } else {
-    const args = checkCallArgs(cx, e.args, e.pos, env, init.params.slice(1), init.required - 1, init.rest);
+    // The constructor that the parser added passes its rest parameter's array on as it is.
+    const ctor = c.decl.ctor;
+    const packs = init.rest && (ctor === undefined || !ctor.synthesized);
+    const args = checkCallArgs(cx, e.args, e.pos, env, init.params.slice(1), init.required - 1, packs);
     if (args === undefined) return undefined;
     const self = lookup(cx, "this");
     if (self === undefined || self.k !== "var") return undefined;

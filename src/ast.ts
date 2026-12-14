@@ -90,6 +90,7 @@ export interface ArrowParam {
   name: string;
   type: TypeNode | undefined;
   optional: boolean;
+  init: Expr | undefined;
   pos: number;
 }
 
@@ -103,10 +104,13 @@ export interface VarDecl {
   pos: number;
 }
 
+// optional is true for a parameter marked with '?'. A caller can also omit the argument of a parameter
+// with a default value (init) that no required parameter follows.
 export interface Param {
   name: string;
   type: TypeNode;
   optional: boolean;
+  init: Expr | undefined;
   pos: number;
 }
 

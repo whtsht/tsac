@@ -33,7 +33,7 @@ import { checkExpr, checkValue } from "./expr.ts";
 import { checkThis } from "./class.ts";
 import { isConstantSym, newVarSym, predeclare } from "./names.ts";
 import { checkAssignable, invarianceNote, resolveType } from "./resolve.ts";
-import { checkFunctionEnd, checkStmt } from "./stmt.ts";
+import { bindDefaults, checkFunctionEnd, checkStmt } from "./stmt.ts";
 
 export function onlyFn(t: Type): FnMember | undefined {
   const only = t[0];
@@ -74,12 +74,21 @@ export function checkArrow(
     seen.push(p.name);
     const given = context === undefined ? undefined : context.params[i];
     let ty: Type = UNKNOWN;
-    if (p.type !== undefined) ty = resolveType(cx, p.type);
-    else if (given !== undefined) ty = given.type;
-    else report(cx, p.pos, "Parameter '" + p.name + "' implicitly has an 'any' type.");
-    if (p.optional) ty = union(ty, UNDEFINED);
+    if (p.type !== undefined) {
+      ty = resolveType(cx, p.type);
+      if (p.optional || p.init !== undefined) ty = union(ty, UNDEFINED);
+    } else if (given !== undefined) {
+      ty = p.optional ? union(given.type, UNDEFINED) : given.type;
+    } else if (p.init !== undefined) {
+      report(cx, p.pos, "parameter '" + p.name + "' needs a type annotation or an expected function type");
+    } else {
+      report(cx, p.pos, "Parameter '" + p.name + "' implicitly has an 'any' type.");
+    }
     if (given === undefined || !typeEquals(ty, given.type)) matches = false;
-    params.push({ name: p.name, type: ty, optional: p.optional });
+    params.push({ name: p.name, type: ty, optional: p.optional || p.init !== undefined });
+    if (!p.optional && p.init === undefined) {
+      for (const q of params) q.optional = false;
+    }
     const sym = newVarSym(cx, p.name, false, false, p.pos);
     sym.declared = ty;
     sym.ready = true;
@@ -146,6 +155,9 @@ export function checkArrow(
   const body: TStmt[] = [];
   let inner = newEnv();
   assignedKeys(env, inner);
+  const inits: (Expr | undefined)[] = [];
+  for (const p of e.params) inits.push(p.init);
+  inner = bindDefaults(cx, syms, inits, inner, body);
   const stmts = e.body;
   const value = e.expr;
   if (stmts !== undefined) {

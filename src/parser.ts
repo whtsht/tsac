@@ -504,7 +504,7 @@ function parseArrow(st: ParseState): Expr {
   const pos = cur(st).pos;
   const params: ArrowParam[] = [];
   if (!isPunct(st, "(")) {
-    params.push({ name: bindingName(st), type: undefined, optional: false, pos: pos });
+    params.push({ name: bindingName(st), type: undefined, optional: false, init: undefined, pos: pos });
   } else {
     st.i += 1;
     let sawOptional = false;
@@ -524,8 +524,14 @@ function parseArrow(st: ParseState): Expr {
         st.i += 1;
         type = parseType(st);
       }
-      if (!st.failed && isPunct(st, "=")) err(st, cur(st).pos, "default parameter values are not supported");
-      params.push({ name: name, type: type, optional: optional, pos: ppos });
+      const init = parseDefault(st, optional);
+      params.push({
+        name: name,
+        type: type,
+        optional: optional,
+        init: init,
+        pos: ppos,
+      });
       if (!isPunct(st, ")")) expectPunct(st, ",");
     }
     expectPunct(st, ")");
@@ -1008,12 +1014,25 @@ function parseParams(st: ParseState): Param[] {
     }
     expectPunct(st, ":");
     const ptype = parseType(st);
-    if (!st.failed && isPunct(st, "=")) err(st, cur(st).pos, "default parameter values are not supported");
-    params.push({ name: pname, type: ptype, optional: optional, pos: ppos });
+    const init = parseDefault(st, optional);
+    params.push({
+      name: pname,
+      type: ptype,
+      optional: optional,
+      init: init,
+      pos: ppos,
+    });
     if (!isPunct(st, ")")) expectPunct(st, ",");
   }
   expectPunct(st, ")");
   return params;
+}
+
+function parseDefault(st: ParseState, optional: boolean): Expr | undefined {
+  if (st.failed || !isPunct(st, "=")) return undefined;
+  if (optional) err(st, cur(st).pos, "Parameter cannot have question mark and initializer.");
+  st.i += 1;
+  return parseAssign(st);
 }
 
 function parseFunctionBody(st: ParseState): Stmt[] {

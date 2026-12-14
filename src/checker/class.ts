@@ -55,17 +55,17 @@ export function newFuncSym(
     sym.declared = self;
     sym.ready = true;
     syms.push(sym);
-    required += 1;
+    required = 1;
   }
   for (const p of params) {
     if (seen.includes(p.name)) report(cx, p.pos, "Duplicate identifier '" + p.name + "'.");
     seen.push(p.name);
     const sym = newVarSym(cx, p.name, false, false, p.pos);
     const declared = resolveType(cx, p.type);
-    sym.declared = p.optional ? union(declared, UNDEFINED) : declared;
+    sym.declared = p.optional || p.init !== undefined ? union(declared, UNDEFINED) : declared;
     sym.ready = true;
     syms.push(sym);
-    if (!p.optional) required += 1;
+    if (!p.optional && p.init === undefined) required = syms.length;
   }
   let out: Type | undefined = undefined;
   if (ret !== undefined && !(ret.kind === "TPrim" && ret.name === "void")) out = resolveType(cx, ret);
@@ -194,6 +194,7 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
     if (ctor !== undefined && decl !== undefined) {
       cx.instanceBodies.push({
         fn: ctor,
+        params: decl.params,
         body: decl.body,
         pos: decl.pos,
         bindings: bindings,
@@ -207,6 +208,7 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
       if (fn === undefined || fn.typeParams.length > 0) continue;
       cx.instanceBodies.push({
         fn: fn,
+        params: f.params,
         body: f.body,
         pos: f.pos,
         bindings: bindings,
@@ -270,6 +272,7 @@ export function instantiateFn(cx: Cx, fn: FuncSym, map: Map<number, Type>): Func
   for (const a of args) names.push(typeToString(a));
   cx.instanceBodies.push({
     fn: inst,
+    params: src.params,
     body: src.body,
     pos: src.pos,
     bindings: bindings,

@@ -9,6 +9,7 @@ import {
   isLiteralTypeTsc,
   Narrowing,
   onlyMap,
+  removeUndefined,
   Type,
   typeEquals,
   typesComparable,
@@ -724,6 +725,47 @@ function stmtHasReturn(s: Stmt): boolean {
     default:
       return false;
   }
+}
+
+// Gives each parameter that has a default value and receives undefined that value, as ECMA-262
+// IteratorBindingInitialization does for a SingleNameBinding with an Initializer: the parameter's name is
+// bound to a new variable of the parameter's type, which TypeScript's ES5 emit does in place with
+// `if (p === void 0) { p = init; }`. The new variable's type is the parameter's type without undefined.
+export function bindDefaults(
+  cx: Cx,
+  syms: VarSym[],
+  inits: (Expr | undefined)[],
+  env: Env,
+  out: TStmt[],
+): Env {
+  for (let i = 0; i < inits.length; i++) {
+    const value = inits[i];
+    const incoming = syms[i];
+    if (value === undefined || incoming === undefined) continue;
+    const t = removeUndefined(incoming.declared);
+    const init = checkValue(cx, value, env, t);
+    checkAssignable(cx, value.pos, init.ty, t);
+    if (!hasMember(incoming.declared, "undef")) continue;
+    const sym = newVarSym(cx, incoming.name, false, false, incoming.declPos);
+    sym.declared = t;
+    sym.ready = true;
+    const rep = repOfType(t);
+    const arg: Checked = { e: { k: "var", sym: incoming }, ty: t, rep: repOfType(incoming.declared) };
+    out.push({
+      k: "decl",
+      sym: sym,
+      init: {
+        k: "cond",
+        cond: { k: "isundef", e: { k: "var", sym: incoming } },
+        then: coerceTo(init, t),
+        els: coerce(arg, rep),
+        rep: rep,
+      },
+    });
+    setVar(env, sym, t);
+    cx.scope.names.set(incoming.name, { k: "var", sym: sym });
+  }
+  return env;
 }
 
 export function checkFunctionEnd(

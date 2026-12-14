@@ -1,4 +1,4 @@
-import { ClassDecl, FuncDecl, Stmt } from "./ast.ts";
+import { ClassDecl, Expr, FuncDecl, Param, Stmt } from "./ast.ts";
 import { Diag } from "./diag.ts";
 import { evaluationOrder, Module } from "./modules.ts";
 import { FuncSym, TFunc, TProgram, TStmt, VarSym } from "./tir.ts";
@@ -25,7 +25,7 @@ import {
   typeParamScope,
 } from "./checker/resolve.ts";
 import { checkIntrinsic } from "./checker/intrinsics.ts";
-import { checkFunctionEnd, checkStmt } from "./checker/stmt.ts";
+import { bindDefaults, checkFunctionEnd, checkStmt } from "./checker/stmt.ts";
 
 function declareFunction(cx: Cx, top: Scope, f: FuncDecl, cname: string): void {
   if (top.names.has(f.name)) {
@@ -56,7 +56,7 @@ function checkFunctionBody(cx: Cx, top: Scope, f: FuncDecl, dir: string): TFunc 
   const fn = b.fn;
   const keys = f.intrinsic;
   if (keys !== undefined) return { sym: fn, body: [], intrinsic: checkIntrinsic(cx, f, keys, fn, dir) };
-  return checkBody(cx, top, fn, f.body, f.pos, typeParamScope(fn.typeParams));
+  return checkBody(cx, top, fn, f.params, f.body, f.pos, typeParamScope(fn.typeParams));
 }
 
 function checkClassBodies(cx: Cx, top: Scope, c: ClassDecl, funcs: TFunc[]): void {
@@ -70,13 +70,14 @@ function checkClassBodies(cx: Cx, top: Scope, c: ClassDecl, funcs: TFunc[]): voi
   if (ctor === undefined || init === undefined) checkNoCtor(cx, cls);
   else {
     cx.ctor = cls;
-    out.push(checkBody(cx, top, init, ctor.body, ctor.pos, typeParamScope(cls.typeParams)));
+    out.push(checkBody(cx, top, init, ctor.params, ctor.body, ctor.pos, typeParamScope(cls.typeParams)));
     cx.ctor = undefined;
   }
   for (const m of c.methods) {
     const fn = cls.methods.get(m.name);
     if (fn !== undefined) {
-      out.push(checkBody(cx, top, fn, m.body, m.pos, typeParamScope(cls.typeParams.concat(fn.typeParams))));
+      const typeParams = typeParamScope(cls.typeParams.concat(fn.typeParams));
+      out.push(checkBody(cx, top, fn, m.params, m.body, m.pos, typeParams));
     }
   }
   for (const f of out) {
@@ -85,7 +86,7 @@ function checkClassBodies(cx: Cx, top: Scope, c: ClassDecl, funcs: TFunc[]): voi
   for (const m of c.statics) {
     const fn = cls.statics.get(m.name);
     if (fn === undefined) continue;
-    const f = checkBody(cx, top, fn, m.body, m.pos, typeParamScope(fn.typeParams));
+    const f = checkBody(cx, top, fn, m.params, m.body, m.pos, typeParamScope(fn.typeParams));
     if (fn.typeParams.length === 0) funcs.push(f);
   }
 }
@@ -97,7 +98,7 @@ function checkInstanceBodies(cx: Cx, funcs: TFunc[]): void {
     enter(cx, w.mod);
     cx.ctor = w.ctor;
     cx.instance = w.name;
-    const f = checkBody(cx, w.mod.top, w.fn, w.body, w.pos, w.bindings);
+    const f = checkBody(cx, w.mod.top, w.fn, w.params, w.body, w.pos, w.bindings);
     funcs.push(f);
     cx.ctor = undefined;
     cx.instance = undefined;
@@ -108,6 +109,7 @@ function checkBody(
   cx: Cx,
   top: Scope,
   fn: FuncSym,
+  params: Param[],
   stmts: Stmt[],
   pos: number,
   typeParams: Map<string, Type>,
@@ -118,9 +120,11 @@ function checkBody(
   cx.func = fn.cname;
   cx.ret = fn.ret;
   cx.typeParams = typeParams;
-  predeclare(cx, scope, stmts, false);
   const body: TStmt[] = [];
-  let env = newEnv();
+  const inits: (Expr | undefined)[] = [];
+  for (const p of params) inits.push(p.init);
+  let env = bindDefaults(cx, fn.params.slice(fn.params.length - params.length), inits, newEnv(), body);
+  predeclare(cx, scope, stmts, false);
   let supers = 0;
   for (const s of stmts) {
     const call = cx.ctor === undefined ? undefined : superCallOf(s);

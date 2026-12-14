@@ -477,6 +477,14 @@ export function hasMember(t: Type, k: MemberKind): boolean {
   return false;
 }
 
+export function removeUndefined(t: Type): Type {
+  const out: Member[] = [];
+  for (const m of t) {
+    if (m.k !== "undef") out.push(m);
+  }
+  return out;
+}
+
 export function removeNullish(t: Type): Type {
   const out: Member[] = [];
   for (const m of t) {

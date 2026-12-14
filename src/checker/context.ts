@@ -1,16 +1,6 @@
 import { ClassDecl, Expr, Param, Stmt, TypeDecl, TypeNode } from "../ast.ts";
 import { Diag } from "../diag.ts";
-import {
-  ClassDesc,
-  FuncSym,
-  isNullableRep,
-  Rep,
-  repOfType,
-  TExpr,
-  truthyKinds,
-  TStmt,
-  VarSym,
-} from "../tir.ts";
+import { ClassDesc, FuncSym, isNullableRep, Rep, repOfType, TExpr, truthyKinds, VarSym } from "../tir.ts";
 import { hasMember, isNumberType, Narrowing, ObjType, Type, TypeParamInfo, typeToString } from "../types.ts";
 
 export type Binding =
@@ -56,7 +46,6 @@ interface InstanceBody {
   mod: ModuleScope;
   ctor: ClassSym | undefined;
   name: string;
-  checks: TStmt[];
 }
 
 export interface Scope {
@@ -107,8 +96,6 @@ export interface Cx {
   summaries: Map<string, Writes> | undefined;
   classes: Map<number, ClassSym>;
   ctor: ClassSym | undefined;
-  exactThis: boolean;
-  covariantUses: { obj: ObjType; pos: number; message: string; instance: string | undefined }[];
   genericClasses: Map<number, TypeEntry>;
   typeParams: Map<string, Type>;
   closures: ClosureCtx[];

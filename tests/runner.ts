@@ -7,11 +7,10 @@
 //   2. For tests/run, Deno must exit with the code in the header `// exit: <code>` (0 without one).
 //      For tests/throw, Deno must exit with code 1 because of an uncaught exception.
 // tests/cast/*.ts:
-//   A failed run-time type check, where tsac differs from JavaScript on purpose: an `as` check or the
-//   check of an argument of a covariant instance of a generic class. Deno must run the file without an
-//   exception; the native binary must print the same stdout and then exit with code 1 because of an
-//   uncaught TypeError. The failing check must therefore be the last operation with an observable
-//   effect.
+//   A failed run-time type check, where tsac differs from JavaScript on purpose: an `as` check. Deno
+//   must run the file without an exception; the native binary must print the same stdout and then exit
+//   with code 1 because of an uncaught TypeError. The failing check must therefore be the last
+//   operation with an observable effect.
 // tests/reject/*.ts:
 //   tsac must reject the file. The header comment `// error: <text>` gives a text that must appear in
 //   tsac's diagnostics.

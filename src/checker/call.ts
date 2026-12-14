@@ -72,7 +72,6 @@ import {
 } from "./class.ts";
 import { lookup, namespaceMember } from "./names.ts";
 import { checkFnCall, onlyFn } from "./closure.ts";
-import { checkCovariantCall } from "./variance.ts";
 
 function isBuiltinObject(cx: Cx, e: Expr, name: string): boolean {
   return e.kind === "Ident" && e.name === name && lookup(cx, name) === undefined;
@@ -438,7 +437,6 @@ function checkClassMethodCall(
     report(cx, callee.pos, "Property '" + callee.name + "' does not exist on type '" + cls.name + "'.");
     return errorResult();
   }
-  checkCovariantCall(cx, callee.object, cls, callee.name, callee.pos);
   if (fn.typeParams.length > 0) return checkGenericCall(cx, fn, e, env, obj.e);
   recordCall(cx, fn, e.pos);
   const args = checkCallArgs(cx, e.args, e.pos, env, fn.params.slice(1), fn.required - 1);

@@ -32,7 +32,6 @@ export interface ClassDesc {
   layout: Layout;
   vtable: FuncSym[];
   toString: FuncSym | undefined;
-  instanceClasses: ClassDesc[];
 }
 
 interface Field {

@@ -45,7 +45,6 @@ import { checkNew } from "./map.ts";
 import { closuresCrossed, isImported, lookup } from "./names.ts";
 import { checkArrow, uncapturedMessage } from "./closure.ts";
 import { invarianceNote, layoutOf, resolveType } from "./resolve.ts";
-import { narrowableParams } from "./variance.ts";
 
 function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
   const b = lookup(cx, name);
@@ -517,16 +516,6 @@ function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
       if (m.k !== "obj" || !uncoveredObject) continue;
       if (cls !== undefined) {
         report(cx, pos, "'as' to a union of several class types is not supported yet");
-        return rejected;
-      }
-      if (narrowableParams(cx, m.obj).length > 0) {
-        report(
-          cx,
-          pos,
-          "'as' to an instance type of a generic class with a class among its type arguments is not " +
-            "supported yet (the run-time check tests the class of the object, and an instance for a derived " +
-            "type argument has another class)",
-        );
         return rejected;
       }
       cls = layoutOf(cx, m.obj).cls;

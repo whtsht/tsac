@@ -4,7 +4,6 @@ import { evaluationOrder, Module } from "./modules.ts";
 import { FuncSym, TFunc, TProgram, TStmt, VarSym } from "./tir.ts";
 import { Type } from "./types.ts";
 import { Cx, ModuleScope, report, Scope, TopCall, Writes } from "./checker/context.ts";
-import { recordInstanceClasses, reportCovariantUses } from "./checker/variance.ts";
 import { addWrites, newEnv, sameWrites, summarizeWrites } from "./checker/env.ts";
 import { declares, declaresAny, predeclare } from "./checker/names.ts";
 import {
@@ -99,7 +98,6 @@ function checkInstanceBodies(cx: Cx, funcs: TFunc[]): void {
     cx.ctor = w.ctor;
     cx.instance = w.name;
     const f = checkBody(cx, w.mod.top, w.fn, w.body, w.pos, w.bindings);
-    f.body = w.checks.concat(f.body);
     funcs.push(f);
     cx.ctor = undefined;
     cx.instance = undefined;
@@ -118,7 +116,6 @@ function checkBody(
   for (const p of fn.params) scope.names.set(p.name, { k: "var", sym: p });
   cx.scope = scope;
   cx.func = fn.cname;
-  cx.exactThis = fn.vslot !== undefined || cx.ctor !== undefined;
   cx.ret = fn.ret;
   cx.typeParams = typeParams;
   predeclare(cx, scope, stmts, false);
@@ -295,8 +292,6 @@ function checkProgram(
     summaries: summaries,
     classes: new Map(),
     ctor: undefined,
-    exactThis: false,
-    covariantUses: [],
     typeParams: new Map(),
     genericClasses: new Map(),
     closures: [],
@@ -377,9 +372,7 @@ function checkProgram(
     }
   }
   checkInstanceBodies(cx, funcs);
-  reportCovariantUses(cx);
   checkConstraints(cx);
-  recordInstanceClasses(cx);
   checkTopLevelCalls(cx);
   for (const scope of scopes) {
     for (const [name, b] of scope.top.names) {

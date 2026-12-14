@@ -28,16 +28,6 @@ Deno.test("method calls are direct when every possible class of the receiver run
   ]);
 });
 
-Deno.test("a receiver of an instance type of a generic class may have the class of a covariant instance", () => {
-  assertEquals(methodCalls("tests/cast/generic_covariance_devirtualized.ts"), [
-    "Box.add -> Box.add",
-    "Box.add -> Box.add",
-    "Box.count -> Box.count",
-    "Box.count -> Box.count",
-    "Box.add -> Box.add",
-  ]);
-});
-
 Deno.test("method calls are direct when the classes that flow into the receiver run the same method", () => {
   assertEquals(methodCalls("tests/run/devirtualize_flow.ts"), [
     "Shape.area -> vtable",

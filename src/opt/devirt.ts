@@ -41,11 +41,11 @@ function methodsBySlotRoot(prog: TProgram): Map<string, FuncSym[]> {
 function createdTargets(fn: FuncSym, cls: ClassDesc, created: Map<string, ClassDesc>): FuncSym[] {
   const slot = fn.vslot;
   if (slot === undefined) return [];
-  const roots = new Map<string, boolean>();
-  for (const s of cls.instanceClasses) roots.set(s.layout.id, true);
   const out: FuncSym[] = [];
   for (const c of created.values()) {
-    if (!roots.has(c.layout.id)) continue;
+    let d: ClassDesc | undefined = c;
+    while (d !== undefined && d.layout.id !== cls.layout.id) d = d.base;
+    if (d === undefined) continue;
     const m = c.vtable[slot.index];
     if (m === undefined) return [];
     out.push(m);

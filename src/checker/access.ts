@@ -62,7 +62,6 @@ import {
 } from "./class.ts";
 import { closuresCrossed, isImported, lookup, namespaceMember } from "./names.ts";
 import { layoutOf } from "./resolve.ts";
-import { checkCovariantAccess } from "./variance.ts";
 
 export function writableVar(cx: Cx, target: Expr): VarSym | undefined {
   if (target.kind !== "Ident") {
@@ -164,7 +163,6 @@ export function checkTarget(cx: Cx, target: Expr, env: Env, reads: boolean): Tar
     }
     const found = propertyOf(cx, obj, target, obj.ty);
     if (found === undefined) return undefined;
-    checkCovariantAccess(cx, target.object, objsOf(obj.ty), target.name, true, target.pos);
     if (!found.uniform) {
       report(
         cx,
@@ -386,7 +384,6 @@ export function memberOf(cx: Cx, e: Expr & { kind: "Member" }, given: Checked, e
   }
   const found = propertyOf(cx, obj, e, given.ty);
   if (found === undefined) return errorResult();
-  checkCovariantAccess(cx, e.object, objsOf(obj.ty), e.name, false, e.pos);
   if (cx.ctor !== undefined && isThis(e.object)) checkThisPropRead(cx, env, e.name, e.pos);
   const ref = narrowRef(cx, e, env);
   const ty = ref === undefined ? found.type : refType(env, ref);

@@ -243,7 +243,6 @@ function newObjType(
     base: undefined,
     typeArgs: [],
     generic: undefined,
-    covariantSources: [],
   };
   cx.nextObjId += 1;
   cx.pending.push({ obj: obj, node: node, mod: cx.mod, params: cx.typeParams });
@@ -310,7 +309,6 @@ function classInstanceType(cx: Cx, entry: TypeEntry, own: ObjType, args: Type[],
     base: undefined,
     typeArgs: args,
     generic: own,
-    covariantSources: [],
   };
   cx.nextObjId += 1;
   entry.instances.set(key, obj);
@@ -759,6 +757,15 @@ export function newLayout(o: ObjType, prefix: string): Layout {
 }
 
 export function invarianceNote(s: Type, t: Type): string {
+  const a = s[0];
+  const b = t[0];
+  if (
+    a !== undefined && b !== undefined && a.k === "obj" && b.k === "obj" && a.obj.generic !== undefined &&
+    a.obj.generic === b.obj.generic
+  ) {
+    return " tsac requires the type arguments of instances of a generic class to be identical (tsc relates " +
+      "them covariantly, which lets a write through one type break the other)";
+  }
   if (nominalMismatch(s, t)) {
     return " tsac compares class types by name (tsc compares them by their members, so it can accept a " +
       "value that is not an instance of the class)";

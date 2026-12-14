@@ -24,7 +24,6 @@ import {
   unparen,
 } from "./context.ts";
 import { invalidateCall } from "./env.ts";
-import { paramChecks } from "./variance.ts";
 import { checkBinding } from "./expr.ts";
 import { isImported, lookup, namespaceMember, newVarSym } from "./names.ts";
 import {
@@ -167,7 +166,6 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
       layout: layout,
       vtable: vtable,
       toString: ownToString(methods, base),
-      instanceClasses: [],
     };
     layout.cls = desc;
   }
@@ -201,7 +199,6 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
         mod: g.mod,
         ctor: cls,
         name: name,
-        checks: [],
       });
     }
     for (const f of g.decl.methods) {
@@ -215,7 +212,6 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
         mod: g.mod,
         ctor: undefined,
         name: name,
-        checks: paramChecks(cx, cls, f, fn.params.slice(1)),
       });
     }
   }
@@ -271,7 +267,6 @@ export function instantiateFn(cx: Cx, fn: FuncSym, map: Map<number, Type>): Func
     mod: src.mod,
     ctor: undefined,
     name: fn.name + "<" + names.join(", ") + ">",
-    checks: [],
   });
   return inst;
 }
@@ -417,7 +412,6 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
     layout: layout,
     vtable: vtable,
     toString: ownToString(methods, base),
-    instanceClasses: [],
   };
   layout.cls = desc;
   const decl = c.ctor;

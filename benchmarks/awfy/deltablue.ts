@@ -619,7 +619,8 @@ class Planner {
 
   change(v: Variable, newValue: number): void {
     const editC = new EditConstraint(v, PREFERRED, this);
-    const editV = Vector.with(editC);
+    const editV = new Vector<AbstractConstraint>(1);
+    editV.append(editC);
     const plan = this.extractPlanFromConstraints(editV);
 
     for (let i = 0; i < 10; i += 1) {
@@ -685,7 +686,8 @@ class Planner {
     new StayConstraint(vars[n] as Variable, STRONG_DEFAULT, planner);
 
     const editC = new EditConstraint(vars[0] as Variable, PREFERRED, planner);
-    const editV = Vector.with(editC);
+    const editV = new Vector<AbstractConstraint>(1);
+    editV.append(editC);
     const plan = planner.extractPlanFromConstraints(editV);
 
     for (let i = 0; i < 100; i += 1) {

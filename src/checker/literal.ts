@@ -137,7 +137,6 @@ export function checkObjectLit(
     props: [],
     typeArgs: [],
     generic: undefined,
-    covariantSources: [],
     ready: true,
     aliases: [],
     nominal: false,

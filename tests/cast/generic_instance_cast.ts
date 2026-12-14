@@ -1,4 +1,3 @@
-// error: 'as' to an instance type of a generic class with a class among its type arguments is not supported yet
 class Animal {}
 class Dog extends Animal {}
 class Box<T> {
@@ -8,4 +7,5 @@ class Box<T> {
   }
 }
 const u: unknown = new Box<Dog>();
-console.log("box", (u as Box<Animal>).item === undefined);
+console.log("box", (u as Box<Dog>).item === undefined);
+const a = u as Box<Animal>;

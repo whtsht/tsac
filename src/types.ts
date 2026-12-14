@@ -60,39 +60,15 @@ export interface ObjType {
   base: ObjType | undefined;
   typeArgs: Type[];
   generic: ObjType | undefined;
-  covariantSources: ObjType[];
 }
 
 export function derivesFrom(s: ObjType, t: ObjType): boolean {
   let c: ObjType | undefined = s;
   while (c !== undefined) {
-    if (c === t || covariantInstance(c, t)) return true;
+    if (c === t) return true;
     c = c.base;
   }
   return false;
-}
-
-function covariantInstance(s: ObjType, t: ObjType): boolean {
-  if (s.generic === undefined || s.generic !== t.generic) return false;
-  for (let i = 0; i < s.typeArgs.length; i++) {
-    const a = s.typeArgs[i];
-    const b = t.typeArgs[i];
-    if (a === undefined || b === undefined) return false;
-    if (typeEquals(a, b)) continue;
-    const x = classInstanceOf(a);
-    const y = classInstanceOf(b);
-    if (x === undefined || y === undefined || !derivesFrom(x, y)) return false;
-  }
-  for (const x of t.covariantSources) {
-    if (x === s) return true;
-  }
-  t.covariantSources.push(s);
-  return true;
-}
-
-export function classInstanceOf(t: Type): ObjType | undefined {
-  const m = t[0];
-  return t.length === 1 && m !== undefined && m.k === "obj" && m.obj.nominal ? m.obj : undefined;
 }
 
 export function findProp(o: ObjType, name: string): Prop | undefined {

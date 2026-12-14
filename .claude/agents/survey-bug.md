@@ -15,7 +15,8 @@ or accepts a program wrongly, or a feature is missing. Read the issue with `gh i
    `git worktree` under `out/`.
 2. **Find the cause.** Find the first stage that goes wrong: parser, checker, TIR, optimizer, emitter or
    runtime. Check each step of the cause in the source and in the generated C (`--emit-c`). For a missing
-   feature, the cause is the part of tsac that does not handle the feature.
+   feature, the cause is the part of tsac that does not handle the feature. Find every place where the cause
+   shows, such as other stages that compute or read the same data, and put them all in the draft.
 3. **Find the approach**, the direction of a fix that removes the cause in every program that has the cause,
    not only in the example. For a missing feature, also say whether the approach changes a rule of the type
    system, and whether it changes how tsac compiles the features that it already supports.

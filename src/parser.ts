@@ -97,7 +97,6 @@ const RESERVED: string[] = [
 
 const UNSUPPORTED_EXPR_KEYWORDS: string[] = [
   "function",
-  "class",
   "void",
   "delete",
   "await",
@@ -794,6 +793,13 @@ function parsePrimary(st: ParseState): Expr {
       st.i += 1;
       return { kind: "Ident", name: "super", pos: t.pos };
     }
+    if (t.text === "class") {
+      return rejectExpr(
+        st,
+        t.pos,
+        "class expressions are only supported as the initializer of a top-level 'const' declaration",
+      );
+    }
     if (UNSUPPORTED_EXPR_KEYWORDS.includes(t.text)) {
       return rejectExpr(st, t.pos, "unsupported syntax: " + t.text);
     }
@@ -1115,7 +1121,35 @@ function memberName(st: ParseState): Token | undefined {
 function parseClass(st: ParseState): ClassDecl {
   const pos = cur(st).pos;
   st.i += 1;
+  return parseClassRest(st, bindingName(st), pos);
+}
+
+// `const X = class ... {}` at the top level declares class X: the anonymous class takes the name of
+// the binding (ECMA-262 NamedEvaluation), and both bindings are uninitialized until the declaration
+// runs.
+function parseClassExpressionDecl(st: ParseState): ClassDecl {
+  st.i += 1;
   const name = bindingName(st);
+  st.i += 1;
+  const pos = cur(st).pos;
+  st.i += 1;
+  const n = cur(st);
+  if (n.kind === "ident" && n.text !== "extends" && n.text !== "implements") {
+    err(st, n.pos, "named class expressions are not supported yet");
+  }
+  const c = parseClassRest(st, name, pos);
+  expectSemicolon(st);
+  return c;
+}
+
+function isClassExpressionDecl(st: ParseState): boolean {
+  const eq = st.toks[st.i + 2];
+  const t = st.toks[st.i + 3];
+  return isKeyword(st, "const") && next(st).kind === "ident" && eq !== undefined && eq.kind === "punct" &&
+    eq.text === "=" && t !== undefined && t.kind === "ident" && t.text === "class";
+}
+
+function parseClassRest(st: ParseState, name: string, pos: number): ClassDecl {
   const typeParams = parseTypeParams(st);
   let base: { name: string; args: TypeNode[] | undefined; pos: number } | undefined = undefined;
   if (!st.failed && isKeyword(st, "extends")) {
@@ -1559,6 +1593,7 @@ function parseStatement(st: ParseState, topLevel: boolean): Stmt {
       return parseFunction(st);
     }
     if (k === "let" || k === "const") {
+      if (topLevel && isClassExpressionDecl(st)) return parseClassExpressionDecl(st);
       if (k === "const" && next(st).kind === "ident" && next(st).text === "enum") {
         return rejectStmt(st, t.pos, "unsupported syntax: const enum");
       }

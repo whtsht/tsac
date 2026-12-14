@@ -9,7 +9,7 @@
 //
 // usage: deno run -A tests/protected.ts [--base <rev>]
 
-import { resolveBase, root, run } from "./common.ts";
+import { header, resolveBase, root, run, TEST_DIRS } from "./common.ts";
 
 const PROTECTED = [
   "benchmarks/awfy/",
@@ -21,8 +21,6 @@ const PROTECTED = [
   "tests/protected.ts",
   "deno.json",
 ];
-
-const TEST_DIRS = ["tests/run", "tests/throw", "tests/cast", "tests/reject"];
 
 const HEADER_KEYS = ["error", "exit"];
 
@@ -48,14 +46,6 @@ function isTest(path: string): boolean {
     const rest = path.slice(d.length + 1).split("/");
     return rest.length === 1 ? path.endsWith(".ts") : rest.length === 2 && rest[1] === "main.ts";
   });
-}
-
-function header(src: string, key: string): string | undefined {
-  for (const line of src.split("\n")) {
-    const prefix = "// " + key + ":";
-    if (line.startsWith(prefix)) return line.slice(prefix.length).trim();
-  }
-  return undefined;
 }
 
 // The diff is taken in a temporary copy of the index to which `git add -A` adds the working tree, so

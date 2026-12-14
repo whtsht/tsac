@@ -18,7 +18,7 @@
 // A subdirectory of these directories is one test of a program with several modules; its main.ts is the
 // entry module (and holds the headers of a reject test).
 
-import { listTests, Outcome, outputPath, root, run, runJobs } from "./common.ts";
+import { header, listTests, Outcome, outputPath, root, run, runJobs } from "./common.ts";
 
 const outDir = root + "out/tests/";
 
@@ -79,14 +79,6 @@ async function testRun(file: string, expectThrow: boolean): Promise<string[]> {
   }
   if (ek !== ak) errors.push("exception differs: deno '" + ek + "', tsac '" + ak + "'");
   return errors;
-}
-
-function header(src: string, key: string): string | undefined {
-  for (const line of src.split("\n")) {
-    const prefix = "// " + key + ":";
-    if (line.startsWith(prefix)) return line.slice(prefix.length).trim();
-  }
-  return undefined;
 }
 
 async function testReject(file: string): Promise<string[]> {

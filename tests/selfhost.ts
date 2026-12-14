@@ -6,7 +6,7 @@
 //    its own C code. Building the native compiler again from that code would give the same compiler, so
 //    the test does not do it.
 
-import { listTests, outputPath, root, run, runJobs } from "./common.ts";
+import { listTests, outputPath, root, run, runJobs, TEST_DIRS } from "./common.ts";
 
 const outDir = root + "out/selfhost/";
 const nativeCompiler = outDir + "tsac";
@@ -63,7 +63,7 @@ async function main(): Promise<void> {
   }
   console.log("ok   self-compilation of src/main.ts");
   const files = ["src/main.ts"];
-  for (const dir of ["tests/run", "tests/throw", "tests/cast", "tests/reject"]) {
+  for (const dir of TEST_DIRS) {
     for (const f of listTests(dir)) files.push(f);
   }
   const errors = await runJobs(files.map((f) => () => compare(f)), 8);

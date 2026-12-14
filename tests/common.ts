@@ -43,6 +43,16 @@ export function outputPath(dir: string, file: string): string {
   return dir + file.replace(/\//g, "_").replace(/\.ts$/, "");
 }
 
+export const TEST_DIRS = ["tests/run", "tests/throw", "tests/cast", "tests/reject"];
+
+export function header(src: string, key: string): string | undefined {
+  for (const line of src.split("\n")) {
+    const prefix = "// " + key + ":";
+    if (line.startsWith(prefix)) return line.slice(prefix.length).trim();
+  }
+  return undefined;
+}
+
 export function listTests(dir: string): string[] {
   const files: string[] = [];
   try {

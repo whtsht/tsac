@@ -9,7 +9,7 @@
 //
 // usage: deno run -A tests/cdiff.ts [--base <rev>]
 
-import { checkoutBase, listTests, outputPath, resolveBase, root, run, runJobs } from "./common.ts";
+import { checkoutBase, listTests, outputPath, resolveBase, root, run, runJobs, TEST_DIRS } from "./common.ts";
 
 const outDir = root + "out/cdiff/";
 
@@ -57,7 +57,7 @@ async function main(): Promise<void> {
   const headExe = outDir + "tsac.head";
   await Promise.all([buildCompiler(await checkoutBase(commit), baseExe), buildCompiler(root, headExe)]);
   const files = ["src/main.ts", "benchmarks/awfy/harness.ts"];
-  for (const dir of ["tests/run", "tests/throw", "tests/cast", "tests/reject"]) {
+  for (const dir of TEST_DIRS) {
     for (const f of listTests(dir)) files.push(f);
   }
   const same = await runJobs(files.map((f) => () => compare(f, baseExe, headExe)), 8);

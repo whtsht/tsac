@@ -144,16 +144,14 @@ function expectPunct(st: ParseState, p: string): void {
   }
 }
 
+function atStatementEnd(st: ParseState): boolean {
+  const t = cur(st);
+  return isPunct(st, ";") || isPunct(st, "}") || t.kind === "eof" || t.nlBefore;
+}
+
 function expectSemicolon(st: ParseState): void {
-  if (isPunct(st, ";")) {
-    st.i += 1;
-  } else {
-    err(
-      st,
-      cur(st).pos,
-      "expected ';' at end of statement (tsac does not use automatic semicolon insertion)",
-    );
-  }
+  if (isPunct(st, ";")) st.i += 1;
+  else if (!atStatementEnd(st)) err(st, cur(st).pos, "expected ';' but found " + describe(cur(st)));
 }
 
 function bindingName(st: ParseState): string {
@@ -380,8 +378,8 @@ function parseObjectType(st: ParseState): TypeNode {
       const type = parseType(st);
       props.push({ name: t.text, type: type, method: false, pos: t.pos });
     }
-    if (isPunct(st, ";") || isPunct(st, ",")) st.i += 1;
-    else if (!isPunct(st, "}")) err(st, cur(st).pos, "expected ';' or '}' but found " + describe(cur(st)));
+    if (isPunct(st, ",")) st.i += 1;
+    else expectSemicolon(st);
   }
   expectPunct(st, "}");
   return { kind: "TObject", props: props, pos: pos };
@@ -1474,19 +1472,7 @@ function parseStatement(st: ParseState, topLevel: boolean): Stmt {
         err(st, t.pos, "return is only allowed inside a function");
         return { kind: "Empty", pos: t.pos };
       }
-      if (isPunct(st, ";")) {
-        st.i += 1;
-        return { kind: "Return", value: undefined, pos: t.pos };
-      }
-      if (cur(st).nlBefore) {
-        err(
-          st,
-          cur(st).pos,
-          "a newline after 'return' is interpreted as 'return;' by automatic semicolon insertion; put the expression on the same line",
-        );
-        return { kind: "Empty", pos: t.pos };
-      }
-      const value = parseExpr(st);
+      const value = atStatementEnd(st) ? undefined : parseExpr(st);
       expectSemicolon(st);
       return { kind: "Return", value: value, pos: t.pos };
     }

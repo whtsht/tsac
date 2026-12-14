@@ -243,10 +243,18 @@ Deno.test("statements", () => {
   );
 });
 
-Deno.test("code relying on automatic semicolon insertion is rejected", () => {
-  assertEquals(rejects("let x = 1\nlet y = 2;"), true);
-  assertEquals(rejects("function f(): number { return\n1; }"), true);
-  assertEquals(rejects("a\n++b;"), true);
+Deno.test("automatic semicolon insertion", () => {
+  assertEquals(p("let x = 1\nlet y = 2"), "(let x 1)\n(let y 2)");
+  assertEquals(p("a\n++b"), "a\n(++pre b)");
+  assertEquals(p("function f(): number { return\n1 }"), "(function f ():number (return) 1)");
+  assertEquals(p("while (a) { if (b) break\ncontinue }"), "(while a {(if b (break)) (continue)})");
+  assertEquals(p("{ a }\nb"), "{a}\nb");
+  assertEquals(p("a\n(b)\nc +\nd"), "(call a b)\n(+ c d)");
+  assertEquals(p("type T = { a: number\nb: string }"), "(type T {a:number b:string})");
+  assertEquals(p("class A { x: number\nstatic y = 1 }"), "(class A (x:number) (static y = 1))");
+  assertEquals(p('import { a } from "./m.ts"\nexport { a }'), "(import a ./m.ts)\n(export a)");
+  assertEquals(rejects("let x = 1 let y = 2"), true);
+  assertEquals(rejects("for (let i = 0\ni < 1\ni += 1) {}"), true);
 });
 
 Deno.test("object literals, object types and type declarations", () => {
@@ -334,7 +342,6 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "type T = { a: number b: number };",
       "interface A extends B { a: number }",
       "type T = never;",
-      "type T = number",
       "function f(): void { type T = number; }",
     ]
   ) {

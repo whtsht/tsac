@@ -31,8 +31,8 @@ import {
   failed,
   LoopCtx,
   NEVER,
-  receiverError,
   report,
+  reportReceiver,
   Scope,
   unparen,
   VarWrite,
@@ -631,9 +631,7 @@ function checkForOf(cx: Cx, s: Stmt & { kind: "ForOf" }, env: Env, out: TStmt[])
   let kind: "array" | "entries" | "keys" | "values" = "array";
   if (call !== undefined) {
     kind = call.name;
-    const recvErr = receiverError(iter);
-    if (!failed(iter) && recvErr !== undefined) report(cx, call.pos, recvErr);
-    else if (!failed(iter) && iter.rep !== "map") {
+    if (!failed(iter) && !reportReceiver(cx, iter, call.pos) && iter.rep !== "map") {
       report(
         cx,
         call.pos,
@@ -647,11 +645,8 @@ function checkForOf(cx: Cx, s: Stmt & { kind: "ForOf" }, env: Env, out: TStmt[])
   if (kind === "array") {
     if (b.kind === "Pair") report(cx, b.keyPos, pairOnly);
     const elem = arrayElem(iter.ty);
-    if (elem === undefined && !failed(iter)) {
-      const recvErr = receiverError(iter);
-      if (recvErr !== undefined) {
-        report(cx, s.iter.pos, recvErr);
-      } else if (iter.rep === "str") {
+    if (elem === undefined && !failed(iter) && !reportReceiver(cx, iter, s.iter.pos)) {
+      if (iter.rep === "str") {
         report(cx, s.iter.pos, "for-of over strings is not supported");
       } else {
         report(

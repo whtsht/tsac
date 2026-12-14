@@ -44,8 +44,8 @@ import {
   errorResult,
   failed,
   NEVER,
-  receiverError,
   report,
+  reportReceiver,
   requireNumber,
 } from "./context.ts";
 import {
@@ -748,11 +748,7 @@ function checkMethodCall(
   if (hasMember(obj.ty, "param") || (obj !== given && obj.rep === "obj")) {
     return checkPropCall(cx, e, callee, given, env);
   }
-  const recvErr = receiverError(obj);
-  if (recvErr !== undefined) {
-    report(cx, callee.pos, recvErr);
-    return errorResult();
-  }
+  if (reportReceiver(cx, obj, callee.pos)) return errorResult();
   if (obj.rep === "map") return checkMapMethod(cx, e, callee, obj, env);
   const cls = classOf(cx, obj.ty);
   if (cls !== undefined) return checkClassMethodCall(cx, e, callee, obj, cls, env);

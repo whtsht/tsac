@@ -233,7 +233,13 @@ export function failed(r: Checked): boolean {
   return r.ty.length === 0 && r.e.k === "num";
 }
 
-export function receiverError(r: Checked): string | undefined {
+export function reportReceiver(cx: Cx, r: Checked, pos: number): boolean {
+  const message = receiverError(r);
+  if (message !== undefined) report(cx, pos, message);
+  return message !== undefined;
+}
+
+function receiverError(r: Checked): string | undefined {
   if (hasMember(r.ty, "unknown")) return "Object is of type 'unknown'.";
   const isNull = hasMember(r.ty, "null");
   const isUndef = hasMember(r.ty, "undef");

@@ -72,7 +72,33 @@ Deno.test("line continuations are not part of the string value", () => {
 });
 
 Deno.test("invalid string literals produce a diagnostic", () => {
-  for (const src of ["'abc", "'a\nb'", "'\\1'", "'\\08'", "'\\xZZ'", "'\\u12'", "'\\u{110000}'", "`t`"]) {
+  for (const src of ["'abc", "'a\nb'", "'\\1'", "'\\08'", "'\\xZZ'", "'\\u12'", "'\\u{110000}'"]) {
+    assertEquals(lex(src).diags.length, 1, src);
+  }
+});
+
+Deno.test("a template literal is split at its substitutions", () => {
+  const diags: Diag[] = [];
+  const t = tokenize("`a${b + `c${d}`}{${{}}}\\`\r\n\re` `x`", diags);
+  assertEquals(diags, []);
+  assertEquals(t.map((x) => x.kind + ":" + x.text + ":" + x.value), [
+    "template:`a${:a",
+    "ident:b:b",
+    "punct:+:+",
+    "template:`c${:c",
+    "ident:d:d",
+    "template:}`:",
+    "template:}{${:{",
+    "punct:{:{",
+    "punct:}:}",
+    "template:}}\\`\r\n\re`:}`\n\ne",
+    "template:`x`:x",
+    "eof::",
+  ]);
+});
+
+Deno.test("invalid template literals produce a diagnostic", () => {
+  for (const src of ["`abc", "`a${b}", "`\\1`", "`\\u12`"]) {
     assertEquals(lex(src).diags.length, 1, src);
   }
 });

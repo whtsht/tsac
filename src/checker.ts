@@ -3,7 +3,17 @@ import { Diag } from "./diag.ts";
 import { evaluationOrder, Module } from "./modules.ts";
 import { FuncSym, TFunc, TProgram, TStmt, VarSym } from "./tir.ts";
 import { Type } from "./types.ts";
-import { Cx, ExportTarget, ModuleScope, report, Scope, TopCall, Writes } from "./checker/context.ts";
+import {
+  Binding,
+  Cx,
+  Env,
+  ExportTarget,
+  ModuleScope,
+  report,
+  Scope,
+  TopCall,
+  Writes,
+} from "./checker/context.ts";
 import { addWrites, newEnv, sameWrites, summarizeWrites } from "./checker/env.ts";
 import { declares, declaresAny, predeclare } from "./checker/names.ts";
 import {
@@ -12,7 +22,9 @@ import {
   checkCtorEnd,
   checkNoCtor,
   checkSuperCall,
+  ctorBody,
   declareClass,
+  methodKey,
   newFuncSym,
   superCallOf,
 } from "./checker/class.ts";
@@ -26,6 +38,7 @@ import {
 } from "./checker/resolve.ts";
 import { checkIntrinsic } from "./checker/intrinsics.ts";
 import { bindDefaults, checkFunctionEnd, checkStmt, declareNestedFunctions } from "./checker/stmt.ts";
+import { checkExpr } from "./checker/expr.ts";
 
 function declareFunction(cx: Cx, top: Scope, f: FuncDecl, cname: string): void {
   if (top.names.has(f.name)) {
@@ -70,11 +83,21 @@ function checkClassBodies(cx: Cx, top: Scope, c: ClassDecl, funcs: TFunc[]): voi
   if (ctor === undefined || init === undefined) checkNoCtor(cx, cls);
   else {
     cx.ctor = cls;
-    out.push(checkBody(cx, top, init, ctor.params, ctor.body, ctor.pos, typeParamScope(cls.typeParams)));
+    out.push(
+      checkBody(
+        cx,
+        top,
+        init,
+        ctor.params,
+        ctorBody(c, ctor, init),
+        ctor.pos,
+        typeParamScope(cls.typeParams),
+      ),
+    );
     cx.ctor = undefined;
   }
   for (const m of c.methods) {
-    const fn = cls.methods.get(m.name);
+    const fn = cls.methods.get(methodKey(m));
     if (fn !== undefined) {
       const typeParams = typeParamScope(cls.typeParams.concat(fn.typeParams));
       out.push(checkBody(cx, top, fn, m.params, m.body, m.pos, typeParams));
@@ -105,6 +128,32 @@ function checkInstanceBodies(cx: Cx, funcs: TFunc[]): void {
   }
 }
 
+// Checks the property initializers of the class of the constructor being checked, as assignments to
+// 'this'. They run when the constructor starts, or in a derived class when 'super' returns
+// (ECMA-262 InitializeInstanceElements), and they see the scope of the class and 'this', not the
+// parameters and variables of the constructor.
+function checkFieldInits(cx: Cx, top: Scope, scope: Scope, env: Env, out: TStmt[]): void {
+  const c = cx.ctor;
+  const self = scope.names.get("this");
+  if (c === undefined || self === undefined) return;
+  const names = new Map<string, Binding>();
+  names.set("this", self);
+  cx.scope = { names: names, parent: top };
+  for (const f of c.decl.fields) {
+    const init = f.init;
+    if (init === undefined) continue;
+    const target: Expr = {
+      kind: "Member",
+      object: { kind: "Ident", name: "this", pos: f.pos },
+      name: f.name,
+      pos: f.pos,
+    };
+    const r = checkExpr(cx, { kind: "Assign", op: "=", target: target, value: init, pos: f.pos }, env, true);
+    out.push({ k: "expr", e: r.e });
+  }
+  cx.scope = scope;
+}
+
 function checkBody(
   cx: Cx,
   top: Scope,
@@ -127,6 +176,7 @@ function checkBody(
   predeclare(cx, scope, stmts, false);
   declareNestedFunctions(cx, stmts, body);
   let supers = 0;
+  if (cx.ctor !== undefined && cx.ctor.decl.base === undefined) checkFieldInits(cx, top, scope, env, body);
   for (const s of stmts) {
     const call = cx.ctor === undefined ? undefined : superCallOf(s);
     if (call === undefined) {
@@ -136,6 +186,7 @@ function checkBody(
     supers += 1;
     const e = checkSuperCall(cx, call, env);
     if (e !== undefined) body.push({ k: "expr", e: e });
+    if (supers === 1) checkFieldInits(cx, top, scope, env, body);
   }
   const c = cx.ctor;
   if (c !== undefined && c.decl.base !== undefined && supers === 0) {

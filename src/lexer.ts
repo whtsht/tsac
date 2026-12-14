@@ -1,7 +1,10 @@
 import { Diag } from "./diag.ts";
 import { numberFromString, stringFromCharCodes } from "./sys.ts";
 
-type TokenKind = "num" | "str" | "ident" | "punct" | "eof";
+// A template literal is lexed as TypeScript's scanner does: a "template" token is a whole template without
+// substitutions, or the part that starts at '`' or at the '}' of a substitution and ends at '`' or '${'. Its
+// text is the source of the part and its value the string it denotes.
+type TokenKind = "num" | "str" | "template" | "ident" | "punct" | "eof";
 
 export interface Token {
   kind: TokenKind;
@@ -14,6 +17,11 @@ export interface Token {
 }
 
 export const INTRINSIC_MARK = "// @zelk-intrinsic";
+
+// Whether a template token ends with '${' rather than '`'.
+export function opensSubstitution(t: Token): boolean {
+  return t.text.charAt(t.text.length - 1) === "{";
+}
 
 export function tokenKey(t: Token): string {
   return t.kind + " " + (t.kind === "str" ? t.value : t.text);
@@ -304,64 +312,101 @@ function readString(st: LexState): string {
       st.pos += 1;
       continue;
     }
-    const escPos = st.pos;
-    st.pos += 1;
-    const e = peek(st, 0);
-    st.pos += 1;
-    if (e === 110) out.push(10);
-    else if (e === 116) out.push(9);
-    else if (e === 114) out.push(13);
-    else if (e === 98) out.push(8);
-    else if (e === 102) out.push(12);
-    else if (e === 118) out.push(11);
-    else if (e === 48 && !isDigit(peek(st, 0))) out.push(0);
-    else if (e >= 48 && e <= 57) {
-      fail(st, escPos, "octal escapes and \\8 \\9 are not allowed in strict mode");
-      return "";
-    } else if (e === 120) {
-      const v = readHex(st, 2);
-      if (v < 0) {
-        fail(st, escPos, "invalid \\x escape");
-        return "";
-      }
-      out.push(v);
-    } else if (e === 117) {
-      if (peek(st, 0) === 123) {
-        st.pos += 1;
-        let v = 0;
-        let n = 0;
-        while (isHexDigit(peek(st, 0))) {
-          v = v * 16 + hexValue(peek(st, 0));
-          st.pos += 1;
-          n += 1;
-          if (v > 0x10ffff) break;
-        }
-        if (n === 0 || v > 0x10ffff || peek(st, 0) !== 125) {
-          fail(st, escPos, "invalid \\u{...} escape");
-          return "";
-        }
-        st.pos += 1;
-        pushCodePoint(out, v);
-      } else {
-        const v = readHex(st, 4);
-        if (v < 0) {
-          fail(st, escPos, "invalid \\u escape");
-          return "";
-        }
-        out.push(v);
-      }
-    } else if (e === 13) {
-      if (peek(st, 0) === 10) st.pos += 1;
-      // deno-lint-ignore no-empty
-    } else if (e === 10 || e === 0x2028 || e === 0x2029) {
-    } else if (e < 0) {
-      fail(st, start, "unterminated string literal");
-      return "";
-    } else {
-      out.push(e);
-    }
+    if (!readEscape(st, out, start, "string")) return "";
   }
   return stringFromCharCodes(out);
+}
+
+// Reads the part of a template literal after its first character ('`' or the '}' that ends a substitution)
+// up to and including '`' or '${'. A line terminator sequence denotes a line feed (ECMA-262 12.9.6).
+function readTemplate(st: LexState): string {
+  const start = st.pos;
+  st.pos += 1;
+  const out: number[] = [];
+  while (true) {
+    if (st.pos >= st.src.length) {
+      fail(st, start, "unterminated template literal");
+      return "";
+    }
+    const c = peek(st, 0);
+    if (c === 96) {
+      st.pos += 1;
+      break;
+    }
+    if (c === 36 && peek(st, 1) === 123) {
+      st.pos += 2;
+      break;
+    }
+    if (c === 13) {
+      out.push(10);
+      st.pos += peek(st, 1) === 10 ? 2 : 1;
+    } else if (c !== 92) {
+      out.push(c);
+      st.pos += 1;
+    } else if (!readEscape(st, out, start, "template")) return "";
+  }
+  return stringFromCharCodes(out);
+}
+
+// Reads the escape sequence at st.pos, which is at a backslash, and appends the code units it denotes.
+function readEscape(st: LexState, out: number[], start: number, what: string): boolean {
+  const escPos = st.pos;
+  st.pos += 1;
+  const e = peek(st, 0);
+  st.pos += 1;
+  if (e === 110) out.push(10);
+  else if (e === 116) out.push(9);
+  else if (e === 114) out.push(13);
+  else if (e === 98) out.push(8);
+  else if (e === 102) out.push(12);
+  else if (e === 118) out.push(11);
+  else if (e === 48 && !isDigit(peek(st, 0))) out.push(0);
+  else if (e >= 48 && e <= 57) {
+    fail(st, escPos, "octal escapes and \\8 \\9 are not allowed in strict mode");
+    return false;
+  } else if (e === 120) {
+    const v = readHex(st, 2);
+    if (v < 0) {
+      fail(st, escPos, "invalid \\x escape");
+      return false;
+    }
+    out.push(v);
+  } else if (e === 117) {
+    if (peek(st, 0) === 123) {
+      st.pos += 1;
+      let v = 0;
+      let n = 0;
+      while (isHexDigit(peek(st, 0))) {
+        v = v * 16 + hexValue(peek(st, 0));
+        st.pos += 1;
+        n += 1;
+        if (v > 0x10ffff) break;
+      }
+      if (n === 0 || v > 0x10ffff || peek(st, 0) !== 125) {
+        fail(st, escPos, "invalid \\u{...} escape");
+        return false;
+      }
+      st.pos += 1;
+      pushCodePoint(out, v);
+    } else {
+      const v = readHex(st, 4);
+      if (v < 0) {
+        fail(st, escPos, "invalid \\u escape");
+        return false;
+      }
+      out.push(v);
+    }
+  } else if (e === 13) {
+    if (peek(st, 0) === 10) st.pos += 1;
+    // deno-lint-ignore no-empty
+  } else if (e === 10 || e === 0x2028 || e === 0x2029) {
+  } else if (e < 0) {
+    fail(st, start, "unterminated " + what + " literal");
+    return false;
+  } else {
+    out.push(e);
+  }
+  return true;
 }
 
 function token(
@@ -379,6 +424,9 @@ function token(
 export function tokenize(src: string, diags: Diag[]): Token[] {
   const st: LexState = { src: src, pos: 0, diags: diags, marked: false };
   const toks: Token[] = [];
+  // The brace depth at the '${' of each open substitution, innermost last.
+  const substitutions: number[] = [];
+  let depth = 0;
   const errorsBefore = diags.length;
   while (diags.length === errorsBefore) {
     st.marked = false;
@@ -407,8 +455,12 @@ export function tokenize(src: string, diags: Diag[]): Token[] {
       }
       const text = src.slice(start, st.pos);
       toks.push(token("ident", text, text, 0, start, nl, marked));
-    } else if (c === 96) {
-      fail(st, start, "template literals are not supported");
+    } else if (c === 96 || (c === 125 && substitutions[substitutions.length - 1] === depth)) {
+      if (c === 125) substitutions.pop();
+      const v = readTemplate(st);
+      const t = token("template", src.slice(start, st.pos), v, 0, start, nl, marked);
+      if (opensSubstitution(t)) substitutions.push(depth);
+      toks.push(t);
     } else {
       let matched = "";
       for (const p of PUNCTS) {
@@ -424,6 +476,8 @@ export function tokenize(src: string, diags: Diag[]): Token[] {
         break;
       }
       st.pos += matched.length;
+      if (matched === "{") depth += 1;
+      if (matched === "}") depth -= 1;
       toks.push(token("punct", matched, matched, 0, start, nl, marked));
     }
   }

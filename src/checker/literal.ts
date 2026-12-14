@@ -33,17 +33,28 @@ import { checkValue } from "./expr.ts";
 import { lookup } from "./names.ts";
 import { checkAssignable, layoutOf } from "./resolve.ts";
 
+// The operand of `as const` keeps the literal types of the literals in it, as in TypeScript's const
+// assertion. zelk has no readonly and no tuple types, so an array literal gets the array type of the union
+// of its elements' types.
+export function checkConst(cx: Cx, e: Expr, env: Env): Checked {
+  const u = unparen(e);
+  if (u.kind === "ArrayLit") return checkArrayLit(cx, u, env, undefined, true);
+  if (u.kind === "ObjectLit") return checkObjectLit(cx, u, env, undefined, true);
+  return checkValue(cx, e, env, undefined);
+}
+
 export function checkArrayLit(
   cx: Cx,
   e: Expr & { kind: "ArrayLit" },
   env: Env,
   expected: Type | undefined,
+  constant: boolean,
 ): Checked {
   const ctxElem = expected === undefined ? undefined : onlyArrayElem(expected);
   const elems: Checked[] = [];
   let acc: Type = NEVER;
   for (const x of e.elems) {
-    const r = checkValue(cx, x, env, ctxElem);
+    const r = constant ? checkConst(cx, x, env) : checkValue(cx, x, env, ctxElem);
     if (ctxElem !== undefined) checkAssignable(cx, x.pos, r.ty, ctxElem);
     acc = union(acc, r.ty);
     elems.push(r);
@@ -58,7 +69,7 @@ export function checkArrayLit(
     return errorResult();
   }
   if (ctxElem === undefined && acc.length === 0) return errorResult();
-  const elem: Type = ctxElem !== undefined ? ctxElem : widen(acc);
+  const elem: Type = ctxElem !== undefined ? ctxElem : constant ? acc : widen(acc);
   const out: TExpr[] = [];
   const rep = elemRepOfType(elem);
   for (const x of elems) out.push(coerce(x, elemValueRep(rep)));
@@ -74,6 +85,7 @@ export function checkObjectLit(
   e: Expr & { kind: "ObjectLit" },
   env: Env,
   expected: Type | undefined,
+  constant: boolean,
 ): Checked {
   let ctx: ObjType | undefined = undefined;
   if (expected !== undefined) {
@@ -110,7 +122,9 @@ export function checkObjectLit(
       );
       ok = false;
     }
-    const r = checkValue(cx, p.value, env, target === undefined ? undefined : target.type);
+    const r = constant
+      ? checkConst(cx, p.value, env)
+      : checkValue(cx, p.value, env, target === undefined ? undefined : target.type);
     if (failed(r)) ok = false;
     if (target !== undefined) checkAssignable(cx, p.value.pos, r.ty, target.type);
     names.push(p.name);
@@ -132,7 +146,7 @@ export function checkObjectLit(
   let i = 0;
   for (const n of names) {
     const r = values[i];
-    if (r !== undefined) own.props.push({ name: n, type: widen(r.ty), method: false });
+    if (r !== undefined) own.props.push({ name: n, type: constant ? r.ty : widen(r.ty), method: false });
     i += 1;
   }
   let obj = own;

@@ -1,8 +1,9 @@
-import { ClassDecl, Expr, Method, Param, Stmt, TypeNode } from "../ast.ts";
+import { Access, ClassDecl, Constructor, Expr, Method, Param, Stmt, TypeNode } from "../ast.ts";
 import { ClassDesc, FuncSym, TExpr, VarSym } from "../tir.ts";
 import {
   assignable,
   findProp,
+  FnParam,
   ObjType,
   STRING,
   Type,
@@ -96,6 +97,47 @@ export function newFuncSym(
   };
 }
 
+// The constructor of a class. One that the parser added to a derived class takes the parameters of
+// the base constructor, as TypeScript's ES2015 output `constructor() { super(...arguments); }` does.
+function ctorSym(
+  cx: Cx,
+  name: string,
+  decl: Constructor,
+  base: ClassSym | undefined,
+  cname: string,
+  self: Type,
+): FuncSym {
+  const init = base === undefined ? undefined : base.init;
+  if (!decl.synthesized || init === undefined) {
+    return newFuncSym(cx, name, decl.params, undefined, cname, self, decl.pos);
+  }
+  const fn = newFuncSym(cx, name, [], undefined, cname, self, decl.pos);
+  for (const p of init.params.slice(1)) {
+    const sym = newVarSym(cx, p.name, false, false, decl.pos);
+    sym.declared = p.declared;
+    sym.ready = true;
+    fn.params.push(sym);
+  }
+  fn.required = init.required;
+  return fn;
+}
+
+// The body of a constructor; for one that the parser added to a derived class, a call of 'super' with
+// its parameters.
+export function ctorBody(c: ClassDecl, decl: Constructor, fn: FuncSym): Stmt[] {
+  if (!decl.synthesized || c.base === undefined) return decl.body;
+  const pos = decl.pos;
+  const args: Expr[] = [];
+  for (const p of fn.params.slice(1)) args.push({ kind: "Ident", name: p.name, pos: pos });
+  const call: Expr = {
+    kind: "Call",
+    callee: { kind: "Ident", name: "super", pos: pos },
+    args: args,
+    pos: pos,
+  };
+  return [{ kind: "ExprStmt", expr: call, pos: pos }];
+}
+
 function instanceType(cx: Cx, c: ClassDecl): ObjType | undefined {
   const entry = cx.mod.types.get(c.name);
   if (entry === undefined || !entry.isClass || entry.decl.pos !== c.pos || entry.type === undefined) {
@@ -140,14 +182,15 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
   const methods = new Map<string, FuncSym>();
   let vtable: FuncSym[] = base === undefined ? [] : base.desc.vtable.slice();
   for (const f of g.decl.methods) {
-    const gf = g.methods.get(f.name);
+    const key = methodKey(f);
+    const gf = g.methods.get(key);
     if (gf === undefined) continue;
     const own = declareTypeParams(cx, f.typeParams, bindings);
-    const fn = newFuncSym(cx, gf.name, f.params, f.ret, prefix + "_m_" + f.name, self, f.pos);
+    const fn = newFuncSym(cx, gf.name, f.params, f.ret, prefix + memberCName(f), self, f.pos);
     cx.typeParams = bindings;
     fn.typeParams = own;
     fn.overloads = declareOverloads(cx, f, fn, self, bindings, false);
-    methods.set(f.name, fn);
+    methods.set(key, fn);
     if (!concrete) {
       fn.vslot = gf.vslot;
       continue;
@@ -158,7 +201,7 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
     }
     const slot = gf.vslot;
     if (slot === undefined) continue;
-    const overridden = slot.root === gf || base === undefined ? undefined : findMethod(base, f.name);
+    const overridden = slot.root === gf || base === undefined ? undefined : findMethod(base, key);
     const root = overridden === undefined || overridden.vslot === undefined ? fn : overridden.vslot.root;
     fn.vslot = { index: slot.index, root: root };
     if (slot.index === vtable.length) vtable.push(fn);
@@ -173,7 +216,7 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
   const gc = g.ctor;
   const ctor = decl === undefined || gc === undefined
     ? undefined
-    : newFuncSym(cx, gc.name, decl.params, undefined, prefix + "_new", self, decl.pos);
+    : ctorSym(cx, gc.name, decl, base, prefix + "_new", self);
   let desc = g.desc;
   if (concrete) {
     const layout = newLayout(obj, "class " + typeToString(self) + " #" + obj.id + " ");
@@ -211,7 +254,7 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
       cx.instanceBodies.push({
         fn: ctor,
         params: decl.params,
-        body: decl.body,
+        body: ctorBody(g.decl, decl, ctor),
         pos: decl.pos,
         bindings: bindings,
         mod: g.mod,
@@ -220,7 +263,7 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
       });
     }
     for (const f of g.decl.methods) {
-      const fn = methods.get(f.name);
+      const fn = methods.get(methodKey(f));
       if (fn === undefined || fn.typeParams.length > 0) continue;
       cx.instanceBodies.push({
         fn: fn,
@@ -392,23 +435,36 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
         "Class '" + c.name + "' defines instance member property '" + f.name + "', but extended class '" +
           base.name + "' defines it as instance member function.",
       );
+    } else if (base !== undefined && findAccessor(base, f.name) !== undefined) {
+      report(
+        cx,
+        f.pos,
+        "'" + f.name + "' is defined as an accessor in class '" + base.name +
+          "', but is overridden here in '" +
+          c.name + "' as an instance property.",
+      );
     }
   }
   let vtable: FuncSym[] = [];
   if (base !== undefined) vtable = base.desc.vtable.slice();
   const methods = new Map<string, FuncSym>();
   for (const f of c.methods) {
-    if (methods.has(f.name) || findProp(obj, f.name) !== undefined) {
+    const key = methodKey(f);
+    const clash = f.kind === "method"
+      ? methods.has("get " + f.name) || methods.has("set " + f.name)
+      : methods.has(f.name);
+    if (methods.has(key) || clash || findProp(obj, f.name) !== undefined) {
       report(cx, f.pos, "Duplicate identifier '" + f.name + "'.");
       continue;
     }
     const own = declareTypeParams(cx, f.typeParams, classScope);
-    const fn = newFuncSym(cx, c.name + "." + f.name, f.params, f.ret, cname + "_m_" + f.name, self, f.pos);
+    const fn = newFuncSym(cx, c.name + "." + f.name, f.params, f.ret, cname + memberCName(f), self, f.pos);
     cx.typeParams = classScope;
     fn.typeParams = own;
     fn.overloads = declareOverloads(cx, f, fn, self, classScope, true);
-    methods.set(f.name, fn);
-    const overridden = base === undefined ? undefined : findMethod(base, f.name);
+    methods.set(key, fn);
+    const overridden = base === undefined ? undefined : findMethod(base, key);
+    if (base !== undefined) checkOverrideKind(cx, c, f, base);
     const isToString = f.name === "toString";
     checkOverrideModifier(cx, c, f, base, overridden !== undefined || (isToString && base !== undefined));
     if (isToString) checkToString(cx, fn, own.length, f.pos);
@@ -497,7 +553,7 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
   const decl = c.ctor;
   const ctor = decl === undefined
     ? undefined
-    : newFuncSym(cx, "new " + c.name, decl.params, undefined, cname + "_new", self, decl.pos);
+    : ctorSym(cx, "new " + c.name, decl, base, cname + "_new", self);
   const cls: ClassSym = {
     name: c.name,
     obj: obj,
@@ -516,9 +572,63 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
     generic: undefined,
     cname: cname,
   };
-  cx.typeParams = new Map();
   cx.classes.set(obj.id, cls);
+  checkImplements(cx, cls);
+  cx.typeParams = new Map();
   top.names.set(c.name, { k: "class", cls: cls });
+}
+
+// Checks that the instances of a class are assignable to each interface that it implements, as
+// TypeScript does: each property of the interface is a public property, accessor or method of the class
+// whose type is assignable to the type of the property.
+function checkImplements(cx: Cx, cls: ClassSym): void {
+  for (const node of cls.decl.implements) {
+    const t = resolveType(cx, node);
+    const m = t[0];
+    if (t.length !== 1 || m === undefined || m.k !== "obj") {
+      report(
+        cx,
+        node.pos,
+        "A class can only implement an object type or intersection of object types with statically known " +
+          "members.",
+      );
+      continue;
+    }
+    const head = "Class '" + cls.name + "' incorrectly implements interface '" + typeToString(t) + "'. ";
+    for (const p of m.obj.props) {
+      const key = findAccessor(cls, p.name) !== undefined ? "get " + p.name : p.name;
+      const ty = memberType(cls, key);
+      const d = memberDecl(cls, key);
+      if (ty === undefined) {
+        report(
+          cx,
+          node.pos,
+          head + "Property '" + p.name + "' is missing in type '" + cls.name + "' but required in type '" +
+            typeToString(t) + "'.",
+        );
+      } else if (d !== undefined && d.access !== "public") {
+        report(cx, node.pos, head + "Property '" + p.name + "' is not public in type '" + cls.name + "'.");
+      } else if (!assignable(ty, p.type)) {
+        report(cx, node.pos, head + "Types of property '" + p.name + "' are incompatible.");
+      }
+    }
+  }
+}
+
+// The type of reading the instance member with the given key (see methodKey).
+function memberType(cls: ClassSym, key: string): Type | undefined {
+  const fn = findMethod(cls, key);
+  if (fn === undefined) {
+    const p = findProp(cls.obj, key);
+    return p === undefined ? undefined : p.type;
+  }
+  if (key.slice(0, 4) === "get ") return fn.ret === undefined ? UNDEFINED : fn.ret;
+  const params: FnParam[] = [];
+  for (let i = 1; i < fn.params.length; i++) {
+    const v = fn.params[i];
+    if (v !== undefined) params.push({ name: v.name, type: v.declared, optional: i >= fn.required });
+  }
+  return [{ k: "fn", params: params, rest: fn.rest, ret: fn.ret }];
 }
 
 function checkToString(cx: Cx, fn: FuncSym, typeParams: number, pos: number): void {
@@ -623,6 +733,72 @@ function findStatic(cls: ClassSym, name: string): FuncSym | undefined {
   return undefined;
 }
 
+// The key of a method in ClassSym.methods: its name, or for an accessor 'get' or 'set' and its name.
+export function methodKey(m: Method): string {
+  return m.kind === "method" ? m.name : m.kind + " " + m.name;
+}
+
+// The suffix of the C name of a method: '#' of a private name and the accessor kind become part of
+// the tag, so that the name stays a C identifier and differs from the names of other members.
+function memberCName(m: Method): string {
+  const priv = m.name.slice(0, 1) === "#";
+  const tag = m.kind === "method" ? "m" : m.kind;
+  return "_" + (priv ? "p" : "") + tag + "_" + (priv ? m.name.slice(1) : m.name);
+}
+
+export function findAccessor(cls: ClassSym, name: string): FuncSym | undefined {
+  const getter = findMethod(cls, "get " + name);
+  return getter !== undefined ? getter : findMethod(cls, "set " + name);
+}
+
+// Rejects a member that a JavaScript class would not inherit the way zelk's dispatch does: a member
+// with a private name of the base class (each class has its own), a method or property in place of an
+// accessor of the base class and the reverse, and one accessor of a pair (the derived property would
+// lack the other).
+function checkOverrideKind(cx: Cx, c: ClassDecl, f: Method, base: ClassSym): void {
+  if (f.name.slice(0, 1) === "#") {
+    if (findMethod(base, methodKey(f)) !== undefined) {
+      report(
+        cx,
+        f.pos,
+        "declaring private name '" + f.name + "' that base class '" + base.name + "' also declares is not " +
+          "supported yet",
+      );
+    }
+    return;
+  }
+  if (f.kind === "method") {
+    if (findAccessor(base, f.name) === undefined) return;
+    report(
+      cx,
+      f.pos,
+      "Class '" + base.name + "' defines instance member accessor '" + f.name + "', but extended class '" +
+        c.name + "' defines it as instance member function.",
+    );
+    return;
+  }
+  if (findMethod(base, f.name) !== undefined) {
+    report(
+      cx,
+      f.pos,
+      "Class '" + base.name + "' defines instance member function '" + f.name + "', but extended class '" +
+        c.name + "' defines it as instance member accessor.",
+    );
+    return;
+  }
+  const other = f.kind === "get" ? "set" : "get";
+  if (findMethod(base, other + " " + f.name) === undefined) return;
+  for (const m of c.methods) {
+    if (m.kind === other && m.name === f.name) return;
+  }
+  report(
+    cx,
+    f.pos,
+    "overriding only the '" + f.kind + "' accessor of '" + f.name + "' is not supported (the property of '" +
+      c.name + "' would have no '" + other + "' accessor; declare both)",
+  );
+}
+
 export function findMethod(cls: ClassSym, name: string): FuncSym | undefined {
   let c: ClassSym | undefined = cls;
   while (c !== undefined) {
@@ -691,7 +867,7 @@ export function callableBeforeInit(cx: Cx, cls: ClassSym, name: string): boolean
     if (d !== owner && d.methods.has(name) && isDerived(d, cls)) return false;
   }
   for (const m of owner.decl.methods) {
-    if (m.name === name) return !stmtsUseThis(m.body);
+    if (methodKey(m) === name) return !stmtsUseThis(m.body);
   }
   return false;
 }
@@ -734,7 +910,11 @@ function stmtUsesThis(s: Stmt): boolean {
       return exprUsesThis(s.cond) || stmtUsesThis(s.body);
     case "For": {
       const init = s.init;
-      if (init !== undefined && (init.kind === "VarDecl" ? stmtUsesThis(init) : exprUsesThis(init))) {
+      if (init !== undefined && init.kind === "VarList") {
+        for (const d of init.decls) {
+          if (stmtUsesThis(d)) return true;
+        }
+      } else if (init !== undefined && exprUsesThis(init)) {
         return true;
       }
       if (s.cond !== undefined && exprUsesThis(s.cond)) return true;
@@ -806,7 +986,11 @@ function exprUsesThis(e: Expr): boolean {
     case "Index":
       return exprUsesThis(e.object) || exprUsesThis(e.index);
     case "As":
+    case "NonNull":
+    case "AsConst":
       return exprUsesThis(e.expr);
+    case "OptChain":
+      return exprUsesThis(e.object) || exprUsesThis(e.rest);
     case "Cond":
       return exprUsesThis(e.cond) || exprUsesThis(e.then) || exprUsesThis(e.else);
     case "Arrow": {
@@ -1113,4 +1297,78 @@ export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, generic: ClassS
     ty: [{ k: "obj", obj: cls.obj }],
     rep: "obj",
   };
+}
+
+interface MemberDecl {
+  owner: ClassSym;
+  access: Access;
+  readonly: boolean;
+}
+
+// The declaration of the instance member with the given key (see methodKey) in cls or a base class.
+function memberDecl(cls: ClassSym, key: string): MemberDecl | undefined {
+  let c: ClassSym | undefined = cls;
+  while (c !== undefined) {
+    for (const f of c.decl.fields) {
+      if (f.name === key) return { owner: c, access: f.access, readonly: f.readonly };
+    }
+    for (const m of c.decl.methods) {
+      if (methodKey(m) === key) return { owner: c, access: m.access, readonly: false };
+    }
+    c = c.base;
+  }
+  return undefined;
+}
+
+// The class whose body contains the code being checked: the class of 'this' in the innermost
+// method or constructor.
+function enclosingClass(cx: Cx): ClassSym | undefined {
+  let s: Scope | undefined = cx.scope;
+  while (s !== undefined) {
+    const b = s.names.get("this");
+    if (b !== undefined) return b.k === "var" ? classOf(cx, b.sym.declared) : undefined;
+    s = s.parent;
+  }
+  return undefined;
+}
+
+// Reports an access to a private or protected member from outside the class body that may access it,
+// as TypeScript does: a private member (also one with a '#' name) within the body of the class that
+// declares it, and a protected member also within the bodies of its subclasses.
+export function checkAccess(cx: Cx, cls: ClassSym, key: string, name: string, pos: number): boolean {
+  const d = memberDecl(cls, key);
+  if (d === undefined || d.access === "public") return true;
+  const here = enclosingClass(cx);
+  if (d.access === "private" && here !== undefined && here.decl === d.owner.decl) return true;
+  if (d.access === "protected" && here !== undefined && isDerived(here, d.owner)) return true;
+  const owner = d.owner.name;
+  if (name.slice(0, 1) === "#") {
+    report(
+      cx,
+      pos,
+      "Property '" + name + "' is not accessible outside class '" + owner + "' because it has a private " +
+        "identifier.",
+    );
+  } else if (d.access === "private") {
+    report(cx, pos, "Property '" + name + "' is private and only accessible within class '" + owner + "'.");
+  } else {
+    report(
+      cx,
+      pos,
+      "Property '" + name + "' is protected and only accessible within class '" + owner + "' and its " +
+        "subclasses.",
+    );
+  }
+  return false;
+}
+
+// Reports an assignment to a readonly property other than one to 'this' in the constructor of the
+// class that declares it (TypeScript allows only that one).
+export function checkWritable(cx: Cx, cls: ClassSym, target: Expr & { kind: "Member" }): boolean {
+  const d = memberDecl(cls, target.name);
+  if (d === undefined || !d.readonly) return true;
+  const c = cx.ctor;
+  if (c !== undefined && c.decl === d.owner.decl && isThis(target.object)) return true;
+  report(cx, target.pos, "Cannot assign to '" + target.name + "' because it is a read-only property.");
+  return false;
 }

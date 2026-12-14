@@ -1,8 +1,10 @@
 import {
+  Access,
   ArrowParam,
   AssignOp,
   BinaryOp,
   CatchClause,
+  CHAIN_BASE,
   ClassDecl,
   ClassField,
   Constructor,
@@ -25,9 +27,10 @@ import {
   TypeNode,
   TypeParam,
   VarDecl,
+  VarList,
 } from "./ast.ts";
 import { Diag } from "./diag.ts";
-import { INTRINSIC_MARK, Token, tokenize, tokenKey } from "./lexer.ts";
+import { INTRINSIC_MARK, opensSubstitution, Token, tokenize, tokenKey } from "./lexer.ts";
 
 interface ParseState {
   toks: Token[];
@@ -97,7 +100,6 @@ const RESERVED: string[] = [
 
 const UNSUPPORTED_EXPR_KEYWORDS: string[] = [
   "function",
-  "class",
   "void",
   "delete",
   "await",
@@ -436,7 +438,23 @@ function binaryInfo(t: Token): BinInfo | undefined {
   return undefined;
 }
 
-const ASSIGN_OPS: AssignOp[] = ["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>="];
+const ASSIGN_OPS: AssignOp[] = [
+  "=",
+  "+=",
+  "-=",
+  "*=",
+  "/=",
+  "%=",
+  "&=",
+  "|=",
+  "^=",
+  "<<=",
+  ">>=",
+  ">>>=",
+  "&&=",
+  "||=",
+  "??=",
+];
 
 function toAssignOp(p: string): AssignOp | undefined {
   for (const op of ASSIGN_OPS) {
@@ -445,7 +463,7 @@ function toAssignOp(p: string): AssignOp | undefined {
   return undefined;
 }
 
-const UNSUPPORTED_ASSIGN: string[] = ["**=", "&&=", "||=", "??="];
+const UNSUPPORTED_ASSIGN: string[] = ["**="];
 
 function parseExpr(st: ParseState): Expr {
   if (isPunct(st, ",")) {
@@ -639,8 +657,9 @@ function parseBinary(st: ParseState, minPrec: number): Expr {
     if (op === "as") {
       st.i += 1;
       if (isKeyword(st, "const")) {
-        err(st, cur(st).pos, "'as const' is not supported");
-        break;
+        st.i += 1;
+        left = { kind: "AsConst", expr: left, pos: t.pos };
+        continue;
       }
       const type = parseType(st);
       left = { kind: "As", expr: left, type: type, pos: t.pos };
@@ -693,13 +712,31 @@ function parsePostfix(st: ParseState): Expr {
 }
 
 function parseCallMember(st: ParseState): Expr {
-  let e = parsePrimary(st);
+  return parseAccesses(st, parsePrimary(st));
+}
+
+// Parses the member accesses, element accesses, calls and non-null assertions that follow e.
+function parseAccesses(st: ParseState, object: Expr): Expr {
+  let e = object;
   while (!st.failed) {
     const t = cur(st);
+    if (t.kind === "template" && t.text.startsWith("`")) {
+      err(st, t.pos, "tagged templates are not supported");
+      break;
+    }
     if (t.kind !== "punct") break;
     if (t.text === ".") {
       st.i += 1;
       const n = cur(st);
+      if (n.kind === "punct" && n.text === "#" && next(st).kind === "ident" && next(st).pos === n.pos + 1) {
+        if (!st.inClass) {
+          err(st, n.pos, "Private field '#" + next(st).text + "' must be declared in an enclosing class.");
+          break;
+        }
+        e = { kind: "Member", object: e, name: "#" + next(st).text, pos: n.pos };
+        st.i += 2;
+        continue;
+      }
       if (n.kind !== "ident") {
         err(st, n.pos, "expected a property name");
         break;
@@ -714,11 +751,29 @@ function parseCallMember(st: ParseState): Expr {
     } else if (t.text === "(") {
       e = { kind: "Call", callee: e, args: parseArgs(st), pos: t.pos };
     } else if (t.text === "?.") {
-      err(st, t.pos, "optional chaining ?. is not supported");
-      break;
+      st.i += 1;
+      const base: Expr = { kind: "Ident", name: CHAIN_BASE, pos: t.pos };
+      const n = cur(st);
+      let first: Expr;
+      if (n.kind === "ident") {
+        st.i += 1;
+        first = { kind: "Member", object: base, name: n.text, pos: n.pos };
+      } else if (isPunct(st, "[")) {
+        st.i += 1;
+        const index = parseExpr(st);
+        expectPunct(st, "]");
+        first = { kind: "Index", object: base, index: index, pos: n.pos };
+      } else if (isPunct(st, "(")) {
+        err(st, n.pos, "optional calls ('?.()') are not supported");
+        break;
+      } else {
+        err(st, n.pos, "expected a property name");
+        break;
+      }
+      return { kind: "OptChain", object: e, rest: parseAccesses(st, first), pos: t.pos };
     } else if (t.text === "!" && !t.nlBefore) {
-      err(st, t.pos, "non-null assertion ! is not supported");
-      break;
+      st.i += 1;
+      e = { kind: "NonNull", expr: e, pos: t.pos };
     } else {
       break;
     }
@@ -764,6 +819,7 @@ function parsePrimary(st: ParseState): Expr {
     st.i += 1;
     return { kind: "Str", value: t.value, pos: t.pos };
   }
+  if (t.kind === "template" && t.text.startsWith("`")) return parseTemplate(st);
   if (t.kind === "ident") {
     if (t.text === "true" || t.text === "false") {
       st.i += 1;
@@ -796,6 +852,13 @@ function parsePrimary(st: ParseState): Expr {
       }
       st.i += 1;
       return { kind: "Ident", name: "super", pos: t.pos };
+    }
+    if (t.text === "class") {
+      return rejectExpr(
+        st,
+        t.pos,
+        "class expressions are only supported as the initializer of a top-level 'const' declaration",
+      );
     }
     if (UNSUPPORTED_EXPR_KEYWORDS.includes(t.text)) {
       return rejectExpr(st, t.pos, "unsupported syntax: " + t.text);
@@ -836,6 +899,35 @@ function parsePrimary(st: ParseState): Expr {
   return rejectExpr(st, t.pos, "expected an expression but found " + describe(t));
 }
 
+// A template literal is the concatenation of its strings and substitutions, as TypeScript's ES2015 transform
+// lowers it: `a${x}b` is "a" + x + "b". The first operand is a string, so each '+' converts the substitution
+// with ToString, as the template does.
+function parseTemplate(st: ParseState): Expr {
+  let part = cur(st);
+  st.i += 1;
+  let e: Expr = { kind: "Str", value: part.value, pos: part.pos };
+  while (!st.failed && opensSubstitution(part)) {
+    const sub = parseExpr(st);
+    e = { kind: "Binary", op: "+", left: e, right: sub, pos: sub.pos };
+    part = cur(st);
+    if (part.kind !== "template" || !part.text.startsWith("}")) {
+      err(st, part.pos, "expected '}' but found " + describe(part));
+      break;
+    }
+    st.i += 1;
+    if (part.value !== "") {
+      e = {
+        kind: "Binary",
+        op: "+",
+        left: e,
+        right: { kind: "Str", value: part.value, pos: part.pos },
+        pos: part.pos,
+      };
+    }
+  }
+  return e;
+}
+
 function parseObjectLit(st: ParseState): Expr {
   const pos = cur(st).pos;
   st.i += 1;
@@ -868,10 +960,21 @@ function parseObjectLit(st: ParseState): Expr {
   return { kind: "ObjectLit", props: props, pos: pos };
 }
 
-function parseVarDecl(st: ParseState): VarDecl {
+// One VarDecl for each variable of the declaration. A variable after the first is at the position of its
+// name, which identifies its declaration.
+function parseVarDecls(st: ParseState): VarDecl[] {
   const kw = cur(st);
   const decl = kw.text === "const" ? "const" : "let";
   st.i += 1;
+  const decls = [parseDeclarator(st, decl, kw.pos)];
+  while (!st.failed && isPunct(st, ",")) {
+    st.i += 1;
+    decls.push(parseDeclarator(st, decl, cur(st).pos));
+  }
+  return decls;
+}
+
+function parseDeclarator(st: ParseState, decl: "let" | "const", pos: number): VarDecl {
   if (isPunct(st, "{") || isPunct(st, "[")) {
     err(st, cur(st).pos, "destructuring is not supported");
   }
@@ -896,9 +999,6 @@ function parseVarDecl(st: ParseState): VarDecl {
       );
     }
   }
-  if (!st.failed && isPunct(st, ",")) {
-    err(st, cur(st).pos, "declaring multiple variables in one declaration is not supported");
-  }
   return {
     kind: "VarDecl",
     decl: decl,
@@ -906,7 +1006,7 @@ function parseVarDecl(st: ParseState): VarDecl {
     type: type,
     init: init,
     exported: false,
-    pos: kw.pos,
+    pos: pos,
   };
 }
 
@@ -926,8 +1026,11 @@ function parseBlock(st: ParseState): Stmt[] {
       err(st, cur(st).pos, "expected '}'");
       break;
     }
-    starts.push(st.i);
-    body.push(parseStatement(st, false));
+    const start = st.i;
+    const before = body.length;
+    parseStatementInto(st, false, body);
+    // A declaration of several variables is several statements; the first one spans its tokens.
+    for (let k = before; k < body.length; k++) starts.push(k === before ? start : st.i);
   }
   starts.push(st.i);
   expectPunct(st, "}");
@@ -1147,17 +1250,7 @@ function parseFunctionBody(st: ParseState): Stmt[] {
   return body;
 }
 
-const MEMBER_MODIFIERS: string[] = [
-  "get",
-  "set",
-  "private",
-  "protected",
-  "public",
-  "readonly",
-  "abstract",
-  "async",
-  "accessor",
-];
+const MEMBER_MODIFIERS: string[] = ["abstract", "async", "accessor"];
 
 function memberNameFollows(st: ParseState): boolean {
   const n = next(st);
@@ -1165,10 +1258,107 @@ function memberNameFollows(st: ParseState): boolean {
     (n.kind === "punct" && (n.text === "[" || n.text === "*" || n.text === "#"));
 }
 
+interface MemberModifiers {
+  access: Access | undefined;
+  isStatic: boolean;
+  isOverride: boolean;
+  isReadonly: boolean;
+  isDeclare: boolean;
+}
+
+// The modifiers before a class member, in the order that TypeScript requires: an accessibility
+// modifier, then 'static', then 'override', then 'readonly'.
+function parseMemberModifiers(st: ParseState): MemberModifiers {
+  const mods: MemberModifiers = {
+    access: undefined,
+    isStatic: false,
+    isOverride: false,
+    isReadonly: false,
+    isDeclare: false,
+  };
+  while (!st.failed && cur(st).kind === "ident" && memberNameFollows(st)) {
+    const t = cur(st);
+    const later = mods.isReadonly ? "readonly" : mods.isOverride ? "override" : mods.isStatic ? "static" : "";
+    if (t.text === "public" || t.text === "private" || t.text === "protected") {
+      if (mods.access !== undefined) err(st, t.pos, "Accessibility modifier already seen.");
+      else if (later !== "") {
+        err(st, t.pos, "'" + t.text + "' modifier must precede '" + later + "' modifier.");
+      }
+      mods.access = t.text;
+    } else if (t.text === "static") {
+      if (later !== "") err(st, t.pos, "'static' modifier must precede '" + later + "' modifier.");
+      mods.isStatic = true;
+    } else if (t.text === "override") {
+      if (mods.isReadonly) err(st, t.pos, "'override' modifier must precede 'readonly' modifier.");
+      mods.isOverride = true;
+    } else if (t.text === "readonly") {
+      mods.isReadonly = true;
+    } else if (t.text === "declare" && next(st).kind === "ident") {
+      mods.isDeclare = true;
+    } else {
+      break;
+    }
+    st.i += 1;
+  }
+  return mods;
+}
+
+// A member name: an identifier or a private name ('#' directly followed by an identifier).
+function memberName(st: ParseState): Token | undefined {
+  const t = cur(st);
+  if (t.kind === "ident") {
+    st.i += 1;
+    return t;
+  }
+  const n = next(st);
+  if (t.kind === "punct" && t.text === "#" && n.kind === "ident" && n.pos === t.pos + 1) {
+    st.i += 2;
+    return {
+      kind: "ident",
+      text: "#" + n.text,
+      value: "",
+      num: 0,
+      pos: t.pos,
+      nlBefore: t.nlBefore,
+      marked: false,
+    };
+  }
+  err(st, t.pos, "unsupported class member: " + describe(t));
+  return undefined;
+}
+
 function parseClass(st: ParseState): ClassDecl {
   const pos = cur(st).pos;
   st.i += 1;
+  return parseClassRest(st, bindingName(st), pos);
+}
+
+// `const X = class ... {}` at the top level declares class X: the anonymous class takes the name of
+// the binding (ECMA-262 NamedEvaluation), and both bindings are uninitialized until the declaration
+// runs.
+function parseClassExpressionDecl(st: ParseState): ClassDecl {
+  st.i += 1;
   const name = bindingName(st);
+  st.i += 1;
+  const pos = cur(st).pos;
+  st.i += 1;
+  const n = cur(st);
+  if (n.kind === "ident" && n.text !== "extends" && n.text !== "implements") {
+    err(st, n.pos, "named class expressions are not supported yet");
+  }
+  const c = parseClassRest(st, name, pos);
+  expectSemicolon(st);
+  return c;
+}
+
+function isClassExpressionDecl(st: ParseState): boolean {
+  const eq = st.toks[st.i + 2];
+  const t = st.toks[st.i + 3];
+  return isKeyword(st, "const") && next(st).kind === "ident" && eq !== undefined && eq.kind === "punct" &&
+    eq.text === "=" && t !== undefined && t.kind === "ident" && t.text === "class";
+}
+
+function parseClassRest(st: ParseState, name: string, pos: number): ClassDecl {
   const typeParams = parseTypeParams(st);
   let base: { name: string; args: TypeNode[] | undefined; pos: number } | undefined = undefined;
   if (!st.failed && isKeyword(st, "extends")) {
@@ -1185,7 +1375,15 @@ function parseClass(st: ParseState): ClassDecl {
       }
     }
   }
-  if (!st.failed && isKeyword(st, "implements")) err(st, cur(st).pos, "'implements' is not supported");
+  const interfaces: TypeNode[] = [];
+  if (!st.failed && isKeyword(st, "implements")) {
+    st.i += 1;
+    interfaces.push(parseType(st));
+    while (!st.failed && isPunct(st, ",")) {
+      st.i += 1;
+      interfaces.push(parseType(st));
+    }
+  }
   expectPunct(st, "{");
   const fields: ClassField[] = [];
   const methods: Method[] = [];
@@ -1204,53 +1402,75 @@ function parseClass(st: ParseState): ClassDecl {
       st.i += 1;
       continue;
     }
-    const isStatic = cur(st).text === "static" && memberNameFollows(st);
-    if (isStatic) st.i += 1;
-    const isOverride = cur(st).text === "override" && memberNameFollows(st);
-    if (isOverride) st.i += 1;
-    if (isOverride && cur(st).text === "static" && memberNameFollows(st)) {
-      err(st, cur(st).pos, "'static' modifier must precede 'override' modifier.");
-      break;
-    }
+    const mods = parseMemberModifiers(st);
+    const isStatic = mods.isStatic;
+    const isOverride = mods.isOverride;
+    const isDeclare = mods.isDeclare;
     const t = cur(st);
-    if (t.kind !== "ident") {
-      err(st, t.pos, "unsupported class member: " + describe(t));
-      break;
-    }
-    const n = next(st);
-    const nameFollows = memberNameFollows(st);
-    const isDeclare = t.text === "declare" && n.kind === "ident";
-    if (!isDeclare && MEMBER_MODIFIERS.includes(t.text) && nameFollows) {
+    if (st.failed) break;
+    if (t.kind === "ident" && MEMBER_MODIFIERS.includes(t.text) && memberNameFollows(st)) {
       err(st, t.pos, "'" + t.text + "' class members are not supported yet");
       break;
     }
-    if (isDeclare) st.i += 1;
-    const m = cur(st);
-    st.i += 1;
+    let kind: "method" | "get" | "set" = "method";
+    if (t.kind === "ident" && (t.text === "get" || t.text === "set") && memberNameFollows(st)) {
+      kind = t.text;
+      st.i += 1;
+    }
+    const m = memberName(st);
+    if (m === undefined) break;
+    const isPrivateName = m.text.slice(0, 1) === "#";
+    if (isPrivateName && mods.access !== undefined) {
+      err(st, t.pos, "An accessibility modifier cannot be used with a private identifier.");
+    }
+    if (isStatic && (mods.access === "private" || mods.access === "protected" || isPrivateName)) {
+      err(st, t.pos, "private and protected static members are not supported yet");
+    }
+    const access: Access = isPrivateName ? "private" : mods.access === undefined ? "public" : mods.access;
     if (!isDeclare && m.text === "constructor" && isPunct(st, "<")) {
       err(st, cur(st).pos, "generic methods are not supported yet");
       break;
     }
     const methodTypeParams: TypeParam[] = isDeclare ? [] : parseTypeParams(st);
     if (!isDeclare && isPunct(st, "(")) {
+      if (mods.isReadonly) err(st, t.pos, "'readonly' modifier can only appear on a property declaration.");
       const params = parseParams(st);
-      if (m.text === "constructor" && !isStatic) {
+      if (m.text === "constructor" && !isStatic && kind === "method") {
         if (isOverride) err(st, m.pos, "'override' modifier cannot appear on a constructor declaration.");
+        if (mods.access !== undefined) {
+          err(st, t.pos, "'" + mods.access + "' constructors are not supported yet");
+        }
         if (ctor !== undefined) err(st, m.pos, "Multiple constructor implementations are not allowed.");
         if (!st.failed && isPunct(st, ":")) {
           err(st, cur(st).pos, "Type annotation cannot appear on a constructor declaration.");
         }
-        ctor = { params: params, body: parseFunctionBody(st), pos: m.pos };
+        ctor = { params: params, body: parseFunctionBody(st), synthesized: false, pos: m.pos };
         continue;
       }
-      if (!st.failed && !isPunct(st, ":")) {
-        err(st, cur(st).pos, "method '" + m.text + "' needs a return type annotation");
+      if (kind !== "method" && isStatic) err(st, t.pos, "static accessors are not supported yet");
+      if (kind !== "method" && methodTypeParams.length > 0) {
+        err(st, m.pos, "An accessor cannot have type parameters.");
       }
-      expectPunct(st, ":");
-      const ret = parseType(st);
+      if (kind === "get" && params.length > 0) err(st, m.pos, "A 'get' accessor cannot have parameters.");
+      const only = params[0];
+      if (kind === "set" && (params.length !== 1 || only === undefined || only.optional)) {
+        err(st, m.pos, "A 'set' accessor must have exactly one parameter.");
+      }
+      let ret: TypeNode = { kind: "TPrim", name: "void", pos: m.pos };
+      if (kind === "set") {
+        if (!st.failed && isPunct(st, ":")) {
+          err(st, cur(st).pos, "A 'set' accessor cannot have a return type annotation.");
+        }
+      } else {
+        if (!st.failed && !isPunct(st, ":")) {
+          err(st, cur(st).pos, "method '" + m.text + "' needs a return type annotation");
+        }
+        expectPunct(st, ":");
+        ret = parseType(st);
+      }
       const sig: Signature = { typeParams: methodTypeParams, params: params, ret: ret, pos: m.pos };
       missingImplementation(st, overloads, overloadName === m.text && overloadStatic === isStatic);
-      if (!st.failed && !isPunct(st, "{")) {
+      if (kind === "method" && !st.failed && !isPunct(st, "{")) {
         rejectInitializers(st, params);
         expectSemicolon(st);
         overloads.push(sig);
@@ -1260,7 +1480,9 @@ function parseClass(st: ParseState): ClassDecl {
         continue;
       }
       const method: Method = {
+        kind: kind,
         name: m.text,
+        access: access,
         typeParams: methodTypeParams,
         params: params,
         ret: ret,
@@ -1273,6 +1495,10 @@ function parseClass(st: ParseState): ClassDecl {
       if (isStatic) statics.push(method);
       else methods.push(method);
       continue;
+    }
+    if (kind !== "method") {
+      err(st, cur(st).pos, "expected '(' but found " + describe(cur(st)));
+      break;
     }
     if (isStatic && !isOverride) {
       if (isDeclare) err(st, t.pos, "'declare' static properties are not supported");
@@ -1295,35 +1521,67 @@ function parseClass(st: ParseState): ClassDecl {
       break;
     }
     if (m.text === "constructor") err(st, m.pos, "Classes may not have a field named 'constructor'.");
+    let optional = false;
     if (!st.failed && isPunct(st, "?")) {
-      err(st, cur(st).pos, "optional class properties are not supported yet");
+      optional = true;
+      st.i += 1;
     }
     if (!st.failed && isPunct(st, "!")) {
       err(st, cur(st).pos, "definite assignment assertions ('!') are not supported");
     }
-    if (!st.failed && !isPunct(st, ":")) {
-      err(st, cur(st).pos, "property '" + m.text + "' needs a type annotation");
+    let type: TypeNode | undefined = undefined;
+    if (!st.failed && isPunct(st, ":")) {
+      st.i += 1;
+      type = parseType(st);
     }
-    expectPunct(st, ":");
-    const type = parseType(st);
+    let init: Expr | undefined = undefined;
     if (!st.failed && isPunct(st, "=")) {
+      if (isDeclare) err(st, cur(st).pos, "Initializers are not allowed in ambient contexts.");
+      st.i += 1;
+      init = parseAssign(st);
+    }
+    if (type === undefined) type = typeOfInitializer(init);
+    if (!st.failed && type === undefined) {
       err(
         st,
-        cur(st).pos,
-        "property initializers are not supported yet (assign the property in the constructor)",
+        m.pos,
+        "property '" + m.text + "' needs a type annotation (zelk infers the type only from a literal or an " +
+          "arrow function whose parameter and return types are annotated)",
       );
     }
     expectSemicolon(st);
-    fields.push({ name: m.text, type: type, declare: isDeclare, pos: m.pos });
+    if (type === undefined) break;
+    if (optional) {
+      type = {
+        kind: "TUnion",
+        types: [type, { kind: "TPrim", name: "undefined", pos: m.pos }],
+        pos: type.pos,
+      };
+    }
+    fields.push({
+      name: m.text,
+      type: type,
+      declare: isDeclare,
+      readonly: mods.isReadonly,
+      access: access,
+      init: init,
+      pos: m.pos,
+    });
   }
   missingImplementation(st, overloads, false);
   st.inClass = false;
   expectPunct(st, "}");
+  let initialized = false;
+  for (const f of fields) {
+    if (f.init !== undefined) initialized = true;
+  }
+  if (initialized && ctor === undefined) ctor = { params: [], body: [], synthesized: true, pos: pos };
   return {
     kind: "ClassDecl",
     name: name,
     typeParams: typeParams,
     base: base,
+    implements: interfaces,
     fields: fields,
     ctor: ctor,
     methods: methods,
@@ -1340,6 +1598,31 @@ function missingImplementation(st: ParseState, overloads: Signature[], follows: 
   if (first !== undefined && !follows) {
     err(st, first.pos, "Function implementation is missing or not immediately following the declaration.");
   }
+}
+
+// The type of a property without a type annotation, from its initializer, as TypeScript's
+// --isolatedDeclarations infers it: a literal gives its widened primitive type and an arrow function
+// with annotated parameters and return type gives its function type.
+function typeOfInitializer(init: Expr | undefined): TypeNode | undefined {
+  if (init === undefined) return undefined;
+  const pos = init.pos;
+  if (init.kind === "Num") return { kind: "TPrim", name: "number", pos: pos };
+  if (init.kind === "Str") return { kind: "TPrim", name: "string", pos: pos };
+  if (init.kind === "Bool") return { kind: "TPrim", name: "boolean", pos: pos };
+  if (init.kind !== "Arrow" || init.ret === undefined) return undefined;
+  const params: Param[] = [];
+  for (const p of init.params) {
+    if (p.type === undefined) return undefined;
+    params.push({
+      name: p.name,
+      type: p.type,
+      optional: p.optional || p.init !== undefined,
+      rest: p.rest,
+      init: undefined,
+      pos: p.pos,
+    });
+  }
+  return { kind: "TFunc", params: params, ret: init.ret, pos: pos };
 }
 
 function parseLoopBody(st: ParseState): Stmt {
@@ -1393,9 +1676,9 @@ function parseFor(st: ParseState): Stmt {
     };
     return parseForOfRest(st, decl, binding, pos);
   }
-  let init: VarDecl | Expr | undefined = undefined;
+  let init: VarList | Expr | undefined = undefined;
   if (isKeyword(st, "const") || isKeyword(st, "let")) {
-    init = parseVarDecl(st);
+    init = { kind: "VarList", decls: parseVarDecls(st) };
   } else if (isKeyword(st, "var")) {
     err(st, cur(st).pos, "var is not supported; use let or const");
   } else if (!isPunct(st, ";")) {
@@ -1517,6 +1800,21 @@ const UNSUPPORTED_STMT_KEYWORDS: string[] = [
   "async",
 ];
 
+// Appends a statement to body, a declaration of several variables as one VarDecl for each.
+function parseStatementInto(st: ParseState, topLevel: boolean, body: Stmt[]): void {
+  if (topLevel && isClassExpressionDecl(st)) {
+    body.push(parseClassExpressionDecl(st));
+    return;
+  }
+  const n = next(st);
+  if ((isKeyword(st, "let") || isKeyword(st, "const")) && !(n.kind === "ident" && n.text === "enum")) {
+    for (const d of parseVarDecls(st)) body.push(d);
+    expectSemicolon(st);
+    return;
+  }
+  body.push(parseStatement(st, topLevel));
+}
+
 function parseStatement(st: ParseState, topLevel: boolean): Stmt {
   const t = cur(st);
   if (t.kind === "punct") {
@@ -1544,13 +1842,8 @@ function parseStatement(st: ParseState, topLevel: boolean): Stmt {
       return parseClass(st);
     }
     if (k === "function") return parseFunction(st);
-    if (k === "let" || k === "const") {
-      if (k === "const" && next(st).kind === "ident" && next(st).text === "enum") {
-        return rejectStmt(st, t.pos, "unsupported syntax: const enum");
-      }
-      const d = parseVarDecl(st);
-      expectSemicolon(st);
-      return d;
+    if (k === "const" && next(st).kind === "ident" && next(st).text === "enum") {
+      return rejectStmt(st, t.pos, "unsupported syntax: const enum");
     }
     if (k === "if") {
       st.i += 1;
@@ -1760,7 +2053,7 @@ function parseExportList(st: ParseState, imports: ImportDecl[], exports: ExportN
   if (!st.failed) imports.push(d);
 }
 
-function parseExport(st: ParseState): Stmt {
+function parseExport(st: ParseState, body: Stmt[]): void {
   const pos = cur(st).pos;
   st.i += 1;
   const t = cur(st);
@@ -1778,13 +2071,18 @@ function parseExport(st: ParseState): Stmt {
           "or an export list ('export { a, b as c };')",
       );
     }
-    return { kind: "Empty", pos: pos };
+    body.push({ kind: "Empty", pos: pos });
+    return;
   }
-  const s = parseStatement(st, true);
-  if (s.kind === "FuncDecl" || s.kind === "VarDecl" || s.kind === "TypeDecl" || s.kind === "ClassDecl") {
-    s.exported = true;
+  const first = body.length;
+  parseStatementInto(st, true, body);
+  for (let i = first; i < body.length; i++) {
+    const s = body[i];
+    if (s === undefined) continue;
+    if (s.kind === "FuncDecl" || s.kind === "VarDecl" || s.kind === "TypeDecl" || s.kind === "ClassDecl") {
+      s.exported = true;
+    }
   }
-  return s;
 }
 
 export function parse(src: string, base: number, diags: Diag[]): Program {
@@ -1817,8 +2115,8 @@ export function parse(src: string, base: number, diags: Diag[]): Program {
       if (!st.failed) imports.push(d);
     } else if (isKeyword(st, "export") && next(st).kind === "punct" && next(st).text === "{") {
       parseExportList(st, imports, exports);
-    } else if (isKeyword(st, "export")) body.push(parseExport(st));
-    else body.push(parseStatement(st, true));
+    } else if (isKeyword(st, "export")) parseExport(st, body);
+    else parseStatementInto(st, true, body);
   }
   for (let i = 0; i < toks.length && !st.failed; i++) {
     const t = toks[i];

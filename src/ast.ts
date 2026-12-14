@@ -55,7 +55,22 @@ export type BinaryOp =
   | "<<"
   | ">>"
   | ">>>";
-export type AssignOp = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" | ">>>=";
+export type AssignOp =
+  | "="
+  | "+="
+  | "-="
+  | "*="
+  | "/="
+  | "%="
+  | "&="
+  | "|="
+  | "^="
+  | "<<="
+  | ">>="
+  | ">>>="
+  | "&&="
+  | "||="
+  | "??=";
 type UnaryOp = "-" | "+" | "!" | "~" | "typeof";
 
 export type Expr =
@@ -76,6 +91,9 @@ export type Expr =
   | { kind: "Member"; object: Expr; name: string; pos: number }
   | { kind: "Index"; object: Expr; index: Expr; pos: number }
   | { kind: "As"; expr: Expr; type: TypeNode; pos: number }
+  | { kind: "NonNull"; expr: Expr; pos: number }
+  | { kind: "AsConst"; expr: Expr; pos: number }
+  | { kind: "OptChain"; object: Expr; rest: Expr; pos: number }
   | { kind: "Cond"; cond: Expr; then: Expr; else: Expr; pos: number }
   | {
     kind: "Arrow";
@@ -85,6 +103,11 @@ export type Expr =
     expr: Expr | undefined;
     pos: number;
   };
+
+// An optional chain such as `a?.b.c` is { kind: "OptChain", object: a, rest: CHAIN_BASE.b.c }, where the
+// identifier CHAIN_BASE in rest names the value of object; the chain is undefined when that value is null
+// or undefined, and the value of rest otherwise. A chain nested in rest binds CHAIN_BASE again.
+export const CHAIN_BASE = "?.";
 
 export interface ArrowParam {
   name: string;
@@ -103,6 +126,12 @@ export interface VarDecl {
   init: Expr | undefined;
   exported: boolean;
   pos: number;
+}
+
+// The declarations of a 'for' statement's initializer, such as `let i = 0, n = a.length`.
+export interface VarList {
+  kind: "VarList";
+  decls: VarDecl[];
 }
 
 // optional is true for a parameter marked with '?'. A caller can also omit the argument of a parameter
@@ -139,16 +168,23 @@ export interface TypeDecl {
   pos: number;
 }
 
+export type Access = "public" | "private" | "protected";
+
 export interface ClassField {
   name: string;
   type: TypeNode;
   declare: boolean;
+  readonly: boolean;
+  access: Access;
+  init: Expr | undefined;
   pos: number;
 }
 
 // overloads are the overload signatures that precede the method's implementation.
 export interface Method {
+  kind: "method" | "get" | "set";
   name: string;
+  access: Access;
   typeParams: TypeParam[];
   params: Param[];
   ret: TypeNode;
@@ -168,6 +204,9 @@ export interface Signature {
 export interface Constructor {
   params: Param[];
   body: Stmt[];
+  // Added by the parser to run property initializers; in a derived class it passes its arguments to
+  // the base constructor.
+  synthesized: boolean;
   pos: number;
 }
 
@@ -176,6 +215,7 @@ export interface ClassDecl {
   name: string;
   typeParams: TypeParam[];
   base: { name: string; args: TypeNode[] | undefined; pos: number } | undefined;
+  implements: TypeNode[];
   fields: ClassField[];
   ctor: Constructor | undefined;
   methods: Method[];
@@ -203,7 +243,7 @@ export type Stmt =
   | { kind: "DoWhile"; body: Stmt; cond: Expr; pos: number }
   | {
     kind: "For";
-    init: VarDecl | Expr | undefined;
+    init: VarList | Expr | undefined;
     cond: Expr | undefined;
     update: Expr | undefined;
     body: Stmt;

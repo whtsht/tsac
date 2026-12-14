@@ -61,6 +61,12 @@ function ex(e: Expr): string {
       return "(idx " + ex(e.object) + " " + ex(e.index) + ")";
     case "As":
       return "(as " + ex(e.expr) + " " + ty(e.type) + ")";
+    case "NonNull":
+      return "(! " + ex(e.expr) + ")";
+    case "AsConst":
+      return "(as-const " + ex(e.expr) + ")";
+    case "OptChain":
+      return "(?. " + ex(e.object) + " " + ex(e.rest) + ")";
     case "Cond":
       return "(? " + ex(e.cond) + " " + ex(e.then) + " " + ex(e.else) + ")";
     case "New":
@@ -91,7 +97,12 @@ function st(s: Stmt): string {
     case "DoWhile":
       return "(do " + st(s.body) + " " + ex(s.cond) + ")";
     case "For":
-      return "(for " + (s.init === undefined ? "_" : s.init.kind === "VarDecl" ? st(s.init) : ex(s.init)) +
+      return "(for " +
+        (s.init === undefined
+          ? "_"
+          : s.init.kind === "VarList"
+          ? s.init.decls.map(st).join(" ")
+          : ex(s.init)) +
         " " +
         (s.cond ? ex(s.cond) : "_") + " " + (s.update ? ex(s.update) : "_") + " " + st(s.body) + ")";
     case "ForOf":
@@ -117,14 +128,21 @@ function st(s: Stmt): string {
       const fn = (name: string, params: Param[], ret: string, body: Stmt[]) =>
         "(" + name + " (" + params.map((p) => p.name + (p.optional ? "?" : "") + ":" + ty(p.type)).join(" ") +
         ")" + ret + " " + body.map(st).join(" ") + ")";
+      const access = (a: string) => a === "public" ? "" : a + " ";
       const members = s.fields.map((f) =>
-        "(" + (f.declare ? "declare " : "") + f.name + ":" + ty(f.type) + ")"
+        "(" + access(f.access) + (f.declare ? "declare " : "") + (f.readonly ? "readonly " : "") + f.name +
+        ":" + ty(f.type) + (f.init === undefined ? "" : " = " + ex(f.init)) + ")"
       )
-        .concat(s.ctor === undefined ? [] : [fn("constructor", s.ctor.params, "", s.ctor.body)])
+        .concat(
+          s.ctor === undefined ? [] : [
+            fn((s.ctor.synthesized ? "synthesized " : "") + "constructor", s.ctor.params, "", s.ctor.body),
+          ],
+        )
         .concat(
           s.methods.map((m) =>
             fn(
-              (m.override ? "override " : "") + m.name + tyParams(m.typeParams),
+              access(m.access) + (m.override ? "override " : "") + (m.kind === "method" ? "" : m.kind + " ") +
+                m.name + tyParams(m.typeParams),
               m.params,
               ":" + ty(m.ret),
               m.body,
@@ -147,7 +165,8 @@ function st(s: Stmt): string {
             ")"
           ),
         );
-      const base = s.base === undefined ? "" : " extends " + s.base.name + tyArgs(s.base.args);
+      const base = (s.base === undefined ? "" : " extends " + s.base.name + tyArgs(s.base.args)) +
+        (s.implements.length === 0 ? "" : " implements " + s.implements.map(ty).join(","));
       return "(" + (s.exported ? "export " : "") + "class " + s.name + tyParams(s.typeParams) + base +
         members.map((m) => " " + m).join("") +
         ")";
@@ -238,6 +257,10 @@ Deno.test("statements", () => {
     p("for (let i = 0; i < n; i += 1) { continue; } for (;;) break;"),
     "(for (let i 0) (< i n) (+= i 1) {(continue)})\n(for _ _ _ (break))",
   );
+  assertEquals(
+    p("let a = 1, b: string = c; for (let i = 0, n = a; i < n; i++) {}"),
+    "(let a 1)\n(let b:string c)\n(for (let i 0) (let n a) (< i n) (++post i) {})",
+  );
   assertEquals(p("for (const v of xs) { while (v) break; }"), "(for-of const v xs {(while v (break))})");
   assertEquals(
     p("do { continue; } while (x < 1); do x += 1; while (y)"),
@@ -279,6 +302,13 @@ Deno.test("object literals, object types and type declarations", () => {
   assertEquals(p("type = 1;"), "(= type 1)");
   assertEquals(p("{ a; }"), "{a}");
   assertEquals(p("o.p.q = o.r;"), "(= (. (. o p) q) (. o r))");
+  assertEquals(p("a ??= b ||= c &&= d;"), "(??= a (||= b (&&= c d)))");
+  assertEquals(p("`a${x}b${y}`;"), '(+ (+ (+ "a" x) "b") y)');
+  assertEquals(p("[1] as const as T;"), "(as (as-const [1]) T)");
+  assertEquals(p("a?.b.c(x)?.[0];"), "(?. a (?. (call (. (. ?. b) c) x) (idx ?. 0)))");
+  for (const src of ["f?.();", "a?.b = 1;", "a?.b++;", "a?.;"]) assertEquals(rejects(src), true, src);
+  assertEquals(rejects("`a${x`;"), true);
+  assertEquals(rejects("`a${}`;"), true);
 });
 
 Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
@@ -288,7 +318,6 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "[, 1];",
       "var x = 1;",
       "let x;",
-      "let a = 1, b = 2;",
       "x == y;",
       "x ** 2;",
       "a ? b;",
@@ -296,23 +325,30 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "(a ? b : c) = 1;",
       "a ?? b || c;",
       "a && b ?? c;",
-      "x?.y;",
-      "x!;",
       "class A extends b.B {}",
       "class A { override x: number; }",
       "class A { override static m(): void {} }",
       "class A { m(): void { super.m(); } }",
       "super();",
       "class A { static x: number; }",
-      "class A { private x: number; }",
-      "class A { get x(): number { return 1; } }",
-      "class A { x = 1; }",
-      "class A { x?: number; }",
       "class A { x; }",
+      "class A { x = y; }",
+      "class A { declare x: number = 1; }",
+      "class A { private #x: number; }",
+      "class A { readonly private x: number; }",
+      "class A { private private x: number; }",
+      "class A { readonly m(): void {} }",
+      "class A { get x(y: number): number { return y; } }",
+      "class A { set x(): void {} }",
+      "class A { set x(y: number): void {} }",
+      "class A { get x: number; }",
+      "class A { static get x(): number { return 1; } }",
+      "class A { private static x = 1; }",
+      "class A { private constructor() {} }",
+      "class A { # x: number; }",
       "class A { m() {} }",
       "class A { constructor(): void {} }",
       "class A { constructor() {} constructor() {} }",
-      "class A { #x: number; }",
       "function f(): void { class A {} }",
       "this;",
       "switch (x) { case 1: let y = 1; }",
@@ -333,7 +369,6 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "let {a} = b;",
       "f(x) => x;",
       "for (;;) { () => { break; }; }",
-      "x as const;",
       "let undefined = 1;",
       "1 = 2;",
       "let o = { ...a };",
@@ -474,6 +509,22 @@ Deno.test("class declarations", () => {
   assertEquals(
     p("class A { static x = 1; static y: number | null = A.x; }"),
     "(class A (static x = 1) (static y:(number|null) = (. A x)))",
+  );
+  assertEquals(
+    p(
+      "class A extends B implements I, J<number> { public x: number = 1; private readonly y?: string; " +
+        "static readonly z = 1; #w = true; f = (a: number): number => a; }",
+    ),
+    "(class A extends B implements I,J<number> (x:number = 1) (private readonly y:(string|undefined)) " +
+      "(private #w:boolean = true) (f:(fn (a:number) number) = (=> (a:number):number a)) (synthesized constructor () ) (static z = 1))",
+  );
+  assertEquals(
+    p(
+      "class A { get x(): number { return 1; } set x(v: number) {} protected override get(): void {} " +
+        "#m(): void {} get #p(): number { return 1; } }",
+    ),
+    "(class A (get x ():number (return 1)) (set x (v:number):void ) (protected override get ():void ) " +
+      "(private #m ():void ) (private get #p ():number (return 1)))",
   );
 });
 

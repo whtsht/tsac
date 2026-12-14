@@ -42,7 +42,6 @@ interface EmitState {
   layoutDecls: string[];
   propNames: Map<string, number>;
   arrows: { fn: FuncSym; body: TStmt[] }[];
-  arrowsDone: number;
   inlineRet: { v: string; label: string } | undefined;
   slots: string[];
   exits: Exit[];
@@ -1591,7 +1590,6 @@ export function emitC(prog: TProgram): string {
     layoutDecls: [],
     propNames: new Map(),
     arrows: [],
-    arrowsDone: 0,
     inlineRet: undefined,
     slots: [],
     exits: [],
@@ -1621,9 +1619,8 @@ export function emitC(prog: TProgram): string {
   block(st, prog.main);
   endFrame(st, mainOuter, "void tsac_main(void)");
   line(st, "}");
-  while (st.arrowsDone < st.arrows.length) {
-    const a = st.arrows[st.arrowsDone];
-    st.arrowsDone += 1;
+  for (let n = 0; n < st.arrows.length; n++) {
+    const a = st.arrows[n];
     if (a === undefined) break;
     line(st, "");
     const arrowOuter = beginFrame(st);

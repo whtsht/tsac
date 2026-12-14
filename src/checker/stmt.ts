@@ -3,7 +3,6 @@ import { numberToString } from "../sys.ts";
 import { hasSideEffect, repOfType, TExpr, TStmt, VarSym } from "../tir.ts";
 import {
   arrayElem,
-  assignable,
   assignmentReduced,
   hasMember,
   isExhaustiveSwitch,
@@ -18,10 +17,12 @@ import {
   UNKNOWN,
   widen,
 } from "../types.ts";
-import { acceptsUndefined, rejectUnknown } from "./call.ts";
+import { rejectUnknown } from "./call.ts";
 import { checkBaseReady, checkCtorEnd, classOf } from "./class.ts";
 import { checkCond, condValue, equalityExpr } from "./cond.ts";
 import {
+  acceptsUndefined,
+  arityOk,
   Checked,
   coerce,
   coerceTo,
@@ -31,8 +32,8 @@ import {
   failed,
   LoopCtx,
   NEVER,
-  receiverError,
   report,
+  reportReceiver,
   Scope,
   unparen,
   VarWrite,
@@ -50,7 +51,7 @@ import {
 } from "./env.ts";
 import { checkExpr, checkValue } from "./expr.ts";
 import { lookup, newVarSym, predeclare } from "./names.ts";
-import { invarianceNote, resolveType } from "./resolve.ts";
+import { checkAssignable, resolveType } from "./resolve.ts";
 
 function withScope(cx: Cx): Scope {
   const s: Scope = { names: new Map(), parent: cx.scope };
@@ -106,57 +107,41 @@ function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
     : undefined;
   const declared: Type = annotated !== undefined ? annotated : s.decl === "const" ? init.ty : widen(init.ty);
   if (annotated !== undefined) {
-    if (!assignable(init.ty, declared)) {
-      report(
-        cx,
-        value.pos,
-        "Type '" + typeToString(init.ty) + "' is not assignable to type '" + typeToString(declared) + "'." +
-          invarianceNote(init.ty, declared),
-      );
-    }
-  } else {
-    if (s.decl === "let" && init0.kind === "Ident" && typeEquals(init.ty, UNDEFINED)) {
-      report(
-        cx,
-        value.pos,
-        "a 'let' variable initialized with undefined needs a type annotation (tsc gives it an evolving type)",
-      );
-    }
+    checkAssignable(cx, value.pos, init.ty, declared);
+  } else if (s.decl === "let" && init0.kind === "Ident" && typeEquals(init.ty, UNDEFINED)) {
+    report(
+      cx,
+      value.pos,
+      "a 'let' variable initialized with undefined needs a type annotation (tsc gives it an evolving type)",
+    );
   }
   sym.declared = declared;
-  sym.ready = true;
-  const order = cx.topOrder.get(sym.id);
-  if (order !== undefined) cx.topDone = order + 1;
+  markReady(cx, sym);
   setVar(env, sym, assignmentReduced(declared, init.ty));
   out.push({ k: "decl", sym: sym, init: coerceTo(init, declared) });
   return env;
+}
+
+function markReady(cx: Cx, sym: VarSym): void {
+  sym.ready = true;
+  const order = cx.topOrder.get(sym.id);
+  if (order !== undefined) cx.topDone = order + 1;
 }
 
 function checkStaticProp(cx: Cx, p: StaticProp, sym: VarSym, env: Env, out: TStmt[]): void {
   const annotated = p.type === undefined ? undefined : resolveType(cx, p.type);
   const init = checkValue(cx, p.init, env, annotated);
   const declared = annotated !== undefined ? annotated : widen(init.ty);
-  if (!assignable(init.ty, declared)) {
-    report(
-      cx,
-      p.init.pos,
-      "Type '" + typeToString(init.ty) + "' is not assignable to type '" + typeToString(declared) + "'." +
-        invarianceNote(init.ty, declared),
-    );
-  }
+  checkAssignable(cx, p.init.pos, init.ty, declared);
   sym.declared = declared;
-  sym.ready = true;
-  const order = cx.topOrder.get(sym.id);
-  if (order !== undefined) cx.topDone = order + 1;
+  markReady(cx, sym);
   setVar(env, sym, assignmentReduced(declared, init.ty));
   out.push({ k: "decl", sym: sym, init: coerceTo(init, declared) });
 }
 
 function checkUninitDecl(cx: Cx, sym: VarSym, declared: Type, env: Env, out: TStmt[]): Env {
   sym.declared = declared;
-  sym.ready = true;
-  const order = cx.topOrder.get(sym.id);
-  if (order !== undefined) cx.topDone = order + 1;
+  markReady(cx, sym);
   if (acceptsUndefined(declared)) {
     setVar(env, sym, assignmentReduced(declared, UNDEFINED));
     out.push({
@@ -277,9 +262,7 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
       const b = cx.scope.names.get(s.name);
       if (b !== undefined && b.k === "class" && b.cls.decl === s) {
         checkBaseReady(cx, b.cls);
-        b.cls.sym.ready = true;
-        const order = cx.topOrder.get(b.cls.sym.id);
-        if (order !== undefined) cx.topDone = order + 1;
+        markReady(cx, b.cls.sym);
         for (const p of s.staticProps) {
           const sym = b.cls.staticProps.get(p.name);
           if (sym !== undefined) checkStaticProp(cx, p, sym, env, out);
@@ -365,14 +348,7 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
         }
       } else {
         const r = checkValue(cx, returned, env, ret);
-        if (!assignable(r.ty, ret)) {
-          report(
-            cx,
-            returned.pos,
-            "Type '" + typeToString(r.ty) + "' is not assignable to type '" + typeToString(ret) + "'." +
-              invarianceNote(r.ty, ret),
-          );
-        }
+        checkAssignable(cx, returned.pos, r.ty, ret);
         value = coerceTo(r, ret);
       }
       checkCtorEnd(cx, env, s.pos);
@@ -429,10 +405,7 @@ function checkThrow(cx: Cx, s: Stmt & { kind: "Throw" }, env: Env, out: TStmt[])
     out.push({ k: "throwval", e: coerce(r, "val") });
     return deadEnv();
   }
-  if (v.args.length > 1) {
-    report(cx, v.pos, "Expected 0-1 arguments, but got " + v.args.length + ".");
-    return deadEnv();
-  }
+  if (!arityOk(cx, v.pos, v.args.length, 0, 1)) return deadEnv();
   const a = v.args[0];
   let message: TExpr | undefined = undefined;
   if (a !== undefined) {
@@ -657,9 +630,7 @@ function checkForOf(cx: Cx, s: Stmt & { kind: "ForOf" }, env: Env, out: TStmt[])
   let kind: "array" | "entries" | "keys" | "values" = "array";
   if (call !== undefined) {
     kind = call.name;
-    const recvErr = receiverError(iter);
-    if (!failed(iter) && recvErr !== undefined) report(cx, call.pos, recvErr);
-    else if (!failed(iter) && iter.rep !== "map") {
+    if (!failed(iter) && !reportReceiver(cx, iter, call.pos) && iter.rep !== "map") {
       report(
         cx,
         call.pos,
@@ -673,11 +644,8 @@ function checkForOf(cx: Cx, s: Stmt & { kind: "ForOf" }, env: Env, out: TStmt[])
   if (kind === "array") {
     if (b.kind === "Pair") report(cx, b.keyPos, pairOnly);
     const elem = arrayElem(iter.ty);
-    if (elem === undefined && !failed(iter)) {
-      const recvErr = receiverError(iter);
-      if (recvErr !== undefined) {
-        report(cx, s.iter.pos, recvErr);
-      } else if (iter.rep === "str") {
+    if (elem === undefined && !failed(iter) && !reportReceiver(cx, iter, s.iter.pos)) {
+      if (iter.rep === "str") {
         report(cx, s.iter.pos, "for-of over strings is not supported");
       } else {
         report(

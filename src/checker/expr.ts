@@ -44,7 +44,7 @@ import { checkArrayLit, checkObjectLit } from "./literal.ts";
 import { checkNew } from "./map.ts";
 import { closuresCrossed, isImported, lookup } from "./names.ts";
 import { checkArrow, uncapturedMessage } from "./closure.ts";
-import { invarianceNote, layoutOf, resolveType } from "./resolve.ts";
+import { checkAssignable, layoutOf, resolveType } from "./resolve.ts";
 
 function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
   const b = lookup(cx, name);
@@ -305,14 +305,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       }
       if (e.op === "=") {
         const v = checkValue(cx, e.value, env, tgt.declared);
-        if (!assignable(v.ty, tgt.declared)) {
-          report(
-            cx,
-            e.value.pos,
-            "Type '" + typeToString(v.ty) + "' is not assignable to type '" + typeToString(tgt.declared) +
-              "'." + invarianceNote(v.ty, tgt.declared),
-          );
-        }
+        checkAssignable(cx, e.value.pos, v.ty, tgt.declared);
         afterAssign(cx, env, tgt, assignmentReduced(tgt.declared, v.ty));
         return {
           e: { k: "assign", target: tgt.lv, value: coerce(v, lvalueRep(tgt.lv)) },

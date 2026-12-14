@@ -1,5 +1,5 @@
-import { FuncSym, LValue, TExpr, TProgram, TStmt, VarSym } from "../tir.ts";
-import { tryBodies } from "./walk.ts";
+import { FuncSym, TExpr, TProgram, TStmt, VarSym } from "../tir.ts";
+import { childExprs, lvalueExprs, tryBodies } from "./walk.ts";
 
 const ESCAPE = "!";
 const USE = ".";
@@ -239,15 +239,6 @@ function stmt(f: Frame, s: TStmt): void {
   }
 }
 
-function lvalue(f: Frame, lv: LValue): void {
-  if (lv.k === "prop") flow(f, lv.obj, USE);
-  if (lv.k === "elem") {
-    flow(f, lv.arr, USE);
-    flow(f, lv.index, USE);
-  }
-  if (lv.k === "arrlen") flow(f, lv.arr, USE);
-}
-
 function flows(f: Frame, es: TExpr[], dst: string): void {
   for (const e of es) flow(f, e, dst);
 }
@@ -272,12 +263,6 @@ function callArgs(f: Frame, fns: FuncSym[], args: TExpr[], first: number): void 
 
 function flow(f: Frame, e: TExpr, dst: string): void {
   switch (e.k) {
-    case "num":
-    case "bool":
-    case "str":
-    case "undef":
-    case "null":
-      return;
     case "var":
       to(f, e.sym.cname, dst);
       return;
@@ -287,16 +272,8 @@ function flow(f: Frame, e: TExpr, dst: string): void {
         to(f, e.target.sym.cname, dst);
         return;
       }
-      lvalue(f, e.target);
+      flows(f, lvalueExprs(e.target), USE);
       flow(f, e.value, ESCAPE);
-      return;
-    case "compound":
-    case "append":
-      lvalue(f, e.target);
-      flow(f, e.value, USE);
-      return;
-    case "update":
-      lvalue(f, e.target);
       return;
     case "objlit":
       for (const x of e.inits) flow(f, x.value, ESCAPE);
@@ -345,41 +322,9 @@ function flow(f: Frame, e: TExpr, dst: string): void {
       stmts(f, e.body);
       f.rets.pop();
       return;
-    case "prop":
-    case "neg":
-    case "bitnot":
-    case "not":
-    case "isundef":
-    case "isnull":
-    case "truthy":
-    case "typeof":
-    case "typeis":
-    case "strlen":
-    case "arrlen":
-      flow(f, e.k === "prop" ? e.obj : e.e, USE);
-      return;
-    case "arith":
-    case "cmp":
-    case "and":
-    case "or":
-    case "concat":
-      flow(f, e.l, USE);
-      flow(f, e.r, USE);
-      return;
     case "fcall":
       flow(f, e.f, USE);
       flows(f, e.args, ESCAPE);
-      return;
-    case "foreach":
-      flow(f, e.arr, USE);
-      flow(f, e.f, USE);
-      return;
-    case "index":
-      flow(f, e.arr, USE);
-      flow(f, e.index, USE);
-      return;
-    case "newarr":
-      flow(f, e.len, USE);
       return;
     case "push":
       flow(f, e.arr, USE);
@@ -413,5 +358,8 @@ function flow(f: Frame, e: TExpr, dst: string): void {
       else callArgs(f, fns, e.args, 0);
       return;
     }
+    default:
+      flows(f, childExprs(e), USE);
+      return;
   }
 }

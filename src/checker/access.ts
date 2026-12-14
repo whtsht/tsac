@@ -26,6 +26,7 @@ import {
   widen,
 } from "../types.ts";
 import {
+  acceptsUndefined,
   Checked,
   coerce,
   Cx,
@@ -34,8 +35,8 @@ import {
   failed,
   NEVER,
   neverMessage,
-  receiverError,
   report,
+  reportReceiver,
 } from "./context.ts";
 import {
   invalidateElements,
@@ -134,13 +135,9 @@ export function checkTarget(cx: Cx, target: Expr, env: Env, reads: boolean): Tar
     const obj = checkObjectOf(cx, target.object, env);
     if (failed(obj)) return undefined;
     if (obj.rep === "arr" && target.name === "length") {
-      const recvErr = receiverError(obj);
-      if (recvErr !== undefined) {
-        report(cx, target.pos, recvErr);
-        return undefined;
-      }
+      if (reportReceiver(cx, obj, target.pos)) return undefined;
       const elem = onlyArrayElem(obj.ty);
-      if (elem === undefined || !holesAllowed(elem)) {
+      if (elem === undefined || !acceptsUndefined(elem)) {
         report(
           cx,
           target.pos,
@@ -202,19 +199,11 @@ export function checkTarget(cx: Cx, target: Expr, env: Env, reads: boolean): Tar
   };
 }
 
-export function holesAllowed(elem: Type): boolean {
-  return hasMember(elem, "undef") || hasMember(elem, "unknown");
-}
-
 function elementTarget(cx: Cx, target: Expr & { kind: "Index" }, env: Env): Target | undefined {
   const obj = checkExpr(cx, target.object, env, false);
   const index = checkExpr(cx, target.index, env, false);
   if (failed(obj) || failed(index)) return undefined;
-  const recvErr = receiverError(obj);
-  if (recvErr !== undefined) {
-    report(cx, target.pos, recvErr);
-    return undefined;
-  }
+  if (reportReceiver(cx, obj, target.pos)) return undefined;
   const elem = onlyArrayElem(obj.ty);
   if (obj.rep !== "arr" || elem === undefined) {
     const what = obj.rep === "arr" ? "a union of array types" : "type '" + typeToString(widen(obj.ty)) + "'";
@@ -225,7 +214,7 @@ function elementTarget(cx: Cx, target: Expr & { kind: "Index" }, env: Env): Targ
     report(cx, target.index.pos, "an index must be of type 'number' (got '" + typeToString(index.ty) + "')");
     return undefined;
   }
-  if (!holesAllowed(elem)) {
+  if (!acceptsUndefined(elem)) {
     report(
       cx,
       target.pos,
@@ -278,11 +267,7 @@ function objsOf(t: Type): ObjType[] {
 }
 
 function propertyOf(cx: Cx, obj: Checked, e: Expr & { kind: "Member" }, shown: Type): FoundProp | undefined {
-  const recvErr = receiverError(obj);
-  if (recvErr !== undefined) {
-    report(cx, e.pos, recvErr);
-    return undefined;
-  }
+  if (reportReceiver(cx, obj, e.pos)) return undefined;
   if (hasMember(obj.ty, "param")) {
     report(cx, e.pos, "Property '" + e.name + "' does not exist on type '" + typeToString(shown) + "'.");
     return undefined;
@@ -364,11 +349,7 @@ export function memberOf(cx: Cx, e: Expr & { kind: "Member" }, given: Checked, e
   const obj = withConstraints(given);
   const isLength = (obj.rep === "str" || obj.rep === "arr") && e.name === "length";
   if (isLength || (obj.rep === "map" && e.name === "size")) {
-    const recvErr = receiverError(obj);
-    if (recvErr !== undefined) {
-      report(cx, e.pos, recvErr);
-      return errorResult();
-    }
+    if (reportReceiver(cx, obj, e.pos)) return errorResult();
     const ref = narrowRef(cx, e, env);
     const ty = ref === undefined ? NUMBER : refType(env, ref);
     if (ty.length === 0) {
@@ -404,11 +385,7 @@ export function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env): Check
   const obj = checkExpr(cx, e.object, env, false);
   const index = checkExpr(cx, e.index, env, false);
   if (failed(obj) || failed(index)) return errorResult();
-  const recvErr = receiverError(obj);
-  if (recvErr !== undefined) {
-    report(cx, e.pos, recvErr);
-    return errorResult();
-  }
+  if (reportReceiver(cx, obj, e.pos)) return errorResult();
   if (obj.rep === "str") {
     report(cx, e.pos, "element access on strings is not supported yet");
     return errorResult();
@@ -430,7 +407,7 @@ export function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env): Check
     return errorResult();
   }
   const elemRep = elemRepOfType(elem);
-  if (hasMember(ty, "undef") || hasMember(ty, "unknown")) {
+  if (acceptsUndefined(ty)) {
     const read: TExpr = { k: "index", elem: elemRep, arr: obj.e, index: index.e, checked: false };
     const rep = repOfType(ty);
     return { e: coerce({ e: read, ty: ty, rep: orUndefinedRep(elemRep) }, rep), ty: ty, rep: rep };

@@ -1,16 +1,17 @@
 import { ClassDecl, Expr, Method, Param, Stmt, TypeNode } from "../ast.ts";
-import { ClassDesc, FuncSym, repOfType, TExpr, VarSym } from "../tir.ts";
+import { ClassDesc, FuncSym, TExpr, VarSym } from "../tir.ts";
 import { findProp, ObjType, STRING, Type, typeEquals, typeToString, UNDEFINED, union } from "../types.ts";
 import {
-  acceptsUndefined,
   checkCallArgs,
-  checkGenericCall,
+  checkFuncCall,
   inferCall,
   notEvaluatedMessage,
   recordCall,
   recordRead,
 } from "./call.ts";
 import {
+  acceptsUndefined,
+  arityOk,
   Checked,
   ClassSym,
   Cx,
@@ -849,10 +850,7 @@ export function checkSuperCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): TE
   const init = base === undefined ? undefined : base.init;
   let out: TExpr | undefined = undefined;
   if (init === undefined) {
-    if (e.args.length > 0) {
-      report(cx, e.pos, "Expected 0 arguments, but got " + e.args.length + ".");
-      return undefined;
-    }
+    if (!arityOk(cx, e.pos, e.args.length, 0, 0)) return undefined;
   } else {
     const args = checkCallArgs(cx, e.args, e.pos, env, init.params.slice(1), init.required - 1);
     if (args === undefined) return undefined;
@@ -983,16 +981,7 @@ export function checkStaticCall(
   const text = owner.kind === "Ident" ? owner.name : cls.name;
   const imported = owner.kind !== "Ident" || isImported(cx, owner.name);
   if (!checkClassRead(cx, cls, text, imported, callee.pos)) return errorResult();
-  if (fn.typeParams.length > 0) return checkGenericCall(cx, fn, e, env, undefined);
-  recordCall(cx, fn, e.pos);
-  const args = checkCallArgs(cx, e.args, e.pos, env, fn.params, fn.required);
-  if (args === undefined) return errorResult();
-  invalidateCall(cx, env, fn);
-  return {
-    e: { k: "call", fn: fn, args: args },
-    ty: fn.ret === undefined ? NEVER : fn.ret,
-    rep: repOfType(fn.ret),
-  };
+  return checkFuncCall(cx, fn, e, env);
 }
 
 export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, generic: ClassSym, env: Env): Checked {
@@ -1034,10 +1023,7 @@ export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, generic: ClassS
     recordCall(cx, ctor, e.pos);
     invalidateCall(cx, env, ctor);
   } else if (ctor === undefined) {
-    if (e.args.length > 0) {
-      report(cx, e.pos, "Expected 0 arguments, but got " + e.args.length + ".");
-      return errorResult();
-    }
+    if (!arityOk(cx, e.pos, e.args.length, 0, 0)) return errorResult();
   } else {
     const checked = checkCallArgs(cx, e.args, e.pos, env, ctor.params.slice(1), ctor.required - 1);
     if (checked === undefined) return errorResult();

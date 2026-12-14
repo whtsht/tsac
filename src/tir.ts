@@ -166,11 +166,6 @@ export function strFnRep(fn: StrFn): Rep {
 
 export type ArrFn = "includes" | "pop" | "concat" | "slice" | "fill";
 
-function arrFnRep(fn: ArrFn): Rep {
-  if (fn === "includes") return "bool";
-  return "arr";
-}
-
 export type MapFn = "new" | "copy" | "get" | "set" | "has" | "delete" | "size";
 
 export function mapFnRep(fn: MapFn): Rep {
@@ -378,7 +373,7 @@ export function repOf(e: TExpr): Rep {
     case "mapfn":
       return mapFnRep(e.fn);
     case "arrfn":
-      return e.fn === "pop" ? orUndefinedRep(e.elem) : arrFnRep(e.fn);
+      return e.fn === "pop" ? orUndefinedRep(e.elem) : e.fn === "includes" ? "bool" : "arr";
     case "var":
       return repOfType(e.sym.declared);
     case "assign":
@@ -411,6 +406,7 @@ export function hasSideEffect(e: TExpr): boolean {
     case "undef":
     case "null":
     case "var":
+    case "closure":
       return false;
     case "assign":
     case "compound":
@@ -425,6 +421,7 @@ export function hasSideEffect(e: TExpr): boolean {
     case "concat":
     case "push":
     case "cast":
+    case "newarr":
       return true;
     case "tostr":
       return repOf(e.e) === "obj" || hasSideEffect(e.e);
@@ -443,6 +440,10 @@ export function hasSideEffect(e: TExpr): boolean {
       return hasSideEffect(e.e);
     case "coalesce":
     case "logical":
+    case "arith":
+    case "cmp":
+    case "and":
+    case "or":
       return hasSideEffect(e.l) || hasSideEffect(e.r);
     case "seq":
       return hasSideEffect(e.first) || hasSideEffect(e.then);
@@ -465,18 +466,9 @@ export function hasSideEffect(e: TExpr): boolean {
       return e.fn === "set" || e.fn === "delete" || anySideEffect(e.args);
     case "arrfn":
       return e.fn === "pop" || e.fn === "concat" || e.fn === "fill" || anySideEffect(e.args);
-    case "newarr":
-      return true;
     case "index":
       return hasSideEffect(e.arr) || hasSideEffect(e.index);
-    case "arith":
-    case "cmp":
-    case "and":
-    case "or":
-      return hasSideEffect(e.l) || hasSideEffect(e.r);
     case "math":
       return anySideEffect(e.args);
-    case "closure":
-      return false;
   }
 }

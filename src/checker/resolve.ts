@@ -86,8 +86,6 @@ export function registerTypes(cx: Cx, stmts: Stmt[]): void {
   }
 }
 
-const GENERICS_UNSUPPORTED = "generics are not supported yet";
-
 export function declareTypeParams(cx: Cx, ps: TypeParam[], outer: Map<string, Type>): TypeParamInfo[] {
   const out: TypeParamInfo[] = [];
   const nodes: TypeParam[] = [];
@@ -125,13 +123,10 @@ export function typeParamScope(ps: TypeParamInfo[]): Map<string, Type> {
 
 export function rejectGenerics(cx: Cx, stmts: Stmt[]): void {
   for (const s of stmts) {
-    if (s.kind === "TypeDecl" && s.type.kind !== "TObject") rejectTypeParams(cx, s.typeParams);
+    if (s.kind !== "TypeDecl" || s.type.kind === "TObject") continue;
+    const p = s.typeParams[0];
+    if (p !== undefined) report(cx, p.pos, "generics are not supported yet");
   }
-}
-
-function rejectTypeParams(cx: Cx, ps: TypeParam[]): void {
-  const p = ps[0];
-  if (p !== undefined) report(cx, p.pos, GENERICS_UNSUPPORTED);
 }
 
 function classTypeDecl(c: ClassDecl): TypeDecl {
@@ -778,6 +773,16 @@ export function newLayout(o: ObjType, prefix: string): Layout {
     parts.push(p.name + ":" + rep);
   }
   return { id: prefix + parts.join(","), fields: fields, cls: undefined };
+}
+
+export function checkAssignable(cx: Cx, pos: number, s: Type, t: Type): void {
+  if (assignable(s, t)) return;
+  report(
+    cx,
+    pos,
+    "Type '" + typeToString(s) + "' is not assignable to type '" + typeToString(t) + "'." +
+      invarianceNote(s, t),
+  );
 }
 
 export function invarianceNote(s: Type, t: Type): string {

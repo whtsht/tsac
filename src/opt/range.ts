@@ -1,5 +1,5 @@
 import { CmpOp, FuncSym, IntRange, LValue, repOfType, TExpr, TProgram, TStmt, VarSym } from "../tir.ts";
-import { exprsOf, exprsOfStmts, tryBodies } from "./walk.ts";
+import { childExprs, exprsOf, exprsOfStmts, nestedStmts, tryBodies } from "./walk.ts";
 
 const INT_MIN = -2147483648;
 const INT_MAX = 2147483647;
@@ -218,31 +218,10 @@ function exprRange(a: Analysis, e: TExpr): IntRange | undefined {
 
 function returned(body: TStmt[]): TExpr[] {
   const out: TExpr[] = [];
-  addReturned(out, body);
-  return out;
-}
-
-function addReturned(out: TExpr[], body: TStmt[]): void {
-  for (const s of body) {
+  for (const s of nestedStmts(body)) {
     if (s.k === "return" && s.e !== undefined) out.push(s.e);
-    if (s.k === "if") {
-      addReturned(out, s.then);
-      addReturned(out, s.els);
-    }
-    if (s.k === "while" || s.k === "dowhile" || s.k === "forof" || s.k === "mapforof" || s.k === "block") {
-      addReturned(out, s.body);
-    }
-    if (s.k === "for") {
-      addReturned(out, s.init);
-      addReturned(out, s.body);
-    }
-    if (s.k === "switch") {
-      for (const b of s.bodies) addReturned(out, b);
-    }
-    if (s.k === "try") {
-      for (const b of tryBodies(s)) addReturned(out, b);
-    }
   }
+  return out;
 }
 
 function refine(r: IntRange, fact: Fact): IntRange {
@@ -472,31 +451,13 @@ function passArgs(a: Analysis, fns: FuncSym[], args: TExpr[], first: number): vo
   }
 }
 
-function lvalue(a: Analysis, lv: LValue): void {
-  if (lv.k === "prop") expr(a, lv.obj);
-  if (lv.k === "elem") {
-    expr(a, lv.arr);
-    expr(a, lv.index);
-  }
-  if (lv.k === "arrlen") expr(a, lv.arr);
-}
-
 function expr(a: Analysis, e: TExpr): void {
   switch (e.k) {
     case "assign":
-      lvalue(a, e.target);
-      expr(a, e.value);
-      write(a, targetKey(a, e.target), exprRange(a, e.value));
-      return;
     case "compound":
     case "update":
-      lvalue(a, e.target);
-      if (e.k === "compound") expr(a, e.value);
+      exprs(a, childExprs(e));
       write(a, targetKey(a, e.target), exprRange(a, e));
-      return;
-    case "append":
-      lvalue(a, e.target);
-      expr(a, e.value);
       return;
     case "objlit":
       for (const init of e.inits) {
@@ -520,50 +481,6 @@ function expr(a: Analysis, e: TExpr): void {
       exprs(a, e.caps);
       stmts(a, e.body);
       return;
-    case "num":
-    case "bool":
-    case "str":
-    case "undef":
-    case "null":
-    case "var":
-      return;
-    case "neg":
-    case "bitnot":
-    case "not":
-    case "isundef":
-    case "isnull":
-    case "truthy":
-    case "box":
-    case "unbox":
-    case "typeof":
-    case "typeis":
-    case "cast":
-    case "tostr":
-    case "strlen":
-    case "arrlen":
-      expr(a, e.e);
-      return;
-    case "arith":
-    case "cmp":
-    case "logical":
-    case "coalesce":
-    case "concat":
-    case "and":
-    case "or":
-      expr(a, e.l);
-      expr(a, e.r);
-      return;
-    case "seq":
-      expr(a, e.first);
-      expr(a, e.then);
-      return;
-    case "strfn":
-    case "arrfn":
-    case "mapfn":
-    case "math":
-    case "log":
-      exprs(a, e.args);
-      return;
     case "call":
       exprs(a, e.args);
       passArgs(a, [e.fn], e.args, 0);
@@ -577,35 +494,8 @@ function expr(a: Analysis, e: TExpr): void {
       exprs(a, e.args);
       if (e.init !== undefined) passArgs(a, [e.init], e.args, 1);
       return;
-    case "arrlit":
-      exprs(a, e.elems);
-      return;
-    case "newarr":
-      expr(a, e.len);
-      return;
-    case "index":
-      expr(a, e.arr);
-      expr(a, e.index);
-      return;
-    case "push":
-      expr(a, e.arr);
-      expr(a, e.value);
-      return;
-    case "prop":
-      expr(a, e.obj);
-      return;
-    case "cond":
-      expr(a, e.cond);
-      expr(a, e.then);
-      expr(a, e.els);
-      return;
-    case "fcall":
-      expr(a, e.f);
-      exprs(a, e.args);
-      return;
-    case "foreach":
-      expr(a, e.arr);
-      expr(a, e.f);
+    default:
+      exprs(a, childExprs(e));
       return;
   }
 }

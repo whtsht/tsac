@@ -13,7 +13,7 @@ import {
   UNDEFINED,
   union,
 } from "../types.ts";
-import { Checked, coerce, coerceTo, Cx, Env, errorResult, failed, report } from "./context.ts";
+import { arityOk, Checked, coerce, coerceTo, Cx, Env, errorResult, failed, report } from "./context.ts";
 import { invalidateProperty } from "./env.ts";
 import { checkNewArray } from "./call.ts";
 import { checkNewClass } from "./class.ts";
@@ -47,10 +47,7 @@ export function checkNew(cx: Cx, e: Expr & { kind: "New" }, env: Env, expected: 
     }
     m = onlyMap(resolveType(cx, { kind: "TMap", key: key, value: value, pos: e.pos }));
   }
-  if (e.args.length > 1) {
-    report(cx, e.pos, "Expected 0-1 arguments, but got " + e.args.length + ".");
-    return errorResult();
-  }
+  if (!arityOk(cx, e.pos, e.args.length, 0, 1)) return errorResult();
   const a = e.args[0];
   if (a === undefined) {
     if (m === undefined && expected !== undefined) m = onlyMap(expected);
@@ -110,10 +107,7 @@ export function checkMapMethod(
     return errorResult();
   }
   const count = name === "set" ? 2 : 1;
-  if (e.args.length !== count) {
-    report(cx, e.pos, "Expected " + count + " arguments, but got " + e.args.length + ".");
-    return errorResult();
-  }
+  if (!arityOk(cx, e.pos, e.args.length, count, count)) return errorResult();
   const k = e.args[0];
   if (k === undefined) return errorResult();
   const key = checkExpr(cx, k, env, false);

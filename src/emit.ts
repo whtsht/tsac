@@ -42,7 +42,6 @@ interface EmitState {
   layoutDecls: string[];
   propNames: Map<string, number>;
   arrows: { fn: FuncSym; body: TStmt[] }[];
-  arrowsDone: number;
   inlineRet: { v: string; label: string } | undefined;
   slots: string[];
   exits: Exit[];
@@ -594,21 +593,15 @@ function entryValue(entry: string, rep: Rep): string {
   return convert(entry + "->value", "val", rep);
 }
 
-function pushFn(elem: Rep): string {
-  if (elem === "f64") return "tsac_arr_push_f64";
-  if (elem === "bool") return "tsac_arr_push_bool";
-  if (elem === "val" || elem === "nbool" || elem === "nf64") return "tsac_arr_push_" + elem;
-  return "tsac_arr_push_ptr";
+function arrStoreSuffix(rep: Rep): string {
+  return rep === "f64" || rep === "bool" || rep === "val" || rep === "nbool" || rep === "nf64" ? rep : "ptr";
 }
 
 function arrFnName(fn: ArrFn, elem: Rep): string {
   if (fn === "includes") return elem === "str" ? "tsac_arr_includes_str" : "tsac_arr_includes_f64";
   if (fn === "concat") return "tsac_arr_concat";
   if (fn === "slice") return "tsac_arr_slice";
-  if (fn === "fill") {
-    const own = elem === "f64" || elem === "bool" || elem === "val" || elem === "nbool" || elem === "nf64";
-    return "tsac_arr_fill_" + (own ? elem : "ptr");
-  }
+  if (fn === "fill") return "tsac_arr_fill_" + arrStoreSuffix(elem);
   return "tsac_arr_pop";
 }
 
@@ -857,15 +850,14 @@ function expr(st: EmitState, e: TExpr): string {
       const arrType = e.arrType === undefined ? "NULL" : cString(e.arrType);
       const target = cString(e.target);
       const cls = e.cls;
+      const rep = repOf(e.e);
       if (cls !== undefined) {
         const desc = "&tsac_class_" + classNumber(st, cls);
-        const rep = repOf(e.e);
         if (rep === "obj") return "tsac_check_obj(" + expr(st, e.e) + ", " + desc + ", " + target + ")";
         const checked = "tsac_check_instance(" + convert(expr(st, e.e), rep, "val") + ", " + mask + "u, " +
           arrType + ", " + desc + ", " + target + ")";
         return convert(checked, "val", rep);
       }
-      const rep = repOf(e.e);
       if (rep === "arr") return "tsac_check_arr(" + expr(st, e.e) + ", " + arrType + ", " + target + ")";
       if (isNullableRep(rep)) {
         return "((" + cType(rep) + ")tsac_check_nptr(" + expr(st, e.e) + ", " + pointerTag(baseRep(rep)) +
@@ -998,7 +990,8 @@ function expr(st: EmitState, e: TExpr): string {
     }
     case "push": {
       const s = sequence(st, [e.arr, e.value]);
-      return withDecls(s.decls, pushFn(e.elem) + "(" + (s.vals[0] ?? "") + ", " + (s.vals[1] ?? "") + ")");
+      const fn = "tsac_arr_push_" + arrStoreSuffix(e.elem);
+      return withDecls(s.decls, fn + "(" + (s.vals[0] ?? "") + ", " + (s.vals[1] ?? "") + ")");
     }
     case "arrfn": {
       const recv = e.args[0];
@@ -1596,7 +1589,6 @@ export function emitC(prog: TProgram): string {
     layoutDecls: [],
     propNames: new Map(),
     arrows: [],
-    arrowsDone: 0,
     inlineRet: undefined,
     slots: [],
     exits: [],
@@ -1626,9 +1618,8 @@ export function emitC(prog: TProgram): string {
   block(st, prog.main);
   endFrame(st, mainOuter, "void tsac_main(void)");
   line(st, "}");
-  while (st.arrowsDone < st.arrows.length) {
-    const a = st.arrows[st.arrowsDone];
-    st.arrowsDone += 1;
+  for (let n = 0; n < st.arrows.length; n++) {
+    const a = st.arrows[n];
     if (a === undefined) break;
     line(st, "");
     const arrowOuter = beginFrame(st);

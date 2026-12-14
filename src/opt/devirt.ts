@@ -1,5 +1,5 @@
 import { ClassDesc, FuncSym, TExpr, TProgram, TStmt } from "../tir.ts";
-import { exprsOf, tryBodies } from "./walk.ts";
+import { exprsOf, nestedStmts } from "./walk.ts";
 
 export function devirtualize(prog: TProgram): void {
   const exprs = exprsOf(prog);
@@ -95,29 +95,14 @@ function classFlow(prog: TProgram, exprs: TExpr[], created: Map<string, ClassDes
 }
 
 function addDecls(f: Flow, out: { key: string; init: TExpr }[], body: TStmt[]): void {
-  for (const s of body) {
+  for (const s of nestedStmts(body)) {
     if (s.k === "decl") {
       f.tracked.set(s.sym.cname, true);
       if (s.init !== undefined) out.push({ key: s.sym.cname, init: s.init });
     }
-    if (s.k === "if") {
-      addDecls(f, out, s.then);
-      addDecls(f, out, s.els);
-    }
-    if (s.k === "while" || s.k === "dowhile" || s.k === "forof" || s.k === "mapforof" || s.k === "block") {
-      addDecls(f, out, s.body);
-    }
-    if (s.k === "for") {
-      addDecls(f, out, s.init);
-      addDecls(f, out, s.body);
-    }
     if (s.k === "switch") {
       f.tracked.set(s.sym.cname, true);
       out.push({ key: s.sym.cname, init: s.init });
-      for (const b of s.bodies) addDecls(f, out, b);
-    }
-    if (s.k === "try") {
-      for (const b of tryBodies(s)) addDecls(f, out, b);
     }
   }
 }

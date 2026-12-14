@@ -408,9 +408,7 @@ function hasBaseClass(o: ObjType, ms: Member[]): boolean {
 }
 
 export function normalize(ms: Member[]): Type {
-  for (const m of ms) {
-    if (m.k === "unknown") return UNKNOWN;
-  }
+  if (hasMember(ms, "unknown")) return UNKNOWN;
   const out: Member[] = [];
   let hasAllNum = false;
   let hasAllStr = false;
@@ -486,16 +484,9 @@ export function removeNullish(t: Type): Type {
 function memberAssignable(m: Member, t: Type): boolean {
   for (const x of t) {
     if (x.k === "unknown") return true;
-    if (m.k === "num" && x.k === "num" && (x.lit === undefined || x.lit === m.lit)) return true;
-    if (m.k === "bool" && x.k === "bool" && x.lit === m.lit) return true;
-    if (m.k === "str" && x.k === "str" && (x.lit === undefined || x.lit === m.lit)) return true;
-    if (m.k === "arr" && x.k === "arr" && typeEquals(m.elem, x.elem)) return true;
-    if (m.k === "map" && x.k === "map" && memberEquals(m, x)) return true;
-    if (m.k === "obj" && x.k === "obj" && objRelated(m.obj, x.obj, "eq")) return true;
-    if (m.k === "fn" && x.k === "fn" && fnEquals(m, x)) return true;
-    if (m.k === "null" && x.k === "null") return true;
-    if (m.k === "undef" && x.k === "undef") return true;
-    if (m.k === "param" && x.k === "param" && m.param.id === x.param.id) return true;
+    if (m.k === "obj" && x.k === "obj") {
+      if (objRelated(m.obj, x.obj, "eq")) return true;
+    } else if (memberEquals(m, x) || (m.k === x.k && isBaseMember(x))) return true;
   }
   if (m.k === "param" && m.param.constraint !== undefined) return assignable(m.param.constraint, t);
   return false;
@@ -513,15 +504,10 @@ export function widen(t: Type): Type {
   for (const m of t) {
     if (m.k === "num") out.push({ k: "num", lit: undefined });
     else if (m.k === "str") out.push({ k: "str", lit: undefined });
-    else if (
-      m.k === "arr" || m.k === "map" || m.k === "obj" || m.k === "fn" || m.k === "null" || m.k === "undef" ||
-      m.k === "unknown" || m.k === "param"
-    ) {
-      out.push(m);
-    } else {
+    else if (m.k === "bool") {
       out.push({ k: "bool", lit: false });
       out.push({ k: "bool", lit: true });
-    }
+    } else out.push(m);
   }
   return normalize(out);
 }
@@ -540,16 +526,10 @@ function membersComparable(a: Member, b: Member): boolean {
     }
     return false;
   }
-  if (a.k === "num" && b.k === "num") return a.lit === undefined || b.lit === undefined || a.lit === b.lit;
-  if (a.k === "bool" && b.k === "bool") return a.lit === b.lit;
-  if (a.k === "str" && b.k === "str") return a.lit === undefined || b.lit === undefined || a.lit === b.lit;
-  if (a.k === "arr" && b.k === "arr") return typeEquals(a.elem, b.elem);
-  if (a.k === "map" && b.k === "map") return memberEquals(a, b);
   if (a.k === "obj" && b.k === "obj") {
     return objRelated(a.obj, b.obj, "covariant") || objRelated(b.obj, a.obj, "covariant");
   }
-  if (a.k === "fn" && b.k === "fn") return fnEquals(a, b);
-  return a.k === b.k && (a.k === "null" || a.k === "undef");
+  return memberEquals(a, b) || (a.k === b.k && (isBaseMember(a) || isBaseMember(b)));
 }
 
 export function equalityComparable(a: Type, b: Type): boolean {
@@ -557,11 +537,6 @@ export function equalityComparable(a: Type, b: Type): boolean {
   if (typeEquals(a, UNDEFINED) || typeEquals(b, UNDEFINED)) return true;
   if (typeEquals(a, NULL) || typeEquals(b, NULL)) return true;
   return typesComparable(a, b);
-}
-
-function isUnit(t: Type): boolean {
-  const only = t[0];
-  return t.length === 1 && only !== undefined && isUnitMember(only);
 }
 
 function narrowByEquality(t: Type, value: Type, assumeTrue: boolean): Type {
@@ -592,11 +567,11 @@ function narrowByEquality(t: Type, value: Type, assumeTrue: boolean): Type {
     }
     return normalize(out);
   }
-  if (!isUnit(value)) return t;
   const unit = value[0];
+  if (value.length !== 1 || unit === undefined || !isUnitMember(unit)) return t;
   const out: Member[] = [];
   for (const m of t) {
-    if (unit !== undefined && memberEquals(m, unit)) continue;
+    if (memberEquals(m, unit)) continue;
     out.push(m);
   }
   return out;

@@ -33,6 +33,8 @@ import {
   widen,
 } from "../types.ts";
 import {
+  acceptsUndefined,
+  arityOk,
   Binding,
   Checked,
   ClassSym,
@@ -43,8 +45,8 @@ import {
   errorResult,
   failed,
   NEVER,
-  receiverError,
   report,
+  reportReceiver,
   requireNumber,
 } from "./context.ts";
 import {
@@ -56,7 +58,7 @@ import {
 } from "./env.ts";
 import { checkExpr, checkObjectOf, checkValue } from "./expr.ts";
 import { checkMapMethod } from "./map.ts";
-import { holesAllowed, memberOf, withConstraints } from "./access.ts";
+import { memberOf, withConstraints } from "./access.ts";
 import { invarianceNote, mentionsParam, resolveType, satisfies, substitute } from "./resolve.ts";
 import {
   addCall,
@@ -108,10 +110,7 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     const mathFn = mathFunction(callee.name);
     if (mathFn !== undefined) {
       const variadic = mathFn === "max" || mathFn === "min";
-      if (!variadic && e.args.length !== 1) {
-        report(cx, e.pos, "Expected 1 arguments, but got " + e.args.length + ".");
-        return errorResult();
-      }
+      if (!variadic && !arityOk(cx, e.pos, e.args.length, 1, 1)) return errorResult();
       const args: TExpr[] = [];
       for (const a of e.args) {
         const r = checkExpr(cx, a, env, false);
@@ -124,14 +123,7 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
   if (
     callee.kind === "Member" && isBuiltinObject(cx, callee.object, "String") && callee.name === "fromCharCode"
   ) {
-    if (e.args.length !== 1) {
-      report(
-        cx,
-        e.pos,
-        "String.fromCharCode is only supported with exactly one argument (got " + e.args.length + ")",
-      );
-      return errorResult();
-    }
+    if (onlyArg(cx, e, "String.fromCharCode") === undefined) return errorResult();
     const args = checkArgs(cx, e, env, undefined, [NUMBER], 1, []);
     if (args === undefined) return errorResult();
     return strFnResult("fromCharCode", args);
@@ -172,7 +164,10 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     report(cx, callee.pos, "This expression is not callable.");
     return errorResult();
   }
-  const fn = b.fn;
+  return checkFuncCall(cx, b.fn, e, env);
+}
+
+export function checkFuncCall(cx: Cx, fn: FuncSym, e: Expr & { kind: "Call" }, env: Env): Checked {
   if (fn.typeParams.length > 0) return checkGenericCall(cx, fn, e, env, undefined);
   recordCall(cx, fn, e.pos);
   const args = checkCallArgs(cx, e.args, e.pos, env, fn.params, fn.required);
@@ -194,12 +189,7 @@ export function inferCall(
   params: VarSym[],
   required: number,
 ): { args: TExpr[]; map: Map<number, Type> } | undefined {
-  if (argExprs.length < required || argExprs.length > params.length) {
-    const n = params.length;
-    const expected = required === n ? "" + n : required + "-" + n;
-    report(cx, pos, "Expected " + expected + " arguments, but got " + argExprs.length + ".");
-    return undefined;
-  }
+  if (!arityOk(cx, pos, argExprs.length, required, params.length)) return undefined;
   const checked: (Checked | undefined)[] = [];
   for (let i = 0; i < argExprs.length; i++) {
     const a = argExprs[i];
@@ -378,12 +368,7 @@ export function checkCallArgs(
   params: VarSym[],
   required: number,
 ): TExpr[] | undefined {
-  if (argExprs.length < required || argExprs.length > params.length) {
-    const n = params.length;
-    const expected = required === n ? "" + n : required + "-" + n;
-    report(cx, pos, "Expected " + expected + " arguments, but got " + argExprs.length + ".");
-    return undefined;
-  }
+  if (!arityOk(cx, pos, argExprs.length, required, params.length)) return undefined;
   const args: TExpr[] = [];
   let i = 0;
   for (const a of argExprs) {
@@ -422,10 +407,7 @@ function checkClassMethodCall(
 ): Checked {
   const fn = findMethod(cls, callee.name);
   if (fn === undefined && callee.name === "toString") {
-    if (e.args.length > 0) {
-      report(cx, e.pos, "Expected 0 arguments, but got " + e.args.length + ".");
-      return errorResult();
-    }
+    if (!arityOk(cx, e.pos, e.args.length, 0, 0)) return errorResult();
     for (const f of toStringsOf(cx, obj.ty)) {
       recordCall(cx, f, e.pos);
       invalidateCall(cx, env, f);
@@ -467,10 +449,6 @@ function mathFunction(name: string): MathFn | undefined {
   if (name === "floor" || name === "sqrt" || name === "abs" || name === "round") return name;
   if (name === "max" || name === "min" || name === "sin" || name === "cos") return name;
   return undefined;
-}
-
-export function acceptsUndefined(t: Type): boolean {
-  return hasMember(t, "undef") || hasMember(t, "unknown");
 }
 
 export function rejectUnknown(cx: Cx, t: Type, pos: number, what: string): void {
@@ -535,11 +513,7 @@ function checkArgs(
   required: number,
   defaults: TExpr[],
 ): TExpr[] | undefined {
-  if (e.args.length < required || e.args.length > params.length) {
-    const expected = required === params.length ? "" + required : required + "-" + params.length;
-    report(cx, e.pos, "Expected " + expected + " arguments, but got " + e.args.length + ".");
-    return undefined;
-  }
+  if (!arityOk(cx, e.pos, e.args.length, required, params.length)) return undefined;
   const out: TExpr[] = receiver === undefined ? [] : [receiver];
   let i = 0;
   for (const a of e.args) {
@@ -651,10 +625,7 @@ function checkArrayMethod(
   }
   if (name === "fill") {
     const first = e.args[0];
-    if (first === undefined || e.args.length > 3) {
-      report(cx, e.pos, "Expected 1-3 arguments, but got " + e.args.length + ".");
-      return errorResult();
-    }
+    if (!arityOk(cx, e.pos, e.args.length, 1, 3) || first === undefined) return errorResult();
     const value = elemArgTo(cx, first.pos, checkValue(cx, first, env, elem), elem);
     const rest: Expr & { kind: "Call" } = {
       kind: "Call",
@@ -749,7 +720,7 @@ export function checkNewArray(
     report(cx, a.pos, "the length of 'new Array(length)' must be of type 'number'");
     return errorResult();
   }
-  if (!holesAllowed(elem)) {
+  if (!acceptsUndefined(elem)) {
     report(
       cx,
       e.pos,
@@ -777,11 +748,7 @@ function checkMethodCall(
   if (hasMember(obj.ty, "param") || (obj !== given && obj.rep === "obj")) {
     return checkPropCall(cx, e, callee, given, env);
   }
-  const recvErr = receiverError(obj);
-  if (recvErr !== undefined) {
-    report(cx, callee.pos, recvErr);
-    return errorResult();
-  }
+  if (reportReceiver(cx, obj, callee.pos)) return errorResult();
   if (obj.rep === "map") return checkMapMethod(cx, e, callee, obj, env);
   const cls = classOf(cx, obj.ty);
   if (cls !== undefined) return checkClassMethodCall(cx, e, callee, obj, cls, env);

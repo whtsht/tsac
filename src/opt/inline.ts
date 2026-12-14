@@ -57,7 +57,6 @@ function expand(c: Copy, callee: FuncSym, args: TExpr[], rep: Rep, ctor: boolean
   const f = ctx.funcs.get(callee.cname);
   if (f === undefined || f.intrinsic !== undefined || ctx.active.has(callee.cname)) return undefined;
   const b = expanded(ctx, f);
-  // A function with a try statement is not inlined, as V8's Crankshaft did not optimize one.
   if (b.size > MAX_SIZE || b.closure || b.hasTry || args.length < callee.params.length) return undefined;
   if (!ctor && repOfType(callee.ret) !== rep) return undefined;
   for (let i = 0; i < callee.params.length; i++) {

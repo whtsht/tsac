@@ -104,7 +104,6 @@ export interface Cx {
   instanceNames: Map<string, boolean>;
   arrayDepth: number;
   invalidations: number;
-  // The variables that assignments name while a try statement's protected region is checked.
   assignedLog: VarSym[] | undefined;
   writes: Map<string, Writes>;
   summaries: Map<string, Writes> | undefined;

@@ -6,8 +6,6 @@
 
 TsHandler *tsac_handler;
 
-// An error that the runtime or 'throw new Error(message)' creates: an object of a class named by the kind of
-// the error, with no properties of a tsac class, so a cast to any tsac class fails.
 typedef struct TsError {
   TsObject base;
   TsString *message;
@@ -68,7 +66,6 @@ static void print_uncaught(TsValue v) {
   }
 }
 
-// Unwinds to the innermost handler that a try statement installed, as luaD_throw in Lua's ldo.c does.
 _Noreturn void tsac_throw_value(TsValue v) {
   TsHandler *h = tsac_handler;
   if (h == NULL) {

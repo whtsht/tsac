@@ -443,7 +443,6 @@ function checkThrow(cx: Cx, s: Stmt & { kind: "Throw" }, env: Env, out: TStmt[])
   return deadEnv();
 }
 
-// Checks a try block or a catch block and returns its end and the variables that its assignments name.
 function checkRegion(
   cx: Cx,
   s: Scope,
@@ -462,9 +461,6 @@ function checkRegion(
   return { end: end, writes: writes };
 }
 
-// The env where control arrives when a region that starts at entry throws: the region can throw at any
-// point, so every variable it assigns has its declared type, as in TypeScript's binder, where every
-// assignment in a try block is an antecedent of the catch clause (binder.ts bindTryStatement).
 function throwEnv(cx: Cx, entry: Env, writes: VarSym[]): Env {
   const out = cloneEnv(entry);
   forgetWrites(cx, out, writes);
@@ -479,8 +475,6 @@ function runFinalizer(cx: Cx, finalizer: Stmt[], entry: Env): Env {
   return end;
 }
 
-// Replaces envs[from..to], the envs at the jumps out of a try statement, by the envs after its finally block
-// runs from them.
 function throughFinalizer(cx: Cx, finalizer: Stmt[], envs: Env[], from: number, to: number): Env[] {
   const passed: Env[] = [];
   for (let j = from; j < to; j++) {

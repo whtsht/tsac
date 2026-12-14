@@ -49,7 +49,6 @@ interface EmitState {
   volatiles: Map<string, boolean>;
 }
 
-// The statements that a break, a continue or a return in the emitted C function leaves, innermost last.
 type Exit = { k: "loop" } | { k: "switch" } | { k: "try"; handler: string; finalizer: TStmt[] | undefined };
 
 function cType(rep: Rep): string {
@@ -1195,8 +1194,6 @@ function exitBlock(st: EmitState, exit: Exit, body: TStmt[]): void {
   st.exits.pop();
 }
 
-// Emits the code that leaves the try statements above exits[depth], innermost first: each restores the
-// handler outside it and runs a copy of its finally block, as javac does since it dropped jsr/ret.
 function leaveTries(st: EmitState, depth: number): void {
   const exits = st.exits;
   for (let i = exits.length - 1; i >= depth; i--) {

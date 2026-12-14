@@ -330,8 +330,8 @@ double tsac_map_size(TsMap *m);
 TsMapIter tsac_map_iter(TsMap *m);
 TsMapEntry *tsac_map_next(TsMapIter *it);
 
-// A handler that a try statement installs; the handlers form a chain from the innermost one. The thrown value
-// is volatile because the function that installed the handler reads it after longjmp (C11 7.13.2.1).
+// The thrown value is volatile because the function that installed the handler reads it after longjmp
+// (C11 7.13.2.1).
 typedef struct TsHandler {
   struct TsHandler *prev;
   jmp_buf buf;

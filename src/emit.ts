@@ -594,21 +594,15 @@ function entryValue(entry: string, rep: Rep): string {
   return convert(entry + "->value", "val", rep);
 }
 
-function pushFn(elem: Rep): string {
-  if (elem === "f64") return "tsac_arr_push_f64";
-  if (elem === "bool") return "tsac_arr_push_bool";
-  if (elem === "val" || elem === "nbool" || elem === "nf64") return "tsac_arr_push_" + elem;
-  return "tsac_arr_push_ptr";
+function arrStoreSuffix(rep: Rep): string {
+  return rep === "f64" || rep === "bool" || rep === "val" || rep === "nbool" || rep === "nf64" ? rep : "ptr";
 }
 
 function arrFnName(fn: ArrFn, elem: Rep): string {
   if (fn === "includes") return elem === "str" ? "tsac_arr_includes_str" : "tsac_arr_includes_f64";
   if (fn === "concat") return "tsac_arr_concat";
   if (fn === "slice") return "tsac_arr_slice";
-  if (fn === "fill") {
-    const own = elem === "f64" || elem === "bool" || elem === "val" || elem === "nbool" || elem === "nf64";
-    return "tsac_arr_fill_" + (own ? elem : "ptr");
-  }
+  if (fn === "fill") return "tsac_arr_fill_" + arrStoreSuffix(elem);
   return "tsac_arr_pop";
 }
 
@@ -998,7 +992,8 @@ function expr(st: EmitState, e: TExpr): string {
     }
     case "push": {
       const s = sequence(st, [e.arr, e.value]);
-      return withDecls(s.decls, pushFn(e.elem) + "(" + (s.vals[0] ?? "") + ", " + (s.vals[1] ?? "") + ")");
+      const fn = "tsac_arr_push_" + arrStoreSuffix(e.elem);
+      return withDecls(s.decls, fn + "(" + (s.vals[0] ?? "") + ", " + (s.vals[1] ?? "") + ")");
     }
     case "arrfn": {
       const recv = e.args[0];

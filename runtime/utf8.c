@@ -1,6 +1,6 @@
 #include "internal.h"
 
-uint32_t zelk_next_code_point(TsString *s, uint32_t *i) {
+static uint32_t next_code_point(TsString *s, uint32_t *i) {
   uint32_t c = s->data[*i];
   *i += 1;
   if (c >= 0xD800 && c <= 0xDBFF && *i < s->len && s->data[*i] >= 0xDC00 && s->data[*i] <= 0xDFFF) {
@@ -12,7 +12,7 @@ uint32_t zelk_next_code_point(TsString *s, uint32_t *i) {
   return c;
 }
 
-size_t zelk_put_utf8(uint32_t c, char *buf) {
+static size_t put_utf8(uint32_t c, char *buf) {
   if (c < 0x80) {
     buf[0] = (char)c;
     return 1;
@@ -35,18 +35,18 @@ size_t zelk_put_utf8(uint32_t c, char *buf) {
   return 4;
 }
 
-char *zelk_utf8_encode(TsString *s, size_t *len) {
-  char *buf = zelk_gc_alloc((size_t)s->len * 3 + 1, false);
+static char *utf8_encode(TsString *s, size_t *len) {
+  char *buf = gc_alloc((size_t)s->len * 3 + 1, false);
   size_t n = 0;
   uint32_t i = 0;
-  while (i < s->len) n += zelk_put_utf8(zelk_next_code_point(s, &i), buf + n);
+  while (i < s->len) n += put_utf8(next_code_point(s, &i), buf + n);
   buf[n] = '\0';
   *len = n;
   return buf;
 }
 
-TsString *zelk_utf8_decode(const unsigned char *b, size_t n, bool strip_bom) {
-  uint16_t *out = zelk_gc_alloc((n == 0 ? 1 : n) * sizeof(uint16_t), false);
+static TsString *utf8_decode(const unsigned char *b, size_t n, bool strip_bom) {
+  uint16_t *out = gc_alloc((n == 0 ? 1 : n) * sizeof(uint16_t), false);
   size_t len = 0;
   uint32_t cp = 0;
   int needed = 0;
@@ -104,7 +104,7 @@ TsString *zelk_utf8_decode(const unsigned char *b, size_t n, bool strip_bom) {
   if (needed != 0) out[len++] = 0xFFFD;
   size_t from = strip_bom && len > 0 && out[0] == 0xFEFF ? 1 : 0;
   if (len - from > ZELK_STR_MAX_LEN) return NULL;
-  TsString *s = zelk_str_alloc(len - from);
+  TsString *s = str_alloc(len - from);
   memcpy(s->data, out + from, (len - from) * sizeof(uint16_t));
   return s;
 }

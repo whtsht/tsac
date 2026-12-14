@@ -50,7 +50,7 @@ static int format_positive(double v, char *buf) {
   return len;
 }
 
-int zelk_format_number(double v, char *buf) {
+static int format_number(double v, char *buf) {
   if (isnan(v)) return (int)(strcpy(buf, "NaN"), 3);
   if (v == 0) return (int)(strcpy(buf, "0"), 1);
   if (isinf(v)) {
@@ -108,7 +108,7 @@ static bool is_unsigned_decimal(const char *t) {
 static double power_of_two_value(const uint8_t *vals, size_t n, int bits) {
   size_t total = n * (size_t)bits;
   size_t pad = (4 - total % 4) % 4;
-  char *hex = zelk_gc_alloc(3 + (total + pad) / 4 + 1, false);
+  char *hex = gc_alloc(3 + (total + pad) / 4 + 1, false);
   hex[0] = '0';
   hex[1] = 'x';
   size_t h = 2;
@@ -132,7 +132,7 @@ static double power_of_two_value(const uint8_t *vals, size_t n, int bits) {
 
 static double non_decimal_value(const char *digits, int bits) {
   size_t n = strlen(digits);
-  uint8_t *vals = zelk_gc_alloc(n + 1, false);
+  uint8_t *vals = gc_alloc(n + 1, false);
   for (size_t i = 0; i < n; i++) vals[i] = (uint8_t)(digits[i] - '0');
   return power_of_two_value(vals, n, bits);
 }
@@ -143,7 +143,7 @@ double zelk_sys_number_from_string(TsString *text) {
   while (a < b && is_str_whitespace(text->data[a])) a++;
   while (b > a && is_str_whitespace(text->data[b - 1])) b--;
   if (a == b) return 0;
-  char *t = zelk_gc_alloc((size_t)(b - a) + 1, false);
+  char *t = gc_alloc((size_t)(b - a) + 1, false);
   for (uint32_t i = a; i < b; i++) {
     uint16_t c = text->data[i];
     if (c == 0 || c > 127) return NAN;
@@ -204,14 +204,14 @@ double zelk_parse_int(TsString *s, double radix_arg) {
   double value;
   if (radix == 10) {
     uint32_t kept = count < 310 ? count : 310;
-    char *buf = zelk_gc_alloc((size_t)kept + 1, false);
+    char *buf = gc_alloc((size_t)kept + 1, false);
     for (uint32_t k = 0; k < kept; k++) buf[k] = (char)s->data[first + k];
     buf[kept] = '\0';
     value = strtod(buf, NULL);
   } else if ((radix & (radix - 1)) == 0) {
     int bits = 0;
     while ((1 << bits) < radix) bits++;
-    uint8_t *vals = zelk_gc_alloc((size_t)count + 1, false);
+    uint8_t *vals = gc_alloc((size_t)count + 1, false);
     for (uint32_t k = 0; k < count; k++) vals[k] = (uint8_t)digit_value(s->data[first + k]);
     value = power_of_two_value(vals, count, bits);
   } else {

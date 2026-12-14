@@ -13,7 +13,7 @@ static char **saved_argv;
 
 static struct timespec time_origin;
 
-void zelk_host_init(int argc, char **argv) {
+static void host_init(int argc, char **argv) {
   saved_argc = argc;
   saved_argv = argv;
   clock_gettime(CLOCK_MONOTONIC, &time_origin);
@@ -27,13 +27,13 @@ double zelk_sys_now_micros(void) {
 
 void zelk_sys_write(TsString *text) {
   size_t len;
-  char *data = zelk_utf8_encode(text, &len);
-  zelk_out_bytes(data, len);
+  char *data = utf8_encode(text, &len);
+  out_bytes(data, len);
 }
 
 static char *encode_path(TsString *s) {
   size_t len;
-  char *p = zelk_utf8_encode(s, &len);
+  char *p = utf8_encode(s, &len);
   return strlen(p) == len ? p : NULL;
 }
 
@@ -63,7 +63,7 @@ TsString *zelk_sys_read_text_file(TsString *path) {
     len += (size_t)n;
   }
   close(fd);
-  TsString *s = zelk_utf8_decode(buf, len, false);
+  TsString *s = utf8_decode(buf, len, false);
   free(buf);
   return s;
 }
@@ -83,7 +83,7 @@ bool zelk_sys_write_text_file(TsString *path, TsString *text) {
   char *p = encode_path(path);
   if (p == NULL) return false;
   size_t len;
-  char *data = zelk_utf8_encode(text, &len);
+  char *data = utf8_encode(text, &len);
   int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
   if (fd < 0) return false;
   bool ok = write_all(fd, data, len);
@@ -91,8 +91,8 @@ bool zelk_sys_write_text_file(TsString *path, TsString *text) {
 }
 
 static TsString *decode_c_string(const char *s) {
-  TsString *r = zelk_utf8_decode((const unsigned char *)s, strlen(s), false);
-  if (r == NULL) zelk_throw("RangeError", "Invalid string length");
+  TsString *r = utf8_decode((const unsigned char *)s, strlen(s), false);
+  if (r == NULL) throw("RangeError", "Invalid string length");
   return r;
 }
 
@@ -106,9 +106,9 @@ TsArray *zelk_sys_args(void) {
 }
 
 void zelk_sys_print_err(TsString *text) {
-  zelk_out_flush();
+  out_flush();
   size_t len;
-  char *data = zelk_utf8_encode(text, &len);
+  char *data = utf8_encode(text, &len);
   write_all(2, data, len);
   write_all(2, "\n", 1);
 }
@@ -120,18 +120,18 @@ _Noreturn void zelk_sys_exit(double code) {
   else if (code <= -9223372036854775808.0) wide = INT64_MIN;
   else wide = (int64_t)code;
   int32_t narrow = (int32_t)(uint32_t)(uint64_t)wide;
-  zelk_out_flush();
+  out_flush();
   exit(narrow);
 }
 
 TsString *zelk_sys_current_directory(void) {
   size_t cap = 256;
   for (;;) {
-    char *buf = zelk_gc_alloc(cap, false);
+    char *buf = gc_alloc(cap, false);
     if (getcwd(buf, cap) != NULL) return decode_c_string(buf);
     if (errno != ERANGE) {
       int e = errno;
-      zelk_out_flush();
+      out_flush();
       fprintf(stderr, "error: could not read current working directory: %s (os error %d)\n", strerror(e), e);
       exit(1);
     }
@@ -148,14 +148,14 @@ static const char *spawn_error_class(int e) {
 
 static _Noreturn void spawn_error(const char *kind, const char *program, const char *detail) {
   size_t n = strlen(program) + strlen(detail) + 32;
-  char *message = zelk_gc_alloc(n, false);
+  char *message = gc_alloc(n, false);
   snprintf(message, n, "Failed to spawn '%s': %s", program, detail);
-  zelk_throw(kind, message);
+  throw(kind, message);
 }
 
 static char *normalize_path(const char *p) {
   size_t n = strlen(p);
-  char *out = zelk_gc_alloc(n + 2, false);
+  char *out = gc_alloc(n + 2, false);
   size_t len = 0;
   size_t i = 0;
   while (i < n) {
@@ -185,14 +185,14 @@ static bool is_executable_file(const char *path) {
 
 static char *resolve_program(TsString *cmd) {
   size_t len;
-  char *c = zelk_utf8_encode(cmd, &len);
+  char *c = utf8_encode(cmd, &len);
   if (strchr(c, '/') != NULL) {
     if (strlen(c) != len) spawn_error("TypeError", "<string-with-nul>", "nul byte found in provided data");
     if (c[0] == '/') return normalize_path(c);
     TsString *cwd = zelk_sys_current_directory();
     size_t cwd_len;
-    char *dir = zelk_utf8_encode(cwd, &cwd_len);
-    char *joined = zelk_gc_alloc(cwd_len + len + 2, false);
+    char *dir = utf8_encode(cwd, &cwd_len);
+    char *joined = gc_alloc(cwd_len + len + 2, false);
     snprintf(joined, cwd_len + len + 2, "%s/%s", dir, c);
     return normalize_path(joined);
   }
@@ -202,7 +202,7 @@ static char *resolve_program(TsString *cmd) {
     for (;;) {
       const char *end = strchr(p, ':');
       size_t dir_len = end == NULL ? strlen(p) : (size_t)(end - p);
-      char *candidate = zelk_gc_alloc(dir_len + len + 3, false);
+      char *candidate = gc_alloc(dir_len + len + 3, false);
       if (dir_len == 0) snprintf(candidate, len + 3, "./%s", c);
       else snprintf(candidate, dir_len + len + 2, "%.*s/%s", (int)dir_len, p, c);
       if (is_executable_file(candidate)) return candidate;
@@ -220,7 +220,7 @@ static void read_pipes(int out, int err, unsigned char **bufs, size_t *lens) {
   while (open_count > 0) {
     if (poll(fds, 2, -1) < 0) {
       if (errno == EINTR) continue;
-      zelk_internal_error("poll failed while reading the output of a command");
+      internal_error("poll failed while reading the output of a command");
     }
     for (int k = 0; k < 2; k++) {
       if (fds[k].fd < 0 || fds[k].revents == 0) continue;
@@ -244,7 +244,7 @@ static void read_pipes(int out, int err, unsigned char **bufs, size_t *lens) {
 
 TsCommandOutput zelk_sys_run_command(TsString *cmd, TsArray *args) {
   char *program = resolve_program(cmd);
-  char **argv = zelk_gc_alloc(((size_t)args->len + 2) * sizeof(char *), true);
+  char **argv = gc_alloc(((size_t)args->len + 2) * sizeof(char *), true);
   argv[0] = program;
   for (uint32_t i = 0; i < args->len; i++) {
     char *a = encode_path(ZELK_ARR_DATA(args, TsString *)[i]);
@@ -303,10 +303,10 @@ TsCommandOutput zelk_sys_run_command(TsString *cmd, TsArray *args) {
   }
   TsCommandOutput r;
   r.code = WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
-  r.out = zelk_utf8_decode(bufs[0], lens[0], true);
-  r.err = zelk_utf8_decode(bufs[1], lens[1], true);
+  r.out = utf8_decode(bufs[0], lens[0], true);
+  r.err = utf8_decode(bufs[1], lens[1], true);
   free(bufs[0]);
   free(bufs[1]);
-  if (r.out == NULL || r.err == NULL) zelk_throw("RangeError", "Invalid string length");
+  if (r.out == NULL || r.err == NULL) throw("RangeError", "Invalid string length");
   return r;
 }

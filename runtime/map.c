@@ -16,13 +16,13 @@ struct TsMapTable {
 static uint32_t bucket_count(const TsMapTable *t) { return t->capacity / 2; }
 
 static TsMapTable *map_table_new(uint32_t capacity) {
-  TsMapTable *t = zelk_gc_alloc(sizeof(TsMapTable) + (size_t)capacity * sizeof(TsMapEntry), true);
+  TsMapTable *t = gc_alloc(sizeof(TsMapTable) + (size_t)capacity * sizeof(TsMapEntry), true);
   t->capacity = capacity;
   t->used = 0;
   t->deleted = 0;
   t->next = NULL;
   uint32_t buckets = bucket_count(t);
-  t->links = zelk_gc_alloc((size_t)(buckets + capacity) * sizeof(int32_t), false);
+  t->links = gc_alloc((size_t)(buckets + capacity) * sizeof(int32_t), false);
   for (uint32_t i = 0; i < buckets; i++) t->links[i] = -1;
   return t;
 }
@@ -93,7 +93,7 @@ static void map_rehash(TsMap *m, uint32_t capacity) {
 }
 
 TsMap *zelk_map_new(bool string_keys) {
-  TsMap *m = zelk_gc_alloc(sizeof(TsMap), true);
+  TsMap *m = gc_alloc(sizeof(TsMap), true);
   m->string_keys = string_keys;
   m->table = map_table_new(MAP_INITIAL_CAPACITY);
   return m;
@@ -121,7 +121,7 @@ TsMap *zelk_map_set(TsMap *m, TsMapKey key, TsValue value) {
   TsMapTable *t = m->table;
   if (t->used >= t->capacity) {
     uint32_t capacity = t->deleted >= t->capacity / 2 ? t->capacity : t->capacity * 2;
-    if (capacity > ZELK_MAP_MAX_CAPACITY) zelk_throw("RangeError", "Map maximum size exceeded");
+    if (capacity > ZELK_MAP_MAX_CAPACITY) throw("RangeError", "Map maximum size exceeded");
     map_rehash(m, capacity);
   }
   if (!m->string_keys && key.num == 0) key.num = 0.0;

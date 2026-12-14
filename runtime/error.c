@@ -19,13 +19,13 @@ static bool has_message(TsError *e) { return e->message != NULL && e->message->l
 
 static TsString *error_to_string(TsObject *o) {
   TsError *e = (TsError *)o;
-  TsString *name = zelk_utf8_decode((const unsigned char *)e->cls.name, strlen(e->cls.name), false);
+  TsString *name = utf8_decode((const unsigned char *)e->cls.name, strlen(e->cls.name), false);
   if (!has_message(e)) return name;
   return zelk_str_concat(zelk_str_concat(name, &str_colon_space), e->message);
 }
 
 static TsValue error_value(const char *kind, TsString *message) {
-  TsError *e = zelk_gc_alloc(sizeof(TsError), true);
+  TsError *e = gc_alloc(sizeof(TsError), true);
   e->cls.name = kind;
   e->cls.base = NULL;
   e->cls.vtable = NULL;
@@ -43,7 +43,7 @@ static void print_uncaught(TsValue v) {
     const TsClass *cls = v.u.obj->shape->cls;
     if (cls->to_string == error_to_string && has_message((TsError *)v.u.obj)) {
       size_t len;
-      char *text = zelk_utf8_encode(((TsError *)v.u.obj)->message, &len);
+      char *text = utf8_encode(((TsError *)v.u.obj)->message, &len);
       fprintf(stderr, "error: Uncaught %s: %s\n", cls->name, text);
     } else {
       fprintf(stderr, "error: Uncaught %s\n", cls->name);
@@ -56,20 +56,20 @@ static void print_uncaught(TsValue v) {
   case ZELK_TAG_NULL:
   case ZELK_TAG_NUMBER:
   case ZELK_TAG_BOOLEAN:
-    fprintf(stderr, "error: Uncaught %s\n", zelk_utf8_encode(zelk_str_from_val(v), &len));
+    fprintf(stderr, "error: Uncaught %s\n", utf8_encode(zelk_str_from_val(v), &len));
     return;
   case ZELK_TAG_STRING:
-    fprintf(stderr, "error: Uncaught \"%s\"\n", zelk_utf8_encode(v.u.str, &len));
+    fprintf(stderr, "error: Uncaught \"%s\"\n", utf8_encode(v.u.str, &len));
     return;
   default:
-    fprintf(stderr, "error: Uncaught %s\n", zelk_utf8_encode(zelk_typeof(v), &len));
+    fprintf(stderr, "error: Uncaught %s\n", utf8_encode(zelk_typeof(v), &len));
   }
 }
 
 _Noreturn void zelk_throw_value(TsValue v) {
   TsHandler *h = zelk_handler;
   if (h == NULL) {
-    zelk_out_flush();
+    out_flush();
     print_uncaught(v);
     exit(1);
   }
@@ -78,20 +78,19 @@ _Noreturn void zelk_throw_value(TsValue v) {
   longjmp(h->buf, 1);
 }
 
-_Noreturn void zelk_throw(const char *kind, const char *message) {
-  zelk_throw_value(
-      error_value(kind, zelk_utf8_decode((const unsigned char *)message, strlen(message), false)));
+static _Noreturn void throw(const char *kind, const char *message) {
+  zelk_throw_value(error_value(kind, utf8_decode((const unsigned char *)message, strlen(message), false)));
 }
 
 _Noreturn void zelk_throw_error(TsString *message) { zelk_throw_value(error_value("Error", message)); }
 
-_Noreturn void zelk_internal_error(const char *what) {
-  zelk_out_flush();
+static _Noreturn void internal_error(const char *what) {
+  out_flush();
   fprintf(stderr, "zelk: internal error: %s\n", what);
   abort();
 }
 
-_Noreturn void zelk_unreachable(void) { zelk_internal_error("no case of an exhaustive switch matched"); }
+_Noreturn void zelk_unreachable(void) { internal_error("no case of an exhaustive switch matched"); }
 
 static uintptr_t stack_top;
 static uintptr_t stack_bottom;
@@ -102,7 +101,7 @@ static void on_segv(int sig, siginfo_t *info, void *context) {
   (void)context;
   uintptr_t addr = (uintptr_t)info->si_addr;
   if (addr < stack_top && (stack_bottom == 0 || addr + (1u << 20) >= stack_bottom)) {
-    zelk_out_flush();
+    out_flush();
     static const char msg[] = "error: Uncaught RangeError: Maximum call stack size exceeded\n";
     ssize_t n = write(2, msg, sizeof msg - 1);
     (void)n;
@@ -111,7 +110,7 @@ static void on_segv(int sig, siginfo_t *info, void *context) {
   signal(SIGSEGV, SIG_DFL);
 }
 
-void zelk_install_stack_overflow_handler(void) {
+static void install_stack_overflow_handler(void) {
   char here;
   stack_top = (uintptr_t)&here;
   struct rlimit rl;

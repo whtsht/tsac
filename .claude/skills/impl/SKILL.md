@@ -98,5 +98,8 @@ The owner reads every pull request. Write for a reviewer who has not seen the wo
   - For a bug: the program, Deno's output, tsac's output before and after, and the `cdiff` summary.
   - For perf: the `bench` table, the `cdiff` summary, the source of the technique, and one line for each
     reverted attempt with its reason.
+- Put a closing keyword (`fixes`, `closes`, `resolves` and their other forms) only before the number of an
+  issue that this pull request fixes. GitHub closes each issue named after such a keyword when the pull
+  request is merged.
 - Leave out that the gates passed, where or how the work was run, anything the diff or the commit messages
   already explain, and links to Claude sessions.

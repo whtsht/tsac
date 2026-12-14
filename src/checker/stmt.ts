@@ -35,6 +35,7 @@ import {
   report,
   Scope,
   unparen,
+  VarWrite,
 } from "./context.ts";
 import {
   assignedKey,
@@ -449,9 +450,9 @@ function checkRegion(
   stmts: Stmt[],
   env: Env,
   out: TStmt[],
-): { end: Env; writes: VarSym[] } {
+): { end: Env; writes: VarWrite[] } {
   const outer = cx.assignedLog;
-  const writes: VarSym[] = [];
+  const writes: VarWrite[] = [];
   cx.assignedLog = writes;
   const end = checkInScope(cx, s, stmts, env, out);
   cx.assignedLog = outer;
@@ -461,7 +462,7 @@ function checkRegion(
   return { end: end, writes: writes };
 }
 
-function throwEnv(cx: Cx, entry: Env, writes: VarSym[]): Env {
+function throwEnv(cx: Cx, entry: Env, writes: VarWrite[]): Env {
   const out = cloneEnv(entry);
   forgetWrites(cx, out, writes);
   return out;

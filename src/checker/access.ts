@@ -42,6 +42,7 @@ import {
   invalidateProperty,
   isDefinitelyAssigned,
   narrowRef,
+  noteWrite,
   onlyArrayElem,
   Ref,
   refType,
@@ -109,8 +110,6 @@ export function writableVar(cx: Cx, target: Expr): VarSym | undefined {
     return undefined;
   }
   cx.assigned.set("" + sym.declPos, true);
-  const log = cx.assignedLog;
-  if (log !== undefined) log.push(sym);
   if (crossed > 0) cx.closureAssigned.set("" + sym.declPos, true);
   if (sym.isTopLevel && cx.closures.length > 0) sym.global = true;
   return sym;
@@ -252,8 +251,10 @@ export function afterAssign(cx: Cx, env: Env, target: Target, t: Type): void {
     invalidateProperty(cx, env, "length");
     invalidateElements(cx, env);
   }
-  if (target.sym !== undefined) setVar(env, target.sym, t);
-  else if (target.ref !== undefined) setKey(env, target.ref.key, t);
+  if (target.sym !== undefined) {
+    setVar(env, target.sym, t);
+    noteWrite(cx, target.sym, t);
+  } else if (target.ref !== undefined) setKey(env, target.ref.key, t);
   if (target.init !== undefined) markAssigned(env, target.init);
 }
 

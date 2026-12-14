@@ -406,6 +406,7 @@ export function hasSideEffect(e: TExpr): boolean {
     case "undef":
     case "null":
     case "var":
+    case "closure":
       return false;
     case "assign":
     case "compound":
@@ -420,6 +421,7 @@ export function hasSideEffect(e: TExpr): boolean {
     case "concat":
     case "push":
     case "cast":
+    case "newarr":
       return true;
     case "tostr":
       return repOf(e.e) === "obj" || hasSideEffect(e.e);
@@ -438,6 +440,10 @@ export function hasSideEffect(e: TExpr): boolean {
       return hasSideEffect(e.e);
     case "coalesce":
     case "logical":
+    case "arith":
+    case "cmp":
+    case "and":
+    case "or":
       return hasSideEffect(e.l) || hasSideEffect(e.r);
     case "seq":
       return hasSideEffect(e.first) || hasSideEffect(e.then);
@@ -460,18 +466,9 @@ export function hasSideEffect(e: TExpr): boolean {
       return e.fn === "set" || e.fn === "delete" || anySideEffect(e.args);
     case "arrfn":
       return e.fn === "pop" || e.fn === "concat" || e.fn === "fill" || anySideEffect(e.args);
-    case "newarr":
-      return true;
     case "index":
       return hasSideEffect(e.arr) || hasSideEffect(e.index);
-    case "arith":
-    case "cmp":
-    case "and":
-    case "or":
-      return hasSideEffect(e.l) || hasSideEffect(e.r);
     case "math":
       return anySideEffect(e.args);
-    case "closure":
-      return false;
   }
 }

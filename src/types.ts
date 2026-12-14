@@ -408,9 +408,7 @@ function hasBaseClass(o: ObjType, ms: Member[]): boolean {
 }
 
 export function normalize(ms: Member[]): Type {
-  for (const m of ms) {
-    if (m.k === "unknown") return UNKNOWN;
-  }
+  if (hasMember(ms, "unknown")) return UNKNOWN;
   const out: Member[] = [];
   let hasAllNum = false;
   let hasAllStr = false;

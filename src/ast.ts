@@ -199,11 +199,23 @@ export type Stmt =
   | { kind: "Continue"; pos: number }
   | { kind: "Block"; body: Stmt[]; pos: number }
   | { kind: "Switch"; disc: Expr; clauses: SwitchClause[]; pos: number }
+  | {
+    kind: "Try";
+    body: Stmt[];
+    handler: CatchClause | undefined;
+    finalizer: Stmt[] | undefined;
+    pos: number;
+  }
   | { kind: "Empty"; pos: number };
 
 export type ForOfBinding =
   | { kind: "Name"; name: string; pos: number }
   | { kind: "Pair"; key: string; keyPos: number; value: string; valuePos: number };
+
+export interface CatchClause {
+  param: { name: string; pos: number } | undefined;
+  body: Stmt[];
+}
 
 export interface SwitchClause {
   test: Expr | undefined;

@@ -161,6 +161,15 @@ function st(s: Stmt): string {
         )
           .join("") +
         ")";
+    case "Try": {
+      const h = s.handler;
+      const handler = h === undefined
+        ? ""
+        : " (catch" + (h.param === undefined ? "" : " " + h.param.name) + " {" + h.body.map(st).join(" ") +
+          "})";
+      const fin = s.finalizer === undefined ? "" : " (finally {" + s.finalizer.map(st).join(" ") + "})";
+      return "(try {" + s.body.map(st).join(" ") + "}" + handler + fin + ")";
+    }
   }
 }
 
@@ -236,6 +245,10 @@ Deno.test("statements", () => {
   );
   assertEquals(p('throw new Error("e");'), '(throw (new Error "e"))');
   assertEquals(p("let x: T | null = null;"), "(let x:(T|null) null)");
+  assertEquals(
+    p("try { a; } catch (e: unknown) { b; } try {} catch {} finally { c; } try {} finally {}"),
+    "(try {a} (catch e {b}))\n(try {} (catch {}) (finally {c}))\n(try {} (finally {}))",
+  );
   assertEquals(p("function f(a: number, b?: string): void {}"), "(function f (a:number b?:string):void )");
   assertEquals(
     p("switch (x.k) { case 'a': case -1: f(); break; default: { let y = 1; } } switch (x) {}"),
@@ -307,7 +320,8 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "switch (x) { x; }",
       "switch (x) { case 1: continue; }",
       "throw\nx;",
-      "try {} catch {}",
+      "try {}",
+      "try {} catch (e: string) {}",
       "function f(x): void {}",
       "function f(x: number) {}",
       "function f(x?: number, y: number): void {}",

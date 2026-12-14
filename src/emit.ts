@@ -1,5 +1,5 @@
 import { rangeOf } from "./opt/range.ts";
-import { exprsOfStmts } from "./opt/walk.ts";
+import { childStmts, exprsOf, exprsOfStmts } from "./opt/walk.ts";
 import { numberToString } from "./sys.ts";
 import {
   ArithOp,
@@ -45,7 +45,12 @@ interface EmitState {
   arrowsDone: number;
   inlineRet: { v: string; label: string } | undefined;
   slots: string[];
+  exits: Exit[];
+  volatiles: Map<string, boolean>;
 }
+
+// The statements that a break, a continue or a return in the emitted C function leaves, innermost last.
+type Exit = { k: "loop" } | { k: "switch" } | { k: "try"; handler: string; finalizer: TStmt[] | undefined };
 
 function cType(rep: Rep): string {
   if (isNullableRep(rep)) return cType(baseRep(rep));
@@ -354,9 +359,15 @@ function isIntVar(st: EmitState, sym: VarSym): boolean {
 
 function declareExpr(st: EmitState, sym: VarSym, init: TExpr | undefined): string {
   if (isIntVar(st, sym)) {
-    return "int32_t " + sym.cname + " = " + (init === undefined ? "0" : intExpr(st, init)) + ";";
+    const value = init === undefined ? "0" : intExpr(st, init);
+    return "int32_t" + volatile(st, sym) + " " + sym.cname + " = " + value + ";";
   }
-  return declare(sym, init === undefined ? zeroValue(repOfType(sym.declared)) : expr(st, init));
+  return declare(st, sym, init === undefined ? zeroValue(repOfType(sym.declared)) : expr(st, init));
+}
+
+// The qualifier follows the type, so that a pointer itself is volatile.
+function volatile(st: EmitState, sym: VarSym): string {
+  return st.volatiles.has(sym.cname) ? " volatile" : "";
 }
 
 function isIntOp(op: string): boolean {
@@ -397,10 +408,10 @@ function varCType(sym: VarSym): string {
   return cType(repOfType(sym.declared)) + (sym.cell ? "*" : "");
 }
 
-function declare(sym: VarSym, init: string): string {
+function declare(st: EmitState, sym: VarSym, init: string): string {
   if (sym.global) return sym.cname + " = " + init + ";";
   const rep = repOfType(sym.declared);
-  if (!sym.cell) return cType(rep) + " " + sym.cname + " = " + init + ";";
+  if (!sym.cell) return cType(rep) + volatile(st, sym) + " " + sym.cname + " = " + init + ";";
   return varCType(sym) + " " + sym.cname + " = tsac_cell_new(sizeof(" + cType(rep) + "), " +
     (hasPointers(rep) ? "true" : "false") + "); *" + sym.cname + " = " + init + ";";
 }
@@ -1154,14 +1165,17 @@ function inlineBody(st: EmitState, params: VarSym[], args: TExpr[], body: TStmt[
   const out = st.out;
   const indent = st.indent;
   const ret = st.inlineRet;
+  const exits = st.exits;
   st.out = [];
   st.indent = 0;
   st.inlineRet = { v: v, label: label };
+  st.exits = [];
   for (const s of body) stmt(st, s);
   code += st.out.join("\n") + "\n" + label + ": ; " + (v === "" ? "" : v + "; ") + "})";
   st.out = out;
   st.indent = indent;
   st.inlineRet = ret;
+  st.exits = exits;
   return code;
 }
 
@@ -1173,6 +1187,83 @@ function block(st: EmitState, body: TStmt[]): void {
   st.indent += 1;
   for (const s of body) stmt(st, s);
   st.indent -= 1;
+}
+
+function exitBlock(st: EmitState, exit: Exit, body: TStmt[]): void {
+  st.exits.push(exit);
+  block(st, body);
+  st.exits.pop();
+}
+
+// Emits the code that leaves the try statements above exits[depth], innermost first: each restores the
+// handler outside it and runs a copy of its finally block, as javac does since it dropped jsr/ret.
+function leaveTries(st: EmitState, depth: number): void {
+  const exits = st.exits;
+  for (let i = exits.length - 1; i >= depth; i--) {
+    const x = exits[i];
+    if (x === undefined || x.k !== "try") continue;
+    line(st, "tsac_handler = " + x.handler + ".prev;");
+    const fin = x.finalizer;
+    if (fin === undefined) continue;
+    st.exits = exits.slice(0, i);
+    line(st, "{");
+    block(st, fin);
+    line(st, "}");
+  }
+  st.exits = exits;
+}
+
+function leavesTry(st: EmitState, depth: number): boolean {
+  for (let i = depth; i < st.exits.length; i++) {
+    const x = st.exits[i];
+    if (x !== undefined && x.k === "try") return true;
+  }
+  return false;
+}
+
+function jumpTarget(st: EmitState, isBreak: boolean): number {
+  for (let i = st.exits.length - 1; i >= 0; i--) {
+    const x = st.exits[i];
+    if (x !== undefined && (x.k === "loop" || (isBreak && x.k === "switch"))) return i;
+  }
+  return -1;
+}
+
+function tryStmt(st: EmitState, s: TStmt & { k: "try" }): void {
+  const h = s.handler;
+  const fin = s.finalizer;
+  if (h !== undefined && fin !== undefined) {
+    const inner: TStmt = { k: "try", body: s.body, handler: h, finalizer: undefined };
+    tryStmt(st, { k: "try", body: [inner], handler: undefined, finalizer: fin });
+    return;
+  }
+  const t = temp(st);
+  line(st, "{");
+  st.indent += 1;
+  line(st, "TsHandler " + t + ";");
+  line(st, t + ".prev = tsac_handler;");
+  line(st, "tsac_handler = &" + t + ";");
+  line(st, "if (setjmp(" + t + ".buf) == 0) {");
+  exitBlock(st, { k: "try", handler: t, finalizer: fin }, s.body);
+  st.indent += 1;
+  line(st, "tsac_handler = " + t + ".prev;");
+  st.indent -= 1;
+  line(st, "} else {");
+  st.indent += 1;
+  if (h !== undefined) {
+    if (h.sym !== undefined) line(st, declare(st, h.sym, t + ".value"));
+    for (const x of h.body) stmt(st, x);
+  } else {
+    line(st, "{");
+    block(st, fin ?? []);
+    line(st, "}");
+    line(st, "tsac_throw_value(" + t + ".value);");
+  }
+  st.indent -= 1;
+  line(st, "}");
+  for (const x of fin ?? []) stmt(st, x);
+  st.indent -= 1;
+  line(st, "}");
 }
 
 function stmt(st: EmitState, s: TStmt): void {
@@ -1194,12 +1285,12 @@ function stmt(st: EmitState, s: TStmt): void {
       return;
     case "while":
       line(st, "while (" + expr(st, s.cond) + ") {");
-      block(st, s.body);
+      exitBlock(st, { k: "loop" }, s.body);
       line(st, "}");
       return;
     case "dowhile":
       line(st, "do {");
-      block(st, s.body);
+      exitBlock(st, { k: "loop" }, s.body);
       line(st, "} while (" + expr(st, s.cond) + ");");
       return;
     case "for": {
@@ -1209,7 +1300,7 @@ function stmt(st: EmitState, s: TStmt): void {
       const cond = s.cond === undefined ? "" : expr(st, s.cond);
       const update = s.update === undefined ? "" : "(void)" + expr(st, s.update);
       line(st, "for (; " + cond + "; " + update + ") {");
-      block(st, s.body);
+      exitBlock(st, { k: "loop" }, s.body);
       line(st, "}");
       st.indent -= 1;
       line(st, "}");
@@ -1226,9 +1317,15 @@ function stmt(st: EmitState, s: TStmt): void {
       st.indent += 1;
       line(
         st,
-        declare(s.sym, convert(elemRead(arr, elem, index), elemValueRep(elem), repOfType(s.sym.declared))),
+        declare(
+          st,
+          s.sym,
+          convert(elemRead(arr, elem, index), elemValueRep(elem), repOfType(s.sym.declared)),
+        ),
       );
+      st.exits.push({ k: "loop" });
       for (const b of s.body) stmt(st, b);
+      st.exits.pop();
       st.indent -= 1;
       line(st, "}");
       st.indent -= 1;
@@ -1246,14 +1343,16 @@ function stmt(st: EmitState, s: TStmt): void {
       const key = s.key;
       if (key !== undefined) {
         const rep = repOfType(key.declared);
-        line(st, declare(key, entry + "->key." + (rep === "str" ? "str" : "num")));
+        line(st, declare(st, key, entry + "->key." + (rep === "str" ? "str" : "num")));
       }
       const value = s.value;
       if (value !== undefined) {
         const rep = repOfType(value.declared);
-        line(st, declare(value, entryValue(entry, rep)));
+        line(st, declare(st, value, entryValue(entry, rep)));
       }
+      st.exits.push({ k: "loop" });
       for (const b of s.body) stmt(st, b);
+      st.exits.pop();
       st.indent -= 1;
       line(st, "}");
       st.indent -= 1;
@@ -1262,8 +1361,18 @@ function stmt(st: EmitState, s: TStmt): void {
     }
     case "return": {
       const r = st.inlineRet;
-      if (r === undefined) {
-        line(st, s.e === undefined ? "return;" : "return " + expr(st, s.e) + ";");
+      const e = s.e;
+      if (r === undefined && leavesTry(st, 0)) {
+        line(st, "{");
+        st.indent += 1;
+        const v = e === undefined ? "" : temp(st);
+        if (e !== undefined) line(st, cType(repOf(e)) + " " + v + " = " + expr(st, e) + ";");
+        leaveTries(st, 0);
+        line(st, e === undefined ? "return;" : "return " + v + ";");
+        st.indent -= 1;
+        line(st, "}");
+      } else if (r === undefined) {
+        line(st, e === undefined ? "return;" : "return " + expr(st, e) + ";");
       } else if (s.e === undefined) {
         line(st, "goto " + r.label + ";");
       } else {
@@ -1278,14 +1387,13 @@ function stmt(st: EmitState, s: TStmt): void {
     case "throw":
       line(st, "tsac_throw_error(" + (s.message === undefined ? "NULL" : expr(st, s.message)) + ");");
       return;
-    case "throwobj":
-      line(st, "tsac_throw_object(" + expr(st, s.e) + ");");
+    case "throwval":
+      line(st, "tsac_throw_value(" + expr(st, s.e) + ");");
       return;
     case "break":
-      line(st, "break;");
-      return;
     case "continue":
-      line(st, "continue;");
+      leaveTries(st, jumpTarget(st, s.k === "break") + 1);
+      line(st, s.k + ";");
       return;
     case "block":
       line(st, "{");
@@ -1294,6 +1402,9 @@ function stmt(st: EmitState, s: TStmt): void {
       return;
     case "switch":
       switchStmt(st, s);
+      return;
+    case "try":
+      tryStmt(st, s);
       return;
   }
 }
@@ -1319,7 +1430,7 @@ function switchStmt(st: EmitState, s: TStmt & { k: "switch" }): void {
   if (s.exhaustive) line(st, "default: tsac_unreachable();");
   for (let i = 0; i < s.bodies.length; i++) {
     line(st, "case " + i + ": {");
-    block(st, s.bodies[i] ?? []);
+    exitBlock(st, { k: "switch" }, s.bodies[i] ?? []);
     line(st, "}");
   }
   line(st, "}");
@@ -1363,13 +1474,14 @@ function zeroValue(rep: Rep): string {
 }
 
 function paramName(st: EmitState, p: VarSym): string {
-  return p.cell || isIntVar(st, p) ? "arg_" + p.cname : p.cname;
+  return p.cell || isIntVar(st, p) || st.volatiles.has(p.cname) ? "arg_" + p.cname : p.cname;
 }
 
 function paramCells(st: EmitState, fn: FuncSym): void {
   for (const p of fn.params) {
-    if (p.cell) line(st, declare(p, paramName(st, p)));
-    if (isIntVar(st, p)) line(st, "int32_t " + p.cname + " = (int32_t)" + paramName(st, p) + ";");
+    if (isIntVar(st, p)) {
+      line(st, "int32_t" + volatile(st, p) + " " + p.cname + " = (int32_t)" + paramName(st, p) + ";");
+    } else if (paramName(st, p) !== p.cname) line(st, declare(st, p, paramName(st, p)));
   }
 }
 
@@ -1415,6 +1527,66 @@ function endFrame(st: EmitState, outer: string[], header: string): void {
   for (const l of body) st.out.push(l);
 }
 
+// The locals that a protected region of a try statement assigns but does not declare: C11 7.13.2.1 leaves
+// such a local indeterminate after longjmp unless it is volatile.
+function volatileLocals(prog: TProgram): Map<string, boolean> {
+  const out: Map<string, boolean> = new Map();
+  const bodies: TStmt[][] = [prog.main];
+  for (const f of prog.funcs) bodies.push(f.body);
+  for (const e of exprsOf(prog)) {
+    if (e.k === "closure") bodies.push(e.body);
+  }
+  for (const b of bodies) addVolatiles(out, b);
+  return out;
+}
+
+function addVolatiles(out: Map<string, boolean>, body: TStmt[]): void {
+  for (const s of body) {
+    if (s.k === "try") {
+      const h = s.handler;
+      const regions = [s.body];
+      if (h !== undefined && s.finalizer !== undefined) regions.push(h.body);
+      for (const r of regions) {
+        const exprs = exprsOfStmts(r);
+        const declared: Map<string, boolean> = new Map();
+        addDeclared(declared, r);
+        for (const e of exprs) {
+          if (e.k === "inline") {
+            for (const p of e.params) declared.set(p.cname, true);
+            addDeclared(declared, e.body);
+          }
+          if (e.k === "closure") {
+            for (const p of e.fn.params) declared.set(p.cname, true);
+            addDeclared(declared, e.body);
+          }
+        }
+        for (const e of exprs) {
+          if (e.k !== "assign" && e.k !== "compound" && e.k !== "update" && e.k !== "append") continue;
+          const t = e.target;
+          if (t.k === "var" && !t.sym.cell && !t.sym.global && !declared.has(t.sym.cname)) {
+            out.set(t.sym.cname, true);
+          }
+        }
+      }
+    }
+    for (const c of childStmts(s)) addVolatiles(out, c);
+  }
+}
+
+function addDeclared(out: Map<string, boolean>, body: TStmt[]): void {
+  for (const s of body) {
+    if (s.k === "decl" || s.k === "forof" || s.k === "switch") out.set(s.sym.cname, true);
+    if (s.k === "mapforof") {
+      if (s.key !== undefined) out.set(s.key.cname, true);
+      if (s.value !== undefined) out.set(s.value.cname, true);
+    }
+    if (s.k === "try" && s.handler !== undefined && s.handler.sym !== undefined) {
+      out.set(s.handler.sym.cname, true);
+    }
+    for (const c of childStmts(s)) addDeclared(out, c);
+  }
+}
+
 export function emitC(prog: TProgram): string {
   const st: EmitState = {
     out: [],
@@ -1430,6 +1602,8 @@ export function emitC(prog: TProgram): string {
     arrowsDone: 0,
     inlineRet: undefined,
     slots: [],
+    exits: [],
+    volatiles: volatileLocals(prog),
     ranges: prog.ranges,
     fixedParams: new Map(),
   };

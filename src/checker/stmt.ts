@@ -15,6 +15,7 @@ import {
   typesComparable,
   typeToString,
   UNDEFINED,
+  UNKNOWN,
   widen,
 } from "../types.ts";
 import { acceptsUndefined, rejectUnknown } from "./call.ts";
@@ -22,6 +23,7 @@ import { checkBaseReady, checkCtorEnd, classOf } from "./class.ts";
 import { checkCond, condValue, equalityExpr } from "./cond.ts";
 import {
   Checked,
+  coerce,
   coerceTo,
   condTest,
   Cx,
@@ -34,7 +36,17 @@ import {
   Scope,
   unparen,
 } from "./context.ts";
-import { assignedKey, cloneEnv, deadEnv, envEquals, joinEnvs, narrowIn, narrowRef, setVar } from "./env.ts";
+import {
+  assignedKey,
+  cloneEnv,
+  deadEnv,
+  envEquals,
+  forgetWrites,
+  joinEnvs,
+  narrowIn,
+  narrowRef,
+  setVar,
+} from "./env.ts";
 import { checkExpr, checkValue } from "./expr.ts";
 import { lookup, newVarSym, predeclare } from "./names.ts";
 import { invarianceNote, resolveType } from "./resolve.ts";
@@ -50,7 +62,10 @@ function popScope(cx: Cx, s: Scope): void {
 }
 
 function checkBlock(cx: Cx, stmts: Stmt[], env: Env, out: TStmt[]): Env {
-  const s = withScope(cx);
+  return checkInScope(cx, withScope(cx), stmts, env, out);
+}
+
+function checkInScope(cx: Cx, s: Scope, stmts: Stmt[], env: Env, out: TStmt[]): Env {
   predeclare(cx, s, stmts, false);
   let cur = env;
   for (const st of stmts) cur = checkStmt(cx, st, cur, out);
@@ -382,6 +397,8 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
     }
     case "Switch":
       return checkSwitch(cx, s, env, out);
+    case "Try":
+      return checkTry(cx, s, env, out);
     case "Block": {
       const body: TStmt[] = [];
       const after = checkBlock(cx, s.body, env, body);
@@ -400,7 +417,7 @@ function checkThrow(cx: Cx, s: Stmt & { kind: "Throw" }, env: Env, out: TStmt[])
   ) {
     const r = checkExpr(cx, s.value, env, false);
     if (failed(r)) return deadEnv();
-    if (classOf(cx, r.ty) === undefined) {
+    if (classOf(cx, r.ty) === undefined && !hasMember(r.ty, "unknown")) {
       report(
         cx,
         s.value.pos,
@@ -408,7 +425,7 @@ function checkThrow(cx: Cx, s: Stmt & { kind: "Throw" }, env: Env, out: TStmt[])
       );
       return deadEnv();
     }
-    out.push({ k: "throwobj", e: r.e });
+    out.push({ k: "throwval", e: coerce(r, "val") });
     return deadEnv();
   }
   if (v.args.length > 1) {
@@ -424,6 +441,101 @@ function checkThrow(cx: Cx, s: Stmt & { kind: "Throw" }, env: Env, out: TStmt[])
   }
   out.push({ k: "throw", message: message });
   return deadEnv();
+}
+
+// Checks a try block or a catch block and returns its end and the variables that its assignments name.
+function checkRegion(
+  cx: Cx,
+  s: Scope,
+  stmts: Stmt[],
+  env: Env,
+  out: TStmt[],
+): { end: Env; writes: VarSym[] } {
+  const outer = cx.assignedLog;
+  const writes: VarSym[] = [];
+  cx.assignedLog = writes;
+  const end = checkInScope(cx, s, stmts, env, out);
+  cx.assignedLog = outer;
+  if (outer !== undefined) {
+    for (const w of writes) outer.push(w);
+  }
+  return { end: end, writes: writes };
+}
+
+// The env where control arrives when a region that starts at entry throws: the region can throw at any
+// point, so every variable it assigns has its declared type, as in TypeScript's binder, where every
+// assignment in a try block is an antecedent of the catch clause (binder.ts bindTryStatement).
+function throwEnv(cx: Cx, entry: Env, writes: VarSym[]): Env {
+  const out = cloneEnv(entry);
+  forgetWrites(cx, out, writes);
+  return out;
+}
+
+function runFinalizer(cx: Cx, finalizer: Stmt[], entry: Env): Env {
+  if (entry.dead) return entry;
+  cx.dry += 1;
+  const end = checkBlock(cx, finalizer, cloneEnv(entry), []);
+  cx.dry -= 1;
+  return end;
+}
+
+// Replaces envs[from..to], the envs at the jumps out of a try statement, by the envs after its finally block
+// runs from them.
+function throughFinalizer(cx: Cx, finalizer: Stmt[], envs: Env[], from: number, to: number): Env[] {
+  const passed: Env[] = [];
+  for (let j = from; j < to; j++) {
+    const e = envs[j];
+    if (e !== undefined) passed.push(runFinalizer(cx, finalizer, e));
+  }
+  return envs.slice(0, from).concat(passed).concat(envs.slice(to));
+}
+
+function checkTry(cx: Cx, s: Stmt & { kind: "Try" }, env: Env, out: TStmt[]): Env {
+  const jumps: { breaks: number; conts: number }[] = [];
+  for (const l of cx.loops) jumps.push({ breaks: l.breaks.length, conts: l.conts.length });
+  const body: TStmt[] = [];
+  const b = checkRegion(cx, withScope(cx), s.body, cloneEnv(env), body);
+  const caught = throwEnv(cx, env, b.writes);
+  let thrown = caught;
+  let handlerEnd = deadEnv();
+  let handler: { sym: VarSym | undefined; body: TStmt[] } | undefined = undefined;
+  const clause = s.handler;
+  if (clause !== undefined) {
+    const scope = withScope(cx);
+    const param = clause.param;
+    let sym: VarSym | undefined = undefined;
+    if (param !== undefined) {
+      sym = newVarSym(cx, param.name, false, false, param.pos);
+      sym.declared = UNKNOWN;
+      sym.ready = true;
+      scope.names.set(param.name, { k: "var", sym: sym });
+    }
+    const handlerOut: TStmt[] = [];
+    const h = checkRegion(cx, scope, clause.body, cloneEnv(caught), handlerOut);
+    handlerEnd = h.end;
+    thrown = throwEnv(cx, caught, h.writes);
+    handler = { sym: sym, body: handlerOut };
+  }
+  const normal = joinEnvs([b.end, handlerEnd]);
+  const fin = s.finalizer;
+  if (fin === undefined) {
+    out.push({ k: "try", body: body, handler: handler, finalizer: undefined });
+    return normal;
+  }
+  const exits: { breaks: number; conts: number }[] = [];
+  for (const l of cx.loops) exits.push({ breaks: l.breaks.length, conts: l.conts.length });
+  const finOut: TStmt[] = [];
+  checkBlock(cx, fin, joinEnvs([normal, thrown]), finOut);
+  for (let i = 0; i < jumps.length; i++) {
+    const l = cx.loops[i];
+    const from = jumps[i];
+    const to = exits[i];
+    if (l === undefined || from === undefined || to === undefined) continue;
+    l.breaks = throughFinalizer(cx, fin, l.breaks, from.breaks, to.breaks);
+    l.conts = throughFinalizer(cx, fin, l.conts, from.conts, to.conts);
+  }
+  out.push({ k: "try", body: body, handler: handler, finalizer: finOut });
+  return runFinalizer(cx, fin, normal);
 }
 
 function checkSwitch(cx: Cx, s: Stmt & { kind: "Switch" }, env: Env, out: TStmt[]): Env {
@@ -643,6 +755,9 @@ function stmtHasReturn(s: Stmt): boolean {
         if (hasReturn(c.body)) return true;
       }
       return false;
+    case "Try":
+      return hasReturn(s.body) || (s.handler !== undefined && hasReturn(s.handler.body)) ||
+        (s.finalizer !== undefined && hasReturn(s.finalizer));
     default:
       return false;
   }

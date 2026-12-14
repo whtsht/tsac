@@ -199,6 +199,17 @@ function dropAll(cx: Cx, env: Env): void {
   }
 }
 
+// Forgets what env knows about the variables in writes and about everything that calls can change: env then
+// holds at every point of a region that assigns only those variables.
+export function forgetWrites(cx: Cx, env: Env, writes: VarSym[]): void {
+  if (env.dead) return;
+  for (const sym of writes) {
+    env.vars.delete(varKey(sym));
+    deleteBelow(env.vars, varKey(sym));
+  }
+  dropAll(cx, env);
+}
+
 export function invalidateCall(cx: Cx, env: Env, fn: FuncSym): void {
   cx.invalidations += 1;
   const summaries = cx.summaries;

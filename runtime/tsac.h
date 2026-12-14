@@ -342,7 +342,6 @@ extern TsHandler *tsac_handler;
 
 _Noreturn void tsac_throw_value(TsValue v);
 _Noreturn void tsac_throw_error(TsString *message);
-_Noreturn void tsac_throw_object(TsObject *o);
 _Noreturn void tsac_unreachable(void);
 
 void tsac_log_sep(void);

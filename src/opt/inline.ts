@@ -6,6 +6,7 @@ interface Body {
   stmts: TStmt[];
   size: number;
   closure: boolean;
+  hasTry: boolean;
 }
 
 interface Ctx {
@@ -21,6 +22,7 @@ interface Copy {
   self: VarSym | undefined;
   size: number;
   closure: boolean;
+  hasTry: boolean;
 }
 
 export function inline(prog: TProgram): void {
@@ -35,7 +37,7 @@ export function inline(prog: TProgram): void {
 }
 
 function newCopy(ctx: Ctx, vars: Map<string, VarSym> | undefined): Copy {
-  return { ctx: ctx, vars: vars, self: undefined, size: 0, closure: false };
+  return { ctx: ctx, vars: vars, self: undefined, size: 0, closure: false, hasTry: false };
 }
 
 function expanded(ctx: Ctx, f: TFunc): Body {
@@ -45,7 +47,7 @@ function expanded(ctx: Ctx, f: TFunc): Body {
   const c = newCopy(ctx, undefined);
   const stmts = mapStmts(c, f.body);
   ctx.active.delete(f.sym.cname);
-  const b: Body = { stmts: stmts, size: c.size, closure: c.closure };
+  const b: Body = { stmts: stmts, size: c.size, closure: c.closure, hasTry: c.hasTry };
   ctx.done.set(f.sym.cname, b);
   return b;
 }
@@ -55,7 +57,8 @@ function expand(c: Copy, callee: FuncSym, args: TExpr[], rep: Rep, ctor: boolean
   const f = ctx.funcs.get(callee.cname);
   if (f === undefined || f.intrinsic !== undefined || ctx.active.has(callee.cname)) return undefined;
   const b = expanded(ctx, f);
-  if (b.size > MAX_SIZE || b.closure || args.length < callee.params.length) return undefined;
+  // A function with a try statement is not inlined, as V8's Crankshaft did not optimize one.
+  if (b.size > MAX_SIZE || b.closure || b.hasTry || args.length < callee.params.length) return undefined;
   if (!ctor && repOfType(callee.ret) !== rep) return undefined;
   for (let i = 0; i < callee.params.length; i++) {
     const p = callee.params[i];
@@ -157,8 +160,8 @@ function mapStmt(c: Copy, s: TStmt): TStmt {
     }
     case "throw":
       return { k: "throw", message: mapOptional(c, s.message) };
-    case "throwobj":
-      return { k: "throwobj", e: mapExpr(c, s.e) };
+    case "throwval":
+      return { k: "throwval", e: mapExpr(c, s.e) };
     case "return": {
       const self = c.self;
       if (s.e === undefined && self !== undefined) return { k: "return", e: { k: "var", sym: self } };
@@ -169,6 +172,16 @@ function mapStmt(c: Copy, s: TStmt): TStmt {
       return s;
     case "block":
       return { k: "block", body: mapStmts(c, s.body) };
+    case "try": {
+      c.hasTry = true;
+      const body = mapStmts(c, s.body);
+      const h = s.handler;
+      const handler = h === undefined
+        ? undefined
+        : { sym: h.sym === undefined ? undefined : fresh(c, h.sym), body: mapStmts(c, h.body) };
+      const finalizer = s.finalizer === undefined ? undefined : mapStmts(c, s.finalizer);
+      return { k: "try", body: body, handler: handler, finalizer: finalizer };
+    }
     case "switch": {
       const init = mapExpr(c, s.init);
       const sym = fresh(c, s.sym);

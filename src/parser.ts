@@ -2,6 +2,7 @@ import {
   ArrowParam,
   AssignOp,
   BinaryOp,
+  CatchClause,
   ClassDecl,
   ClassField,
   Constructor,
@@ -1360,9 +1361,42 @@ function parseSwitch(st: ParseState): Stmt {
   return { kind: "Switch", disc: disc, clauses: clauses, pos: pos };
 }
 
+function parseTry(st: ParseState): Stmt {
+  const pos = cur(st).pos;
+  st.i += 1;
+  const body = parseBlock(st);
+  let handler: CatchClause | undefined = undefined;
+  if (!st.failed && isKeyword(st, "catch")) {
+    st.i += 1;
+    let param: { name: string; pos: number } | undefined = undefined;
+    if (isPunct(st, "(")) {
+      st.i += 1;
+      const namePos = cur(st).pos;
+      param = { name: bindingName(st), pos: namePos };
+      if (!st.failed && isPunct(st, ":")) {
+        st.i += 1;
+        const t = parseType(st);
+        if (t.kind !== "TPrim" || t.name !== "unknown") {
+          err(st, t.pos, "a catch clause variable type annotation must be 'unknown'");
+        }
+      }
+      expectPunct(st, ")");
+    }
+    handler = { param: param, body: parseBlock(st) };
+  }
+  let finalizer: Stmt[] | undefined = undefined;
+  if (!st.failed && isKeyword(st, "finally")) {
+    st.i += 1;
+    finalizer = parseBlock(st);
+  }
+  if (handler === undefined && finalizer === undefined) {
+    err(st, cur(st).pos, "'catch' or 'finally' expected.");
+  }
+  return { kind: "Try", body: body, handler: handler, finalizer: finalizer, pos: pos };
+}
+
 const UNSUPPORTED_STMT_KEYWORDS: string[] = [
   "var",
-  "try",
   "import",
   "export",
   "enum",
@@ -1465,6 +1499,9 @@ function parseStatement(st: ParseState, topLevel: boolean): Stmt {
     }
     if (k === "switch") {
       return parseSwitch(st);
+    }
+    if (k === "try") {
+      return parseTry(st);
     }
     if (k === "return") {
       st.i += 1;

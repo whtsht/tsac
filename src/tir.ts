@@ -190,11 +190,17 @@ export type TStmt =
   | { k: "forof"; sym: VarSym; iter: TExpr; body: TStmt[] }
   | { k: "mapforof"; key: VarSym | undefined; value: VarSym | undefined; iter: TExpr; body: TStmt[] }
   | { k: "throw"; message: TExpr | undefined }
-  | { k: "throwobj"; e: TExpr }
+  | { k: "throwval"; e: TExpr }
   | { k: "return"; e: TExpr | undefined }
   | { k: "break" }
   | { k: "continue" }
   | { k: "block"; body: TStmt[] }
+  | {
+    k: "try";
+    body: TStmt[];
+    handler: { sym: VarSym | undefined; body: TStmt[] } | undefined;
+    finalizer: TStmt[] | undefined;
+  }
   | {
     k: "switch";
     sym: VarSym;

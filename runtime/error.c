@@ -88,8 +88,6 @@ _Noreturn void tsac_throw(const char *kind, const char *message) {
 
 _Noreturn void tsac_throw_error(TsString *message) { tsac_throw_value(error_value("Error", message)); }
 
-_Noreturn void tsac_throw_object(TsObject *o) { tsac_throw_value(tsac_box_obj(o)); }
-
 _Noreturn void tsac_internal_error(const char *what) {
   tsac_out_flush();
   fprintf(stderr, "tsac: internal error: %s\n", what);

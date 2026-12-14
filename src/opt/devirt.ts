@@ -1,5 +1,5 @@
 import { ClassDesc, FuncSym, TExpr, TProgram, TStmt } from "../tir.ts";
-import { exprsOf } from "./walk.ts";
+import { exprsOf, tryBodies } from "./walk.ts";
 
 export function devirtualize(prog: TProgram): void {
   const exprs = exprsOf(prog);
@@ -115,6 +115,9 @@ function addDecls(f: Flow, out: { key: string; init: TExpr }[], body: TStmt[]): 
       f.tracked.set(s.sym.cname, true);
       out.push({ key: s.sym.cname, init: s.init });
       for (const b of s.bodies) addDecls(f, out, b);
+    }
+    if (s.k === "try") {
+      for (const b of tryBodies(s)) addDecls(f, out, b);
     }
   }
 }

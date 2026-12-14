@@ -57,7 +57,7 @@ function addStmt(out: TExpr[], s: TStmt): void {
     case "throw":
       addOptional(out, s.message);
       return;
-    case "throwobj":
+    case "throwval":
       addExpr(out, s.e);
       return;
     case "return":
@@ -69,12 +69,43 @@ function addStmt(out: TExpr[], s: TStmt): void {
     case "block":
       addStmts(out, s.body);
       return;
+    case "try":
+      for (const b of tryBodies(s)) addStmts(out, b);
+      return;
     case "switch":
       addExpr(out, s.init);
       for (const t of s.tests) addOptional(out, t);
       for (const b of s.bodies) addStmts(out, b);
       return;
   }
+}
+
+export function childStmts(s: TStmt): TStmt[][] {
+  switch (s.k) {
+    case "if":
+      return [s.then, s.els];
+    case "while":
+    case "dowhile":
+    case "forof":
+    case "mapforof":
+    case "block":
+      return [s.body];
+    case "for":
+      return [s.init, s.body];
+    case "switch":
+      return s.bodies;
+    case "try":
+      return tryBodies(s);
+    default:
+      return [];
+  }
+}
+
+export function tryBodies(s: TStmt & { k: "try" }): TStmt[][] {
+  const out = [s.body];
+  if (s.handler !== undefined) out.push(s.handler.body);
+  if (s.finalizer !== undefined) out.push(s.finalizer);
+  return out;
 }
 
 function addLValue(out: TExpr[], lv: LValue): void {

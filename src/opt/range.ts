@@ -1,5 +1,5 @@
 import { CmpOp, FuncSym, IntRange, LValue, repOfType, TExpr, TProgram, TStmt, VarSym } from "../tir.ts";
-import { exprsOf, exprsOfStmts } from "./walk.ts";
+import { exprsOf, exprsOfStmts, tryBodies } from "./walk.ts";
 
 const INT_MIN = -2147483648;
 const INT_MAX = 2147483647;
@@ -239,6 +239,9 @@ function addReturned(out: TExpr[], body: TStmt[]): void {
     if (s.k === "switch") {
       for (const b of s.bodies) addReturned(out, b);
     }
+    if (s.k === "try") {
+      for (const b of tryBodies(s)) addReturned(out, b);
+    }
   }
 }
 
@@ -302,7 +305,7 @@ function jumps(body: TStmt[]): boolean {
   const last = body[body.length - 1];
   if (last === undefined) return false;
   const k = last.k;
-  return k === "return" || k === "throw" || k === "throwobj" || k === "break" || k === "continue";
+  return k === "return" || k === "throw" || k === "throwval" || k === "break" || k === "continue";
 }
 
 function stmts(a: Analysis, body: TStmt[]): void {
@@ -386,7 +389,7 @@ function stmt(a: Analysis, s: TStmt): void {
     case "throw":
       if (s.message !== undefined) expr(a, s.message);
       return;
-    case "throwobj":
+    case "throwval":
       expr(a, s.e);
       return;
     case "return":
@@ -397,6 +400,9 @@ function stmt(a: Analysis, s: TStmt): void {
       return;
     case "block":
       stmts(a, s.body);
+      return;
+    case "try":
+      for (const b of tryBodies(s)) stmts(a, b);
       return;
     case "switch": {
       const key = declare(a, s.sym);

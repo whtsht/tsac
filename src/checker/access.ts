@@ -109,6 +109,8 @@ export function writableVar(cx: Cx, target: Expr): VarSym | undefined {
     return undefined;
   }
   cx.assigned.set("" + sym.declPos, true);
+  const log = cx.assignedLog;
+  if (log !== undefined) log.push(sym);
   if (crossed > 0) cx.closureAssigned.set("" + sym.declPos, true);
   if (sym.isTopLevel && cx.closures.length > 0) sym.global = true;
   return sym;

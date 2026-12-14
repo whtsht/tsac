@@ -1,5 +1,3 @@
-// Statements: declarations, blocks, loops and switch statements.
-
 import { Expr, StaticProp, Stmt, VarDecl } from "../ast.ts";
 import { numberToString } from "../sys.ts";
 import { hasSideEffect, repOfType, TExpr, TStmt, VarSym } from "../tir.ts";
@@ -74,7 +72,6 @@ function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
     return checkUninitDecl(cx, b.sym, annotated, env, out);
   }
   const init0 = unparen(value);
-  // tsc does not inline `??` through aliases, and its right operand needs a contextual type
   const c = s.decl === "const" && annotated === undefined && !(init0.kind === "Binary" && init0.op === "??")
     ? condValue(cx, value, env)
     : undefined;
@@ -119,9 +116,6 @@ function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
   return env;
 }
 
-// The initializer of a static property, which runs after the class declaration and the initializers of
-// the static properties before it. As in tsc, a static property without a type annotation has the
-// widened type of its initializer.
 function checkStaticProp(cx: Cx, p: StaticProp, sym: VarSym, env: Env, out: TStmt[]): void {
   const annotated = p.type === undefined ? undefined : resolveType(cx, p.type);
   const init = checkValue(cx, p.init, env, annotated);
@@ -142,8 +136,6 @@ function checkStaticProp(cx: Cx, p: StaticProp, sym: VarSym, env: Env, out: TStm
   out.push({ k: "decl", sym: sym, init: coerceTo(init, declared) });
 }
 
-// `let x: T;`. As in tsc, x holds undefined when T includes undefined. Otherwise x may be read only where
-// it is definitely assigned (tsc reports other reads as used before being assigned).
 function checkUninitDecl(cx: Cx, sym: VarSym, declared: Type, env: Env, out: TStmt[]): Env {
   sym.declared = declared;
   sym.ready = true;
@@ -159,7 +151,6 @@ function checkUninitDecl(cx: Cx, sym: VarSym, declared: Type, env: Env, out: TSt
     return env;
   }
   sym.uninit = true;
-  // Each run of the declaration, as in each iteration of a loop, creates an unassigned variable
   if (!env.dead) env.vars.delete(assignedKey(sym));
   out.push({ k: "decl", sym: sym, init: undefined });
   return env;
@@ -174,8 +165,6 @@ interface LoopPass {
   breaks: Env[];
 }
 
-// One pass over a loop. `binds` are the variables of a for-of loop: the loop can end before any
-// iteration, and every iteration assigns new values to the variables.
 function loopPass(
   cx: Cx,
   head: Env,
@@ -232,8 +221,6 @@ function checkLoop(
   return { pass: pass, after: joinEnvs([pass.exit].concat(pass.breaks)) };
 }
 
-// `do body while (cond);`. The body runs first; continue goes to the condition, whose true branch goes
-// back to the body.
 function checkDoLoop(
   cx: Cx,
   entry: Env,
@@ -267,14 +254,10 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
     case "VarDecl":
       return checkVarDecl(cx, s, env, out);
     case "FuncDecl":
-      // Bodies are checked after all top-level statements
       return env;
     case "TypeDecl":
-      // Resolved before the statements are checked (resolveTypes)
       return env;
     case "ClassDecl": {
-      // The bodies are checked after all top-level statements. JavaScript initializes the class binding
-      // here.
       const b = cx.scope.names.get(s.name);
       if (b !== undefined && b.k === "class" && b.cls.decl === s) {
         checkBaseReady(cx, b.cls);
@@ -343,7 +326,6 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
       const ret = cx.ret;
       const returned = s.value;
       if (ret === undefined) {
-        // As in tsc, a void function may return the result of a void call
         if (returned !== undefined) {
           const r = checkExpr(cx, returned, env, true);
           if (r.rep === "void") out.push({ k: "expr", e: r.e });
@@ -383,8 +365,6 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
     }
     case "Break":
     case "Continue": {
-      // break leaves the innermost loop or switch, continue the innermost loop (the parser checks that
-      // there is one)
       for (let i = cx.loops.length - 1; i >= 0; i--) {
         const ctx = cx.loops[i];
         if (ctx === undefined) break;
@@ -413,8 +393,6 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
   }
 }
 
-// try/catch is not supported, so a thrown exception ends the program. Only Error objects are thrown,
-// with a message that is a string.
 function checkThrow(cx: Cx, s: Stmt & { kind: "Throw" }, env: Env, out: TStmt[]): Env {
   const v = unparen(s.value);
   if (
@@ -448,12 +426,6 @@ function checkThrow(cx: Cx, s: Stmt & { kind: "Throw" }, env: Env, out: TStmt[])
   return deadEnv();
 }
 
-// tsc narrows the discriminant reference in each clause (narrowTypeBySwitchOnDiscriminant) and, when
-// it is a discriminant property, also its object. A clause with an empty body forms a group with the
-// next clause: control enters the body of a group from the switch, when one of the group's cases
-// matches, or by falling through from the previous group (tsc's bindCaseBlock). Without a default
-// clause, control also leaves the switch when no case matches, unless the case values cover the
-// discriminant's type (isExhaustiveSwitchStatement).
 function checkSwitch(cx: Cx, s: Stmt & { kind: "Switch" }, env: Env, out: TStmt[]): Env {
   const disc0 = unparen(s.disc);
   if (disc0.kind === "Unary" && disc0.op === "typeof") {
@@ -480,15 +452,12 @@ function checkSwitch(cx: Cx, s: Stmt & { kind: "Switch" }, env: Env, out: TStmt[
     const test = c.test;
     if (test === undefined) {
       hasDefault = true;
-      // tsc's getSwitchClauseTypes gives never for the default clause
       types.push(NEVER);
       tests.push(undefined);
       continue;
     }
-    // The case expressions have no side effects, so the environment does not change
     const r = checkExpr(cx, test, cloneEnv(env), false);
     if (hasSideEffect(r.e)) report(cx, test.pos, "case expressions with side effects are not supported");
-    // tsc (checkSwitchStatement) compares literal types as they are and other types after widening
     const bothLiteral = discLiteral && isLiteralTypeTsc(r.ty);
     const caseT = bothLiteral ? r.ty : widen(r.ty);
     const discT = bothLiteral ? d.ty : widen(d.ty);
@@ -546,15 +515,11 @@ function checkSwitch(cx: Cx, s: Stmt & { kind: "Switch" }, env: Env, out: TStmt[
   return joinEnvs(exits);
 }
 
-// tsc reports TS2678 unless the discriminant's type is comparable to the case's type, which holds when
-// the case's type is undefined (isTypeEqualityComparableTo), or the case's type is comparable to the
-// discriminant's type; never is comparable to every type
 function caseComparable(caseT: Type, discT: Type): boolean {
   if (caseT.length === 0 || discT.length === 0 || typeEquals(caseT, UNDEFINED)) return true;
   return typesComparable(discT, caseT);
 }
 
-// `x.keys()` or `x.values()` as the iterated expression of for-of
 function iterationCall(e: Expr): { object: Expr; name: "keys" | "values"; pos: number } | undefined {
   const u = unparen(e);
   if (u.kind !== "Call" || u.args.length !== 0 || u.callee.kind !== "Member") return undefined;
@@ -569,11 +534,7 @@ function loopVar(cx: Cx, scope: Scope, s: Stmt & { kind: "ForOf" }, name: string
   return sym;
 }
 
-// for-of over an array, over the entries of a Map (`for (const [key, value] of map)`), or over the
-// keys or the values of a Map (`map.keys()`, `map.values()`)
 function checkForOf(cx: Cx, s: Stmt & { kind: "ForOf" }, env: Env, out: TStmt[]): Env {
-  // The iterated expression is evaluated in the scope of the loop variables, which are not yet
-  // initialized there: `for (const x of x)` throws a ReferenceError
   const scope = withScope(cx);
   const b = s.binding;
   const syms: VarSym[] = [];
@@ -687,11 +648,6 @@ function stmtHasReturn(s: Stmt): boolean {
   }
 }
 
-// The end of the body stmts of a function with return type ret (undefined for void), reached with env.
-// tsc (checkAllCodePathsInNonVoidFunctionReturnOrThrow): a function returning exactly undefined needs no
-// return statement; otherwise one without any return statement must not reach its end, and one with
-// return statements may reach its end if its return type accepts undefined. In that case the return of
-// undefined is appended to body.
 export function checkFunctionEnd(
   cx: Cx,
   env: Env,

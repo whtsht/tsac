@@ -1,5 +1,3 @@
-// Syntax tree definitions. Every node is a member of a discriminated union keyed by `kind`.
-
 export type TypeNode =
   | {
     kind: "TPrim";
@@ -9,29 +7,20 @@ export type TypeNode =
   | { kind: "TArray"; elem: TypeNode; pos: number }
   | { kind: "TMap"; key: TypeNode; value: TypeNode; pos: number }
   | { kind: "TUnion"; types: TypeNode[]; pos: number }
-  // `left & right`; resolveTypeNode accepts only the form that selects members of a union
   | { kind: "TIntersect"; left: TypeNode; right: TypeNode; pos: number }
-  // A reference to an interface, a type alias, a class or a type parameter
-  // qualifier is the namespace import of `ns.T`, undefined for a plain name
-  // args are the type arguments of `T<A, B>`, undefined without them
   | { kind: "TRef"; name: string; qualifier: string | undefined; args: TypeNode[] | undefined; pos: number }
   | { kind: "TObject"; props: PropSig[]; pos: number }
-  // A function type `(x: T) => R`
   | { kind: "TFunc"; params: Param[]; ret: TypeNode; pos: number }
-  // Literal types: `"a"`, `1`, `-1`, `true`
   | { kind: "TStr"; value: string; pos: number }
   | { kind: "TNum"; value: number; pos: number }
   | { kind: "TBool"; value: boolean; pos: number };
 
-// A type parameter `T` or `T extends C` of a generic declaration
 export interface TypeParam {
   name: string;
   constraint: TypeNode | undefined;
   pos: number;
 }
 
-// A property of an object type literal or an interface. A method signature `m(x: T): R` is a property
-// whose type is the function type `(x: T) => R`; method records that form for diagnostics.
 export interface PropSig {
   name: string;
   type: TypeNode;
@@ -39,7 +28,6 @@ export interface PropSig {
   pos: number;
 }
 
-// A property of an object literal; `{ x }` is parsed as `{ x: x }`
 export interface PropInit {
   name: string;
   value: Expr;
@@ -75,8 +63,6 @@ export type Expr =
   | { kind: "Null"; pos: number }
   | { kind: "Str"; value: string; pos: number }
   | { kind: "Bool"; value: boolean; pos: number }
-  // `this` and `super` are identifiers named this and super. The parser produces `super` only as the
-  // callee of a call.
   | { kind: "Ident"; name: string; pos: number }
   | { kind: "Paren"; expr: Expr; pos: number }
   | { kind: "ArrayLit"; elems: Expr[]; pos: number }
@@ -86,15 +72,11 @@ export type Expr =
   | { kind: "Binary"; op: BinaryOp; left: Expr; right: Expr; pos: number }
   | { kind: "Assign"; op: AssignOp; target: Expr; value: Expr; pos: number }
   | { kind: "Call"; callee: Expr; args: Expr[]; pos: number }
-  // `new Name(args)` or `new Name<typeArgs>(args)`; typeArgs is undefined without type arguments
   | { kind: "New"; callee: string; typeArgs: TypeNode[] | undefined; args: Expr[]; pos: number }
   | { kind: "Member"; object: Expr; name: string; pos: number }
   | { kind: "Index"; object: Expr; index: Expr; pos: number }
   | { kind: "As"; expr: Expr; type: TypeNode; pos: number }
-  // `cond ? then : else`; pos is that of `?`
   | { kind: "Cond"; cond: Expr; then: Expr; else: Expr; pos: number }
-  // An arrow function: body is the block of `(params) => { ... }`, and expr the expression of
-  // `(params) => expr`; exactly one of them is defined. ret is the return type annotation, if any.
   | {
     kind: "Arrow";
     params: ArrowParam[];
@@ -104,7 +86,6 @@ export type Expr =
     pos: number;
   };
 
-// A parameter of an arrow function; type is undefined without a type annotation
 export interface ArrowParam {
   name: string;
   type: TypeNode | undefined;
@@ -116,9 +97,7 @@ export interface VarDecl {
   decl: "let" | "const";
   name: string;
   type: TypeNode | undefined;
-  // undefined for a `let` declaration with a type annotation and without an initializer
   init: Expr | undefined;
-  // Whether the declaration has the `export` modifier (only at the top level of a module)
   exported: boolean;
   pos: number;
 }
@@ -137,14 +116,11 @@ export interface FuncDecl {
   params: Param[];
   ret: TypeNode;
   body: Stmt[];
-  // For a declaration marked `// @tsac-intrinsic`: the keys (tokenKey) of its tokens from `function` to
-  // the closing brace. The body of such a declaration is not parsed and body is empty.
   intrinsic: string[] | undefined;
   exported: boolean;
   pos: number;
 }
 
-// `interface Name { ... }` (type is a TObject) or `type Name = ...`
 export interface TypeDecl {
   kind: "TypeDecl";
   isInterface: boolean;
@@ -155,10 +131,6 @@ export interface TypeDecl {
   pos: number;
 }
 
-// A property declared in a class body: `declare name: T;` or `name: T;`. Neither form has an
-// initializer, so the constructor assigns the property. Without `declare`, JavaScript defines the
-// property with the value undefined when the constructor starts, or in a derived class when the call
-// of super returns.
 export interface ClassField {
   name: string;
   type: TypeNode;
@@ -182,8 +154,6 @@ export interface Constructor {
   pos: number;
 }
 
-// `class Name extends Base { ... }`; base is undefined without `extends`, and ctor is undefined when the
-// class declares no constructor. methods are the instance methods and statics the static methods.
 export interface ClassDecl {
   kind: "ClassDecl";
   name: string;
@@ -198,7 +168,6 @@ export interface ClassDecl {
   pos: number;
 }
 
-// `static name: type = init;`, where the type annotation may be omitted
 export interface StaticProp {
   name: string;
   type: TypeNode | undefined;
@@ -232,21 +201,17 @@ export type Stmt =
   | { kind: "Switch"; disc: Expr; clauses: SwitchClause[]; pos: number }
   | { kind: "Empty"; pos: number };
 
-// The variables of a for-of loop: one name, or `[key, value]`, the destructuring of a Map entry
 export type ForOfBinding =
   | { kind: "Name"; name: string; pos: number }
   | { kind: "Pair"; key: string; keyPos: number; value: string; valuePos: number };
 
-// `case test:` or, when test is undefined, `default:`
 export interface SwitchClause {
   test: Expr | undefined;
   body: Stmt[];
 }
 
-// `import { a, b } from "./m.ts";` (from is the module specifier as written)
 export interface ImportDecl {
   names: ImportName[];
-  // The local name of `import * as name`; names is then empty
   namespace: ImportName | undefined;
   from: string;
   fromPos: number;

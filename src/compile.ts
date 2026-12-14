@@ -4,7 +4,6 @@ import { emitC } from "./emit.ts";
 import { loadModules } from "./modules.ts";
 import { optimize } from "./opt/optimize.ts";
 
-// files holds the source files of the diagnostics; it is empty when the entry cannot be read
 interface CompileResult {
   c: string | undefined;
   diags: Diag[];

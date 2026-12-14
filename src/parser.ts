@@ -1,8 +1,3 @@
-// Parser: recursive descent for statements, Pratt parsing for expressions.
-// It does not rely on automatic semicolon insertion (ASI); statements must end with a semicolon.
-// Positions where ASI changes the JavaScript interpretation (e.g. a newline after `return`) are rejected.
-// After the first diagnostic is recorded, `failed` is set and parsing stops.
-
 import {
   ArrowParam,
   AssignOp,
@@ -37,16 +32,12 @@ interface ParseState {
   diags: Diag[];
   failed: boolean;
   loopDepth: number;
-  // Number of enclosing switch statements in the current function (break may leave them)
   switchDepth: number;
   inFunction: boolean;
-  // Whether the parser is inside a class body, where `this` is accepted
   inClass: boolean;
-  // Indices of the marked tokens (Token.marked) that start an intrinsic function declaration
   usedMarks: Map<number, boolean>;
 }
 
-// Words that cannot be binding names in a strict-mode module, plus names the PoC rejects as bindings
 const RESERVED: string[] = [
   "break",
   "case",
@@ -101,7 +92,6 @@ const RESERVED: string[] = [
   "Infinity",
 ];
 
-// Keywords reported as unsupported when they appear in an expression
 const UNSUPPORTED_EXPR_KEYWORDS: string[] = [
   "function",
   "class",
@@ -179,8 +169,6 @@ function bindingName(st: ParseState): string {
   return t.text;
 }
 
-// ---- Types ----
-
 function parseType(st: ParseState): TypeNode {
   const pos = cur(st).pos;
   if (isPunct(st, "|")) st.i += 1;
@@ -196,7 +184,6 @@ function parseType(st: ParseState): TypeNode {
   return { kind: "TUnion", types: types, pos: pos };
 }
 
-// `&` binds tighter than `|` and associates to the left
 function parseIntersectionType(st: ParseState): TypeNode {
   let t = parseArrayType(st);
   while (!st.failed && isPunct(st, "&")) {
@@ -286,7 +273,6 @@ function parsePrimaryType(st: ParseState): TypeNode {
   return { kind: "TPrim", name: "unknown", pos: t.pos };
 }
 
-// Precondition: the current token is `<`
 function parseTypeArgs(st: ParseState): TypeNode[] {
   st.i += 1;
   const args: TypeNode[] = [parseType(st)];
@@ -298,7 +284,6 @@ function parseTypeArgs(st: ParseState): TypeNode[] {
   return args;
 }
 
-// `<T, U extends C>` after the name of a generic declaration; empty without `<`
 function parseTypeParams(st: ParseState): TypeParam[] {
   const out: TypeParam[] = [];
   if (st.failed || !isPunct(st, "<")) return out;
@@ -319,13 +304,9 @@ function parseTypeParams(st: ParseState): TypeParam[] {
   return out;
 }
 
-// Consumes the `>` that ends type arguments. The lexer reads `>>`, `>=` and the like as one token
-// (`Map<string, Map<string, number>>`), so the first character of such a token is consumed alone.
 function expectTypeArgsEnd(st: ParseState): void {
   const t = cur(st);
   if (t.kind === "punct" && t.text.length > 1 && t.text.charAt(0) === ">") {
-    // t is the token at st.toks[st.i] (cur returns a new token only for kind eof), and no other code
-    // keeps a reference to it, so updating its fields replaces the token
     const rest = t.text.slice(1);
     t.text = rest;
     t.value = rest;
@@ -337,10 +318,8 @@ function expectTypeArgsEnd(st: ParseState): void {
   expectPunct(st, ">");
 }
 
-// Names of built-in types that tsac does not support
 const UNSUPPORTED_TYPE_NAMES: string[] = ["never", "object", "symbol", "bigint"];
 
-// Precondition: the current token is `{`
 function parseObjectType(st: ParseState): TypeNode {
   const pos = cur(st).pos;
   st.i += 1;
@@ -406,8 +385,6 @@ function parseObjectType(st: ParseState): TypeNode {
   expectPunct(st, "}");
   return { kind: "TObject", props: props, pos: pos };
 }
-
-// ---- Expressions ----
 
 interface BinInfo {
   prec: number;
@@ -521,7 +498,6 @@ function parseAssign(st: ParseState): Expr {
       return { kind: "Assign", op: aop, target: left, value: value, pos: op.pos };
     }
     if (op.text === "?") {
-      // ConditionalExpression: both branches are AssignmentExpressions
       st.i += 1;
       const then = parseAssign(st);
       if (st.failed) return then;
@@ -535,7 +511,6 @@ function parseAssign(st: ParseState): Expr {
   return left;
 }
 
-// An arrow function. Precondition: the current token is `(` or the name of its only parameter.
 function parseArrow(st: ParseState): Expr {
   const pos = cur(st).pos;
   const params: ArrowParam[] = [];
@@ -573,7 +548,6 @@ function parseArrow(st: ParseState): Expr {
     const e = parseAssign(st);
     return { kind: "Arrow", params: params, ret: ret, body: undefined, expr: e, pos: arrowPos };
   }
-  // break and continue do not reach the loops around the arrow function
   const savedLoop = st.loopDepth;
   const savedSwitch = st.switchDepth;
   const savedFunction = st.inFunction;
@@ -587,9 +561,6 @@ function parseArrow(st: ParseState): Expr {
   return { kind: "Arrow", params: params, ret: ret, body: body, expr: undefined, pos: arrowPos };
 }
 
-// Checks whether the `)` matching the current `(` is followed by a return type annotation and `=>`. The
-// tokens after `:` are taken as the type up to `=>` when no token that cannot be part of a type comes
-// first.
 function isAnnotatedArrowAhead(st: ParseState): boolean {
   let depth = 0;
   let j = st.i;
@@ -598,7 +569,6 @@ function isAnnotatedArrowAhead(st: ParseState): boolean {
     const t = st.toks[j];
     if (t === undefined || t.kind === "eof") return false;
     if (t.kind === "punct") {
-      // Before the annotation, `<` and `>` are operators of the parameter list's expressions
       const angle = afterParams && (t.text === "<" || t.text === ">");
       if (t.text === "(" || t.text === "[" || t.text === "{" || (angle && t.text === "<")) depth += 1;
       else if (t.text === ")" || t.text === "]" || t.text === "}" || (angle && t.text === ">")) {
@@ -620,7 +590,6 @@ function isAnnotatedArrowAhead(st: ParseState): boolean {
   return false;
 }
 
-// Checks whether the `)` matching the current `(` is followed by `=>`
 function isArrowAhead(st: ParseState): boolean {
   let depth = 0;
   let j = st.i;
@@ -644,7 +613,6 @@ function isLogical(e: Expr): boolean {
   return e.kind === "Binary" && (e.op === "&&" || e.op === "||");
 }
 
-// ShortCircuitExpression: `??` cannot be mixed with `&&` or `||` without parentheses
 function parseCoalesce(st: ParseState): Expr {
   let left = parseBinary(st, 2);
   if (st.failed || !isPunct(st, "??")) return left;
@@ -766,7 +734,6 @@ function parseCallMember(st: ParseState): Expr {
   return e;
 }
 
-// Precondition: the current token is `(`
 function parseArgs(st: ParseState): Expr[] {
   st.i += 1;
   const args: Expr[] = [];
@@ -782,7 +749,6 @@ function parseArgs(st: ParseState): Expr[] {
   return args;
 }
 
-// Precondition: the current token is `new`. Only `new Name(...)` and `new Name<...>(...)` are parsed.
 function parseNew(st: ParseState): Expr {
   const pos = cur(st).pos;
   st.i += 1;
@@ -889,7 +855,6 @@ function parsePrimary(st: ParseState): Expr {
   return { kind: "Num", value: 0, pos: t.pos };
 }
 
-// Precondition: the current token is `{`
 function parseObjectLit(st: ParseState): Expr {
   const pos = cur(st).pos;
   st.i += 1;
@@ -913,7 +878,6 @@ function parseObjectLit(st: ParseState): Expr {
       st.i += 2;
       props.push({ name: t.text, value: parseAssign(st), pos: t.pos });
     } else {
-      // Shorthand property: the name is also a variable reference
       const name = bindingName(st);
       props.push({ name: name, value: { kind: "Ident", name: name, pos: t.pos }, pos: t.pos });
     }
@@ -922,8 +886,6 @@ function parseObjectLit(st: ParseState): Expr {
   expectPunct(st, "}");
   return { kind: "ObjectLit", props: props, pos: pos };
 }
-
-// ---- Statements ----
 
 function parseVarDecl(st: ParseState): VarDecl {
   const kw = cur(st);
@@ -967,7 +929,6 @@ function parseVarDecl(st: ParseState): VarDecl {
   };
 }
 
-// Body of if/while/for. JavaScript syntax forbids a declaration as the direct body.
 function parseSubStatement(st: ParseState): Stmt {
   if (isKeyword(st, "let") || isKeyword(st, "const") || isKeyword(st, "function")) {
     err(st, cur(st).pos, "a declaration cannot be the direct body of if/while/for; wrap it in { }");
@@ -989,7 +950,6 @@ function parseBlock(st: ParseState): Stmt[] {
   return body;
 }
 
-// Skips the block of an intrinsic function, which is not parsed. Returns the index of its closing brace.
 function skipBlock(st: ParseState): number {
   expectPunct(st, "{");
   let depth = 1;
@@ -1061,7 +1021,6 @@ function parseFunction(st: ParseState): FuncDecl {
   };
 }
 
-// The parameter list of a function, a method or a constructor, from `(` to `)`
 function parseParams(st: ParseState): Param[] {
   expectPunct(st, "(");
   const params: Param[] = [];
@@ -1090,7 +1049,6 @@ function parseParams(st: ParseState): Param[] {
   return params;
 }
 
-// The body of a function, a method or a constructor
 function parseFunctionBody(st: ParseState): Stmt[] {
   const savedLoop = st.loopDepth;
   const savedSwitch = st.switchDepth;
@@ -1104,8 +1062,6 @@ function parseFunctionBody(st: ParseState): Stmt[] {
   return body;
 }
 
-// Modifiers of class members that tsac does not support. Each of these words can also be the name of a
-// member, so it is a modifier only when another member name follows it.
 const MEMBER_MODIFIERS: string[] = [
   "get",
   "set",
@@ -1118,15 +1074,12 @@ const MEMBER_MODIFIERS: string[] = [
   "accessor",
 ];
 
-// Whether the token after the current one can start the name of a class member, so that the current
-// token is a modifier
 function memberNameFollows(st: ParseState): boolean {
   const n = next(st);
   return n.kind === "ident" || n.kind === "str" || n.kind === "num" ||
     (n.kind === "punct" && (n.text === "[" || n.text === "*" || n.text === "#"));
 }
 
-// Precondition: the current token is `class`
 function parseClass(st: ParseState): ClassDecl {
   const pos = cur(st).pos;
   st.i += 1;
@@ -1300,7 +1253,7 @@ function parseFor(st: ParseState): Stmt {
       st.i += 1;
       const namePos = cur(st).pos;
       const name = bindingName(st);
-      st.i += 1; // of
+      st.i += 1;
       return parseForOfRest(st, decl, { kind: "Name", name: name, pos: namePos }, pos);
     }
   }
@@ -1352,7 +1305,6 @@ function parseFor(st: ParseState): Stmt {
   return { kind: "For", init: init, cond: cond, update: update, body: body, pos: pos };
 }
 
-// The rest of a for-of statement after `of`
 function parseForOfRest(st: ParseState, decl: "let" | "const", binding: ForOfBinding, pos: number): Stmt {
   const iter = parseAssign(st);
   expectPunct(st, ")");
@@ -1393,8 +1345,6 @@ function parseSwitch(st: ParseState): Stmt {
         err(st, cur(st).pos, "expected '}'");
         break;
       }
-      // The clauses of a switch share one scope, so a declaration in one clause is visible in the
-      // following clauses, where reading it before its initialization throws a ReferenceError
       if (isKeyword(st, "let") || isKeyword(st, "const")) {
         err(
           st,
@@ -1437,7 +1387,6 @@ function parseStatement(st: ParseState, topLevel: boolean): Stmt {
   }
   if (t.kind === "ident") {
     const k = t.text;
-    // Words like `type` and `declare` are also valid identifiers, so they are treated as syntax only when followed by an identifier
     if (UNSUPPORTED_STMT_KEYWORDS.includes(k)) {
       const n = next(st);
       const contextual = k === "namespace" || k === "declare" || k === "async" || k === "enum";
@@ -1509,7 +1458,6 @@ function parseStatement(st: ParseState, topLevel: boolean): Stmt {
       expectPunct(st, "(");
       const cond = parseExpr(st);
       expectPunct(st, ")");
-      // ECMAScript inserts the semicolon after a do statement wherever it is missing
       if (!st.failed && isPunct(st, ";")) st.i += 1;
       return { kind: "DoWhile", body: body, cond: cond, pos: t.pos };
     }
@@ -1543,7 +1491,6 @@ function parseStatement(st: ParseState, topLevel: boolean): Stmt {
     }
     if (k === "throw") {
       st.i += 1;
-      // ECMAScript does not allow a line terminator between throw and its expression
       if (cur(st).nlBefore) {
         err(st, cur(st).pos, "a newline after 'throw' is not allowed; put the expression on the same line");
         return { kind: "Empty", pos: t.pos };
@@ -1580,7 +1527,6 @@ function parseStatement(st: ParseState, topLevel: boolean): Stmt {
   return { kind: "ExprStmt", expr: expr, pos: t.pos };
 }
 
-// Precondition: the current token is `interface` or `type` and the next one is an identifier
 function parseTypeDecl(st: ParseState): TypeDecl {
   const kw = cur(st);
   const isInterface = kw.text === "interface";
@@ -1611,8 +1557,6 @@ function parseTypeDecl(st: ParseState): TypeDecl {
   };
 }
 
-// `import { a, b } from "./m.ts";` or `import * as m from "./m.ts";`. Precondition: the current token
-// is `import`.
 function parseImport(st: ParseState): ImportDecl {
   st.i += 1;
   if (isKeyword(st, "type")) err(st, cur(st).pos, "type-only imports are not supported");
@@ -1647,7 +1591,6 @@ function parseImport(st: ParseState): ImportDecl {
   return importFrom(st, names, namespace);
 }
 
-// The `from "./m.ts";` part of an import declaration
 function importFrom(
   st: ParseState,
   names: ImportName[],
@@ -1666,8 +1609,6 @@ function importFrom(
   return { names: names, namespace: namespace, from: spec.value, fromPos: spec.pos };
 }
 
-// `export` followed by a function, const, class, interface or type declaration. Precondition: the current
-// token is `export`.
 function parseExport(st: ParseState): Stmt {
   const pos = cur(st).pos;
   st.i += 1;
@@ -1694,8 +1635,6 @@ function parseExport(st: ParseState): Stmt {
   return s;
 }
 
-// Parses one module. Positions in the result and in the diagnostics are offsets in the source plus
-// base (see SourceFile).
 export function parse(src: string, base: number, diags: Diag[]): Program {
   const before = diags.length;
   const toks = tokenize(src, diags);

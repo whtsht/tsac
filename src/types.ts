@@ -1,39 +1,16 @@
-// Static types used by the checker.
-//
-// A type is a normalized union of members. Literal members (e.g. the number 1 or `true`) are kept
-// because they select the members of discriminated unions and decide whether a comparison has
-// overlapping types (TS2367).
-// `boolean` is represented as the union `false | true`, as in tsc. String literal types hold the
-// literal's value as a host string (UTF-16 code units).
-// The element type of an array type is always a widened type, and array types are related only by
-// equality of element types (tsc relates them covariantly; tsac rejects more).
-// A Map type has a key type, string or number, and a value type; like array types, Map types are related
-// only by equality of their type arguments.
-// The empty union is `never`. `unknown` absorbs every other member; `any` is treated as `unknown`.
-//
-// Object types are structural. An object type is related to another one when it has every property
-// of the other one with an identical type (width subtyping with invariant property types). tsc
-// relates property types covariantly, which is unsound for mutable properties: writing undefined
-// through a `{ x: number | undefined }` reference to a `{ x: number }` object. Identical property
-// types also give corresponding properties the same C representation. Interfaces and type aliases
-// can be recursive, so the relations assume a pair of object types related while comparing their
-// properties.
-
 import { numberToString } from "./sys.ts";
 
 export type Member =
-  | { k: "num"; lit: number | undefined } // lit === undefined means all numbers
+  | { k: "num"; lit: number | undefined }
   | { k: "bool"; lit: boolean }
-  | { k: "str"; lit: string | undefined } // lit === undefined means all strings
+  | { k: "str"; lit: string | undefined }
   | { k: "arr"; elem: Type }
   | { k: "map"; key: Type; value: Type }
   | { k: "obj"; obj: ObjType }
-  // A function type; ret undefined means void
   | { k: "fn"; params: FnParam[]; ret: Type | undefined }
   | { k: "null" }
   | { k: "undef" }
   | { k: "unknown" }
-  // A type parameter of a generic declaration, whose body is checked for every type it may stand for
   | { k: "param"; param: TypeParamInfo };
 
 type MemberKind =
@@ -49,8 +26,6 @@ type MemberKind =
   | "unknown"
   | "param";
 
-// id identifies the declaration of the type parameter. constraint is set after the parameter is created,
-// since it may refer to the parameter (`K extends Comparable<K>`); undefined without a constraint.
 export interface TypeParamInfo {
   name: string;
   id: number;
@@ -59,34 +34,22 @@ export interface TypeParamInfo {
 
 export type Type = Member[];
 
-// A parameter of a function type. The name only appears in printed types; function types are related by
-// their parameter types.
 export interface FnParam {
   name: string;
   type: Type;
 }
 
-// method: declared with a method signature (see PropSig)
 interface Prop {
   name: string;
   type: Type;
   method: boolean;
 }
 
-// A type alias whose type is not a single object type literal, such as `type T = { k: "a" } | { k: "b" }`
 export interface TypeAlias {
   name: string;
   type: Type;
 }
 
-// props is in declaration order; it is filled after the object type is created so that object types
-// can refer to themselves, and ready is set then. name is the interface or type alias name, used in
-// diagnostics. An object type without a name lists in aliases the type aliases whose types have it as
-// a member, in the order the aliases were resolved; typeToString prints the name of such an alias in
-// place of its members. The instance type of a class is nominal: it is assignable only to itself, to
-// the instance types of its base classes and to the covariant instance types of a generic class (see
-// covariantInstance), while other object types are related by their properties. base is the instance
-// type of the base class; the properties of a derived class start with those of its base class.
 export interface ObjType {
   id: number;
   name: string | undefined;
@@ -95,16 +58,11 @@ export interface ObjType {
   aliases: TypeAlias[];
   nominal: boolean;
   base: ObjType | undefined;
-  // For the instance type of a generic class with type arguments other than its own type parameters:
-  // the type arguments and the instance type of the generic class; empty and undefined otherwise
   typeArgs: Type[];
   generic: ObjType | undefined;
-  // For an instance type of a generic class: the other instance types of the class that have been found
-  // assignable to it (see covariantInstance)
   covariantSources: ObjType[];
 }
 
-// Whether s is t or the instance type of a class derived from t
 export function derivesFrom(s: ObjType, t: ObjType): boolean {
   let c: ObjType | undefined = s;
   while (c !== undefined) {
@@ -114,9 +72,6 @@ export function derivesFrom(s: ObjType, t: ObjType): boolean {
   return false;
 }
 
-// Whether s and t are instance types of the same generic class whose type arguments are equal or are
-// instance types of classes, s's derived from t's. Such instances have the same C representation. The
-// relation is unsound for writes, which the checker restricts (see narrowableParams).
 function covariantInstance(s: ObjType, t: ObjType): boolean {
   if (s.generic === undefined || s.generic !== t.generic) return false;
   for (let i = 0; i < s.typeArgs.length; i++) {
@@ -135,7 +90,6 @@ function covariantInstance(s: ObjType, t: ObjType): boolean {
   return true;
 }
 
-// The instance type of a class when t is that type alone
 export function classInstanceOf(t: Type): ObjType | undefined {
   const m = t[0];
   return t.length === 1 && m !== undefined && m.k === "obj" && m.obj.nominal ? m.obj : undefined;
@@ -148,7 +102,6 @@ export function findProp(o: ObjType, name: string): Prop | undefined {
   return undefined;
 }
 
-// Pairs of object types assumed to be related while their properties are compared
 interface Assumption {
   a: ObjType;
   b: ObjType;
@@ -164,15 +117,9 @@ function assumed(a: ObjType, b: ObjType, rel: string): boolean {
   return false;
 }
 
-// Whether every property of t is a property of s whose type is related by rel:
-// "eq" (identical types, used by tsac's assignability), "covariant" (assignable, tsc's rule) or
-// "same" (both directions of "eq": structurally identical object types). A class instance type is
-// related by "eq" and "covariant" to the instance types of its base classes, and by "same" only to
-// itself.
 function objRelated(s: ObjType, t: ObjType, rel: string): boolean {
   if (s === t || assumed(s, t, rel)) return true;
   if (s.nominal || t.nominal) return rel !== "same" && derivesFrom(s, t);
-  // Types are only compared by identity until their properties are known
   if (!s.ready || !t.ready) return false;
   if (rel === "same" && s.props.length !== t.props.length) return false;
   assumptions.push({ a: s, b: t, rel: rel });
@@ -188,9 +135,6 @@ function objRelated(s: ObjType, t: ObjType, rel: string): boolean {
   return ok;
 }
 
-// tsc's assignability for the members tsac supports (property types are related covariantly). It is
-// used where tsc's judgment is needed: to explain why tsac rejects an assignment tsc accepts, and to
-// decide whether tsc reports a comparison of object types.
 export function assignableCovariant(s: Type, t: Type): boolean {
   for (const m of s) {
     let ok = false;
@@ -206,15 +150,8 @@ export function assignableCovariant(s: Type, t: Type): boolean {
   return true;
 }
 
-// Narrowing performed by a condition, as a function of the condition's outcome. It is recorded for
-// the initializer of a `const` without a type annotation: where such a constant is used as a
-// condition, tsc applies the narrowing of the initializer again (aliased conditions). Operand types
-// are those at the declaration. Only constant references are recorded, because tsc inlines the
-// narrowing only for them. `alias` marks the inlining of another constant; tsc inlines at most five
-// levels.
 export type Narrowing =
   | { k: "none" }
-  // The reference with this key and declared type is narrowed by `how` when the condition holds
   | { k: "ref"; key: string; declared: Type; how: Narrow }
   | { k: "not"; n: Narrowing }
   | { k: "and"; l: Narrowing; r: Narrowing }
@@ -222,11 +159,6 @@ export type Narrowing =
   | { k: "both"; a: Narrowing; b: Narrowing }
   | { k: "alias"; n: Narrowing };
 
-// How one reference is narrowed (tsc's narrowType for one reference and one outcome):
-// "eq": `ref === value` (isEq) or `ref !== value`; "typeof": `typeof ref === name` or its negation;
-// "truthy": the reference is truthy or falsy; "clause": the reference is the discriminant of a switch
-// and control enters the clauses start..end-1 from the switch (see narrowBySwitch); "disc": the
-// reference is an object whose property `prop`, a discriminant, is narrowed by `how`.
 export type Narrow =
   | { k: "eq"; value: Type; isEq: boolean }
   | { k: "typeof"; name: string; isEq: boolean }
@@ -234,8 +166,6 @@ export type Narrow =
   | { k: "clause"; types: Type[]; start: number; end: number }
   | { k: "disc"; prop: string; how: Narrow };
 
-// The narrowing for the other outcome of the same condition. A switch clause has no other outcome; its
-// narrowing is never negated.
 export function negateNarrow(n: Narrow): Narrow {
   switch (n.k) {
     case "eq":
@@ -266,8 +196,6 @@ export function applyNarrow(t: Type, n: Narrow): Type {
   }
 }
 
-// The union of the types of property `name` in every member of t (tsc's getTypeOfPropertyOfType on a
-// union); undefined when a member is not an object type or lacks the property
 export function propertyType(t: Type, name: string): Type | undefined {
   let out: Type = [];
   for (const m of t) {
@@ -279,7 +207,6 @@ export function propertyType(t: Type, name: string): Type | undefined {
   return out;
 }
 
-// tsc's isLiteralType: boolean, a unit type, or a union of unit types
 export function isLiteralTypeTsc(t: Type): boolean {
   if (t.length === 0) return false;
   for (const m of t) {
@@ -292,9 +219,6 @@ function isUnitMember(m: Member): boolean {
   return m.k === "bool" || m.k === "null" || m.k === "undef" || isLiteralMember(m);
 }
 
-// tsc's isDiscriminantProperty for the declared type t of a reference: t is a union, and among its
-// object members that have the property (members without it make the property partial, which tsc
-// allows here), the property types are not all identical and at least one is a literal type
 export function isDiscriminantProperty(t: Type, name: string): boolean {
   if (t.length < 2) return false;
   let first: Type | undefined = undefined;
@@ -311,9 +235,6 @@ export function isDiscriminantProperty(t: Type, name: string): boolean {
   return !uniform && literal;
 }
 
-// tsc's narrowTypeByDiscriminant: the property type of the whole union is narrowed, and the members
-// whose own property type is comparable to the result are kept. When some member lacks the property,
-// tsc finds no property type and does not narrow.
 function narrowByDiscriminant(t: Type, prop: string, how: Narrow): Type {
   const whole = propertyType(t, prop);
   if (whole === undefined) return t;
@@ -328,7 +249,6 @@ function narrowByDiscriminant(t: Type, prop: string, how: Narrow): Type {
   return out;
 }
 
-// tsc's areTypesComparable for the members tsac supports
 export function typesComparable(a: Type, b: Type): boolean {
   for (const x of a) {
     for (const y of b) {
@@ -338,9 +258,6 @@ export function typesComparable(a: Type, b: Type): boolean {
   return false;
 }
 
-// tsc's narrowTypeBySwitchOnDiscriminant. `types` are the types of the case expressions in clause
-// order, with never for the default clause; control enters the clauses start..end-1 directly from the
-// switch (start === end: no case matches and there is no default clause).
 function narrowBySwitch(t: Type, types: Type[], start: number, end: number): Type {
   const clauseTypes = types.slice(start, end);
   let hasDefault = start === end;
@@ -351,7 +268,6 @@ function narrowBySwitch(t: Type, types: Type[], start: number, end: number): Typ
   }
   const caseType: Type = disc.length === 0 ? [] : narrowByEquality(t, disc, true);
   if (!hasDefault) return caseType;
-  // Unit members that are the type of some case expression are removed
   const defaultType: Member[] = [];
   for (const m of t) {
     let matched = false;
@@ -366,8 +282,6 @@ function narrowBySwitch(t: Type, types: Type[], start: number, end: number): Typ
   return union(caseType, defaultType);
 }
 
-// tsc's isExhaustiveSwitchStatement: the discriminant has a literal type, every case expression has a
-// unit type, and every member of the discriminant's type is the type of a case expression
 export function isExhaustiveSwitch(t: Type, types: Type[]): boolean {
   if (!isLiteralTypeTsc(t) || types.length === 0) return false;
   for (const c of types) {
@@ -434,7 +348,6 @@ export interface MapArgs {
   value: Type;
 }
 
-// The type arguments of the only Map member of t; undefined if t has no or several Map members
 export function onlyMap(t: Type): MapArgs | undefined {
   let found: MapArgs | undefined = undefined;
   for (const m of t) {
@@ -471,9 +384,6 @@ function memberEquals(a: Member, b: Member): boolean {
   return a.k === b.k && (a.k === "null" || a.k === "undef" || a.k === "unknown");
 }
 
-// Function types are related only by identity of their parameter and return types. tsc relates
-// parameter types contravariantly, but parameters of different representations would need a
-// converting function.
 function fnEquals(a: Member & { k: "fn" }, b: Member & { k: "fn" }): boolean {
   if (a.params.length !== b.params.length) return false;
   for (let i = 0; i < a.params.length; i++) {
@@ -514,7 +424,6 @@ function compareMembers(a: Member, b: Member): number {
   return 0;
 }
 
-// Whether ms has the instance type of a base class of the class whose instance type is o
 function hasBaseClass(o: ObjType, ms: Member[]): boolean {
   for (const m of ms) {
     if (m.k === "obj" && m.obj !== o && derivesFrom(o, m.obj)) return true;
@@ -536,7 +445,6 @@ export function normalize(ms: Member[]): Type {
   for (const m of ms) {
     if (m.k === "num" && m.lit !== undefined && hasAllNum) continue;
     if (m.k === "str" && m.lit !== undefined && hasAllStr) continue;
-    // The instances of a derived class are instances of its base class (tsc's subtype reduction)
     if (m.k === "obj" && hasBaseClass(m.obj, ms)) continue;
     let dup = false;
     for (const o of out) {
@@ -544,7 +452,6 @@ export function normalize(ms: Member[]): Type {
     }
     if (!dup) out.push(m);
   }
-  // Insertion sort without index assignment; stable like Array.prototype.sort
   let sorted: Member[] = [];
   for (const m of out) {
     const next: Member[] = [];
@@ -592,7 +499,6 @@ export function hasMember(t: Type, k: MemberKind): boolean {
   return false;
 }
 
-// tsc's getNonNullableType
 export function removeNullish(t: Type): Type {
   const out: Member[] = [];
   for (const m of t) {
@@ -615,7 +521,6 @@ function memberAssignable(m: Member, t: Type): boolean {
     if (m.k === "undef" && x.k === "undef") return true;
     if (m.k === "param" && x.k === "param" && m.param.id === x.param.id) return true;
   }
-  // A type parameter stands for a type assignable to its constraint
   if (m.k === "param" && m.param.constraint !== undefined) return assignable(m.param.constraint, t);
   return false;
 }
@@ -627,7 +532,6 @@ export function assignable(s: Type, t: Type): boolean {
   return true;
 }
 
-// Replaces literal members with their base types (`let x = 1` declares `x: number`).
 export function widen(t: Type): Type {
   const out: Member[] = [];
   for (const m of t) {
@@ -646,8 +550,6 @@ export function widen(t: Type): Type {
   return normalize(out);
 }
 
-// As in tsc, a type parameter is comparable to itself, and through its constraint to other types; an
-// unconstrained one to every type except other type parameters
 function membersComparable(a: Member, b: Member): boolean {
   if (a.k === "unknown" || b.k === "unknown") return true;
   if (a.k === "param" || b.k === "param") {
@@ -667,8 +569,6 @@ function membersComparable(a: Member, b: Member): boolean {
   if (a.k === "str" && b.k === "str") return a.lit === undefined || b.lit === undefined || a.lit === b.lit;
   if (a.k === "arr" && b.k === "arr") return typeEquals(a.elem, b.elem);
   if (a.k === "map" && b.k === "map") return memberEquals(a, b);
-  // tsc reports a comparison of object types unless one is comparable to the other; being assignable
-  // implies being comparable
   if (a.k === "obj" && b.k === "obj") {
     return objRelated(a.obj, b.obj, "covariant") || objRelated(b.obj, a.obj, "covariant");
   }
@@ -676,8 +576,6 @@ function membersComparable(a: Member, b: Member): boolean {
   return a.k === b.k && (a.k === "null" || a.k === "undef");
 }
 
-// Whether tsc accepts `a === b` (TS2367 is reported when the types have no overlap).
-// Any type can be compared with `undefined` or `null` itself.
 export function equalityComparable(a: Type, b: Type): boolean {
   if (a.length === 0 || b.length === 0) return true;
   if (typeEquals(a, UNDEFINED) || typeEquals(b, UNDEFINED)) return true;
@@ -690,10 +588,7 @@ function isUnit(t: Type): boolean {
   return t.length === 1 && only !== undefined && isUnitMember(only);
 }
 
-// Narrowing of a reference of type `t` by `ref === value` (assumeTrue) or its negation.
-// Follows tsc's narrowTypeByEquality for the members tsac supports.
 function narrowByEquality(t: Type, value: Type, assumeTrue: boolean): Type {
-  // Every type is comparable to never (areTypesComparable), so nothing is filtered
   if (value.length === 0) return t;
   if (assumeTrue) {
     const filtered: Member[] = [];
@@ -704,8 +599,6 @@ function narrowByEquality(t: Type, value: Type, assumeTrue: boolean): Type {
       }
       if (keep) filtered.push(m);
     }
-    // tsc's replacePrimitivesWithLiterals: when the value has a literal member, `number` and `string`
-    // are replaced by the value's members of the same kind (x: number, x === 1 gives x: 1)
     let valueHasLiteral = false;
     for (const v of value) {
       if (isLiteralMember(v)) valueHasLiteral = true;
@@ -752,7 +645,6 @@ export function narrowByTruthiness(t: Type, assumeTrue: boolean): Type {
   return out;
 }
 
-// Result of `typeof` for a value of the member (arrays and maps are objects)
 function typeofName(m: Member): string {
   if (m.k === "num") return "number";
   if (m.k === "bool") return "boolean";
@@ -762,8 +654,6 @@ function typeofName(m: Member): string {
   return "object";
 }
 
-// The type that `typeof x === name` implies for x: unknown, when name is the name of a primitive type
-// tsac represents. undefined for other names.
 export function typeofImplied(name: string): Type | undefined {
   if (name === "number") return NUMBER;
   if (name === "boolean") return BOOLEAN;
@@ -772,9 +662,6 @@ export function typeofImplied(name: string): Type | undefined {
   return undefined;
 }
 
-// Narrowing of a reference of type `t` by `typeof ref === name` (assumeTrue) or its negation
-// (tsc's narrowTypeByTypeof). unknown is replaced by the implied type in the true branch and kept
-// in the false branch; the caller rejects names without an implied type when t contains unknown.
 function narrowByTypeof(t: Type, name: string, assumeTrue: boolean): Type {
   const out: Member[] = [];
   for (const m of t) {
@@ -805,8 +692,6 @@ export function canBeFalsy(t: Type): boolean {
   return false;
 }
 
-// Type of a variable right after an assignment (tsc's getAssignmentReducedType):
-// members of the declared type that the assigned value may inhabit.
 export function assignmentReduced(declared: Type, assigned: Type): Type {
   if (assigned.length === 0) return assigned;
   const out: Member[] = [];
@@ -828,8 +713,6 @@ function includesMember(t: Type, m: Member): boolean {
   return false;
 }
 
-// The alias with the most members among the aliases whose members are all in t; the first one resolved
-// among those with the same number of members. For `type A = B`, B is resolved first, and tsc prints B.
 function coveringAlias(t: Type): TypeAlias | undefined {
   let best: TypeAlias | undefined = undefined;
   for (const m of t) {
@@ -846,10 +729,6 @@ function coveringAlias(t: Type): TypeAlias | undefined {
   return best;
 }
 
-// tsc prints a type declared with an alias by the alias name. tsac does not record where a type comes
-// from, so it prints an alias name for the members of t that make up the whole type of the alias. This
-// also stops the printing of a recursive alias such as `type T = { next: T[] } | { k: "b" }`: printing
-// the property next prints T again, which is the alias name.
 export function typeToString(t: Type): string {
   if (t.length === 0) return "never";
   if (hasMember(t, "unknown")) return "unknown";
@@ -868,7 +747,6 @@ export function typeToString(t: Type): string {
   return membersToString(rest, aliases);
 }
 
-// The members of t joined with " | "; the alias names are placed before the object members
 function membersToString(t: Type, aliases: string[]): string {
   const parts: string[] = [];
   let hasFalse = false;
@@ -898,7 +776,6 @@ function membersToString(t: Type, aliases: string[]): string {
   for (const m of t) {
     if (m.k === "obj") parts.push(objToString(m.obj));
   }
-  // tsc writes a function type in a union with parentheses
   for (const m of t) {
     if (m.k === "fn") parts.push(t.length + aliases.length > 1 ? "(" + fnToString(m) + ")" : fnToString(m));
   }
@@ -915,7 +792,6 @@ function isFnType(t: Type): boolean {
   return t.length === 1 && only !== undefined && only.k === "fn";
 }
 
-// A function type as tsc prints it: `(x: number, y: string) => void`
 function fnToString(m: Member & { k: "fn" }): string {
   return "(" + paramsToString(m) + ") => " + retToString(m);
 }
@@ -931,13 +807,8 @@ function retToString(m: Member & { k: "fn" }): string {
   return ret === undefined ? "void" : typeToString(ret);
 }
 
-// The anonymous object types whose properties are being printed. A property can refer to part of the
-// members of an alias, as in `type T = { k: "a"; next: T & { k: "a" } } | { k: "b" }`, and then the
-// alias name is not printed for them; the printing reaches the object type again, which is printed as
-// "...", as tsc does.
 const printing: ObjType[] = [];
 
-// An interface or alias by its name; an anonymous object type as tsc prints it: `{ x: number; }`
 export function objToString(o: ObjType): string {
   if (o.name !== undefined) return o.name;
   for (const x of printing) {
@@ -955,7 +826,6 @@ export function objToString(o: ObjType): string {
   return out + "}";
 }
 
-// Formats a string literal type as tsc prints it in diagnostics.
 function quoteString(v: string): string {
   let out = '"';
   let i = 0;

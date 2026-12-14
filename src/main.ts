@@ -1,18 +1,7 @@
-// Command line driver: tsac <input.ts> -o <output> [--emit-c]
-//
-// Exit codes: 0 on success, 1 when the program is rejected, 2 on usage or C compiler errors.
-
 import { compileFile } from "./compile.ts";
 import { formatDiag } from "./diag.ts";
 import { args, dirOfModule, exit, printErr, runCommand, writeTextFile } from "./sys.ts";
 
-// Flags required for JavaScript number semantics: -ffp-contract=off forbids fused multiply-add,
-// which would round differently from separate IEEE 754 operations.
-// -fno-optimize-sibling-calls keeps a stack frame for every call, as V8 does (it does not eliminate
-// tail calls); otherwise unbounded recursion in a tail call would loop forever instead of throwing a
-// RangeError when the stack is exhausted.
-// -Werror=sequence-point makes the build fail when the C compiler detects an expression whose
-// evaluation order is undefined; such output would be a bug in the emitter.
 const CFLAGS: string[] = [
   "-std=gnu11",
   "-O2",

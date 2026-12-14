@@ -1,31 +1,3 @@
-// Type checker. Resolves names, checks types and produces the typed IR. This module checks the program
-// and its functions; the modules in src/checker/ check declarations, statements and expressions.
-//
-// Narrowing is flow-sensitive, as in tsc: an environment maps each variable to its narrowed type at
-// the current program point. Conditions produce one environment for the true branch and one for the
-// false branch; branches are joined by union; loops are iterated until the loop-head environment
-// stops changing. tsac tracks literal types, which select the members of discriminated unions and
-// make the code after an exhaustive switch unreachable, and which reject comparisons as tsc does
-// (TS2367). Iterations used to compute a loop fixed point run in "dry" mode: their diagnostics are
-// discarded and only the final pass reports errors and produces IR.
-//
-// Besides variables, property references such as `a.length` and `o.p` and element references are
-// narrowed. The type of every accepted expression contains its value, so these narrowings are
-// discarded wherever the reference may change: tsc keeps them after calls such as `a.push(1)` or a
-// call to a user-defined function that writes `o.p`, and tsac does not (see Env.vars).
-//
-// tsc also narrows through a `const` whose initializer is a condition (`const c = x === 1; if (c)`
-// narrows x), but only references it considers constant: `const` variables, and parameters and `let`
-// variables that are never assigned. Whether a variable is assigned anywhere is known only after the
-// whole program is seen, so the checker runs more than once: the first pass collects assigned variables,
-// the variables that arrow functions assign, whose narrowings calls discard, and the properties and
-// elements that each function body writes. A call discards only the narrowings that the called function
-// can change (see invalidateCall), which the later passes know from the previous ones.
-//
-// The modules of a program are checked together. The top-level code of the modules runs in the order in
-// which JavaScript evaluates them (see evaluationOrder), which depends on the import declarations that
-// TypeScript keeps: the first pass also finds those.
-
 import { ClassDecl, FuncDecl, Stmt } from "./ast.ts";
 import { Diag } from "./diag.ts";
 import { evaluationOrder, Module } from "./modules.ts";
@@ -79,7 +51,6 @@ function declareFunction(cx: Cx, top: Scope, f: FuncDecl, cname: string): void {
   top.names.set(f.name, { k: "func", fn: fn });
 }
 
-// dir is the directory of the module (Module.dir)
 function checkFunctionBody(cx: Cx, top: Scope, f: FuncDecl, dir: string): TFunc | undefined {
   const b = top.names.get(f.name);
   if (b === undefined || b.k !== "func") return undefined;
@@ -89,7 +60,6 @@ function checkFunctionBody(cx: Cx, top: Scope, f: FuncDecl, dir: string): TFunc 
   return checkBody(cx, top, fn, f.body, f.pos, typeParamScope(fn.typeParams));
 }
 
-// The constructor and the methods of class c
 function checkClassBodies(cx: Cx, top: Scope, c: ClassDecl, funcs: TFunc[]): void {
   const b = top.names.get(c.name);
   if (b === undefined || b.k !== "class" || b.cls.decl !== c) return;
@@ -97,8 +67,6 @@ function checkClassBodies(cx: Cx, top: Scope, c: ClassDecl, funcs: TFunc[]): voi
   checkBaseEscape(cx, cls);
   const ctor = c.ctor;
   const init = cls.ctor;
-  // The functions of a generic class and generic methods are checked once for all their type arguments;
-  // their instances are emitted instead
   const out: TFunc[] = [];
   if (ctor === undefined || init === undefined) checkNoCtor(cx, cls);
   else {
@@ -115,7 +83,6 @@ function checkClassBodies(cx: Cx, top: Scope, c: ClassDecl, funcs: TFunc[]): voi
   for (const f of out) {
     if (cls.typeParams.length === 0 && f.sym.typeParams.length === 0) funcs.push(f);
   }
-  // Static methods cannot refer to the type parameters of their class
   for (const m of c.statics) {
     const fn = cls.statics.get(m.name);
     if (fn === undefined) continue;
@@ -124,8 +91,6 @@ function checkClassBodies(cx: Cx, top: Scope, c: ClassDecl, funcs: TFunc[]): voi
   }
 }
 
-// The bodies of the instances of generic functions and classes for type arguments without type
-// parameters. Checking them can create further instances.
 function checkInstanceBodies(cx: Cx, funcs: TFunc[]): void {
   for (let i = 0; i < cx.instanceBodies.length; i++) {
     const w = cx.instanceBodies[i];
@@ -141,8 +106,6 @@ function checkInstanceBodies(cx: Cx, funcs: TFunc[]): void {
   }
 }
 
-// The body of a function, a method or a constructor (when cx.ctor is set); typeParams are the types of
-// the type parameters in scope by name
 function checkBody(
   cx: Cx,
   top: Scope,
@@ -186,8 +149,6 @@ function checkBody(
 }
 
 export function check(modules: Module[], diags: Diag[]): TProgram {
-  // The first pass checks the modules in the order of evaluation that all import declarations would
-  // give; its diagnostics and IR are discarded
   const all: boolean[][] = [];
   for (const m of modules) {
     const row: boolean[] = [];
@@ -211,8 +172,6 @@ export function check(modules: Module[], diags: Diag[]): TProgram {
   );
   addPass(firstPass, writes, calls);
   const first = firstPass.scopes;
-  // TypeScript and Deno remove an import declaration none of whose names is referenced as a value, so
-  // that it does not cause the module to be evaluated. A declaration without names is kept.
   const kept: boolean[][] = [];
   for (let i = 0; i < modules.length; i++) {
     const m = modules[i];
@@ -228,7 +187,6 @@ export function check(modules: Module[], diags: Diag[]): TProgram {
     }
     kept.push(row);
   }
-  // Modules that are not evaluated are still checked, after the others
   const order = evaluationOrder(modules, kept);
   const evaluated = order.length;
   const seen = new Map<number, boolean>();
@@ -236,9 +194,6 @@ export function check(modules: Module[], diags: Diag[]): TProgram {
   for (const i of allOrder) {
     if (!seen.has(i)) order.push(i);
   }
-  // A pass uses the writes that the previous passes found, which miss those of the code that was not
-  // checked because of an error. A pass without errors checks all code, so its result stands only if it
-  // finds no other writes. Otherwise the next pass uses them; the writes only grow, so the passes end.
   let summaries = summarizeWrites(writes, calls);
   while (true) {
     const found: Diag[] = [];
@@ -258,8 +213,6 @@ function enter(cx: Cx, scope: ModuleScope): void {
   cx.scope = scope.top;
 }
 
-// scopes holds the scopes of the modules by module index; writes and calls are Cx.writes and Cx.calls at
-// the end of the pass
 interface PassResult {
   prog: TProgram;
   scopes: ModuleScope[];
@@ -267,7 +220,6 @@ interface PassResult {
   calls: Map<string, string[]>;
 }
 
-// Adds the writes and calls that a pass found to those of the previous passes
 function addPass(r: PassResult, writes: Map<string, Writes>, calls: Map<string, Map<string, boolean>>): void {
   for (const [f, w] of r.writes) {
     let into = writes.get(f);
@@ -287,8 +239,6 @@ function addPass(r: PassResult, writes: Map<string, Writes>, calls: Map<string, 
   }
 }
 
-// Checks the modules in the given order; the top-level code of the first `evaluated` of them forms the
-// main program
 function checkProgram(
   modules: Module[],
   order: number[],
@@ -372,7 +322,6 @@ function checkProgram(
     enter(cx, scope);
     resolveTypes(cx);
   }
-  // Top-level variables are numbered in the order of evaluation (Cx.topOrder)
   for (const i of order) {
     const m = modules[i];
     const scope = scopes[i];
@@ -385,8 +334,6 @@ function checkProgram(
       if (baseDeclared(cx, s)) declareClass(cx, scope.top, s, "c" + i + "_" + s.name);
       else deferred.push(s);
     }
-    // A class declared before its base class in the same module, which checkBaseReady reports, is
-    // declared after it
     let progress = true;
     while (progress) {
       progress = false;
@@ -426,7 +373,6 @@ function checkProgram(
       if (s.kind === "ClassDecl") checkClassBodies(cx, scope.top, s, funcs);
       if (s.kind !== "FuncDecl") continue;
       const f = checkFunctionBody(cx, scope.top, s, m.dir);
-      // A generic function is checked once for all its type arguments; its instances are emitted instead
       if (f !== undefined && f.sym.typeParams.length === 0) funcs.push(f);
     }
   }
@@ -452,8 +398,6 @@ function checkProgram(
   };
 }
 
-// Checks the import declarations of module i, records the imported names and registers the imported
-// types. The imported values are registered by importValues once they are declared.
 function importNames(cx: Cx, modules: Module[], scopes: ModuleScope[], i: number): void {
   const m = modules[i];
   const scope = scopes[i];
@@ -521,12 +465,6 @@ function importValues(modules: Module[], scopes: ModuleScope[], i: number): void
   }
 }
 
-// tsc does not report a call from the top-level code to a function that reads a top-level const
-// whose declaration has not run yet; JavaScript then throws a ReferenceError (TDZ). tsac rejects
-// the call instead: every top-level variable that the callee reads, directly or through the
-// functions it calls, must be declared before the call. Top-level declarations are not inside
-// loops or conditions, and the top-level code of each module runs once in the order of evaluation,
-// so a call checked after a declaration runs after it.
 function checkTopLevelCalls(cx: Cx): void {
   const reported = new Map<number, boolean>();
   for (const c of cx.topCalls) {
@@ -534,7 +472,6 @@ function checkTopLevelCalls(cx: Cx): void {
     const v = readBeforeDeclaration(cx, c);
     if (v === undefined) continue;
     reported.set(c.pos, true);
-    // A static property (named `C.name`) that is not initialized yet does not exist, so it reads undefined
     const effect = v.name.includes(".") ? "reads undefined" : "throws a ReferenceError";
     report(
       cx,

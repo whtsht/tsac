@@ -1,23 +1,8 @@
-// Devirtualization of method calls.
-//
-// A method call goes through the vtable of the receiver's class (TExpr "method"). The call runs one
-// method when every class that the receiver can have at run time has the same method in the slot; it
-// is then called directly, so that the C compiler can inline it. Three facts bound the classes.
-//
-// - The sound type system guarantees that the receiver is an instance of the class of its static type,
-//   of a class derived from it, or, for an instance of a generic class, of another instance of the class
-//   that is converted to it by covariance, or of a class derived from such an instance.
-// - The whole program is compiled at once, so the classes whose instances exist are those that some
-//   `new` expression creates.
-// - The classes of the values that flow into a variable or a property (see classFlow) are those of the
-//   values that the program assigns to it. A property is identified by its name, as in src/opt/range.ts.
-
 import { ClassDesc, FuncSym, TExpr, TProgram, TStmt } from "../tir.ts";
 import { exprsOf } from "./walk.ts";
 
 export function devirtualize(prog: TProgram): void {
   const exprs = exprsOf(prog);
-  // The classes that `new` creates, by layout id
   const created = new Map<string, ClassDesc>();
   for (const e of exprs) {
     if (e.k === "new" && e.layout.cls !== undefined) created.set(e.layout.id, e.layout.cls);
@@ -68,20 +53,9 @@ function createdTargets(fn: FuncSym, cls: ClassDesc, created: Map<string, ClassD
   return out;
 }
 
-// The classes of the values that variables and properties can hold. The analysis looks at the whole
-// program without considering the order of the statements: a variable or a property holds the values
-// of the expressions assigned to it, and a parameter those of the arguments of the calls. It follows
-// values through declarations, assignments, object literals and calls, and gives up on a key that can
-// receive a value from elsewhere, such as an array element, a returned value or a parameter of an arrow
-// function.
 interface Flow {
-  // The classes, by layout id, of the instances that each key can hold: a variable by C name or a
-  // property by "." and its name
   classes: Map<string, Map<string, ClassDesc>>;
-  // The keys that can hold a value that the analysis does not follow
   unknown: Map<string, boolean>;
-  // The variables whose values come only from their declaration, assignments and, for a parameter of a
-  // C function, the arguments of calls
   tracked: Map<string, boolean>;
   changed: boolean;
 }
@@ -104,7 +78,6 @@ function classFlow(prog: TProgram, exprs: TExpr[], created: Map<string, ClassDes
   for (const e of exprs) {
     if (e.k === "closure") addDecls(f, decls, e.body);
   }
-  // The runtime calls toString methods to convert instances to strings
   for (const cls of created.values()) {
     for (let c: ClassDesc | undefined = cls; c !== undefined; c = c.base) {
       const ts = c.toString;
@@ -121,7 +94,6 @@ function classFlow(prog: TProgram, exprs: TExpr[], created: Map<string, ClassDes
   return f;
 }
 
-// Collects the declarations in body, outside the bodies of arrow functions
 function addDecls(f: Flow, out: { key: string; init: TExpr }[], body: TStmt[]): void {
   for (const s of body) {
     if (s.k === "decl") {
@@ -147,7 +119,6 @@ function addDecls(f: Flow, out: { key: string; init: TExpr }[], body: TStmt[]): 
   }
 }
 
-// Records the values that e passes to variables, properties and parameters
 function flowStep(f: Flow, e: TExpr): void {
   if (e.k === "assign") {
     const t = e.target;
@@ -161,7 +132,6 @@ function flowStep(f: Flow, e: TExpr): void {
   } else if (e.k === "call") {
     flowArgs(f, [e.fn], e.args, 0);
   } else if (e.k === "new" && e.init !== undefined) {
-    // The constructor's first parameter is the new object
     flowArgs(f, [e.init], e.args, 1);
     const self = e.init.params[0];
     if (self !== undefined) flowInto(f, self.cname, classesOf(f, e));
@@ -180,8 +150,6 @@ function flowArgs(f: Flow, fns: FuncSym[], args: TExpr[], first: number): void {
   }
 }
 
-// Records that key can hold the instances of classes, or values that the analysis does not follow when
-// classes is undefined
 function flowInto(f: Flow, key: string, classes: Map<string, ClassDesc> | undefined): void {
   if (f.unknown.has(key)) return;
   if (classes === undefined) {
@@ -207,8 +175,6 @@ function keyClasses(f: Flow, key: string): Map<string, ClassDesc> | undefined {
   return f.classes.get(key) ?? new Map();
 }
 
-// The classes of the instances that e can evaluate to, or undefined when the analysis does not follow
-// its value
 function classesOf(f: Flow, e: TExpr): Map<string, ClassDesc> | undefined {
   switch (e.k) {
     case "new": {
@@ -247,7 +213,6 @@ function classesOf(f: Flow, e: TExpr): Map<string, ClassDesc> | undefined {
   }
 }
 
-// The method that every class that the flow analysis finds for the receiver runs for the slot of fn
 function flowTarget(f: Flow, fn: FuncSym, recv: TExpr | undefined): FuncSym | undefined {
   const slot = fn.vslot;
   if (slot === undefined || recv === undefined) return undefined;

@@ -1,7 +1,3 @@
-// Calls of functions (including namespace members and intrinsic functions), of function values, of
-// console.log, Math functions, String.fromCharCode and parseInt, and of methods of strings, arrays and
-// classes. Also `new Array`.
-
 import { Expr } from "../ast.ts";
 import {
   elemRepOfType,
@@ -142,7 +138,6 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     return strFnResult("fromCharCode", args);
   }
   if (callee.kind === "Ident" && callee.name === "parseInt" && lookup(cx, "parseInt") === undefined) {
-    // An omitted radix is undefined, which ToInt32 converts to 0
     const args = checkArgs(cx, e, env, undefined, [STRING, NUMBER], 1, [{ k: "num", v: 0 }]);
     if (args === undefined) return errorResult();
     return strFnResult("parseInt", args);
@@ -191,10 +186,6 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
   };
 }
 
-// The arguments of a call of a generic function, whose type parameters typeParams are inferred from
-// the arguments, and the inferred type arguments by the ids of the type parameters. As tsc does, the
-// arguments other than arrow functions with unannotated parameters are checked first, and those arrow
-// functions against the parameter types with the inferred type arguments.
 export function inferCall(
   cx: Cx,
   typeParams: TypeParamInfo[],
@@ -215,7 +206,6 @@ export function inferCall(
     const a = argExprs[i];
     const p = params[i];
     if (a === undefined || p === undefined) break;
-    // A literal is not checked against the type parameters, whose types are not known yet
     const expected = mentionsParam(p.declared) ? undefined : p.declared;
     checked.push(contextSensitive(a) ? undefined : checkValue(cx, a, env, expected));
   }
@@ -267,8 +257,6 @@ export function inferCall(
   return { args: args, map: map };
 }
 
-// An arrow function with a parameter without a type annotation, whose parameter types come from the
-// parameter type it is passed for (tsc's isContextSensitive)
 function contextSensitive(e: Expr): boolean {
   if (e.kind !== "Arrow") return false;
   for (const p of e.params) {
@@ -277,8 +265,6 @@ function contextSensitive(e: Expr): boolean {
   return false;
 }
 
-// Adds to map the type arguments for the type parameters in names that the parameter type pt receives
-// from the argument type at; false after reporting conflicting candidates
 function inferFrom(
   cx: Cx,
   pt: Type,
@@ -294,7 +280,6 @@ function inferFrom(
     else rest.push(m);
   }
   if (bare !== undefined) {
-    // The members of the argument that the other members of the parameter type do not accept
     const left: Member[] = [];
     for (const m of at) {
       if (!assignable([m], rest)) left.push(m);
@@ -332,7 +317,6 @@ function inferFrom(
       }
       if (x.k !== "obj" || y.k !== "obj" || x.obj.typeArgs.length === 0) continue;
       const generic = x.obj.generic === undefined ? x.obj : x.obj.generic;
-      // The argument may be an instance of a class derived from the generic class
       let o: ObjType | undefined = y.obj;
       while (o !== undefined && (o.generic === undefined ? o : o.generic) !== generic) o = o.base;
       if (o === undefined) continue;
@@ -346,7 +330,6 @@ function inferFrom(
   return true;
 }
 
-// A call of the generic function or method fn; recv is the receiver of a call of an instance method
 export function checkGenericCall(
   cx: Cx,
   fn: FuncSym,
@@ -362,24 +345,20 @@ export function checkGenericCall(
   for (const t of r.map.values()) {
     if (mentionsParam(t)) concrete = false;
   }
-  // In generic code, which is not emitted, the call refers to the generic function
   const inst = concrete ? instantiateFn(cx, fn, r.map) : fn;
   if (inst === undefined) return errorResult();
   recordCall(cx, inst, e.pos);
   invalidateCall(cx, env, inst);
   const ret = fn.ret === undefined ? undefined : substitute(cx, fn.ret, r.map, e.pos);
-  // A generic method has no vtable slot, so a call of it is direct
   const out: TExpr = { k: "call", fn: inst, args: recv === undefined ? r.args : [recv].concat(r.args) };
   return { e: out, ty: ret === undefined ? NEVER : ret, rep: repOfType(ret) };
 }
 
-// Records a call of fn for the check of top-level calls (checkTopLevelCalls)
 export function recordCall(cx: Cx, fn: FuncSym, pos: number): void {
   if (cx.func === undefined) cx.topCalls.push({ callee: fn, pos: pos, done: cx.topDone });
   else addCall(cx, cx.func, fn.cname);
 }
 
-// Records a read of the top-level binding sym in the current function for the check of top-level calls
 export function recordRead(cx: Cx, sym: VarSym): void {
   if (cx.func === undefined) return;
   const reads = cx.reads.get(cx.func);
@@ -387,15 +366,11 @@ export function recordRead(cx: Cx, sym: VarSym): void {
   else reads.push(sym);
 }
 
-// The message for a read of name before the module that declares it has been evaluated
 export function notEvaluatedMessage(name: string): string {
   return "'" + name + "' is read before the module that declares it has been evaluated (JavaScript " +
     "throws a ReferenceError; in an import cycle, a module can be evaluated before a module it imports)";
 }
 
-// Checks the arguments of a call of a user-defined function with the given parameters, of which the
-// first `required` are not optional. Returns the arguments followed by undefined for each omitted
-// optional parameter, or undefined when the number of arguments is wrong.
 export function checkCallArgs(
   cx: Cx,
   argExprs: Expr[],
@@ -413,7 +388,6 @@ export function checkCallArgs(
   const args: TExpr[] = [];
   let i = 0;
   for (const a of argExprs) {
-    // The count check above guarantees a parameter for each argument
     const p = params[i];
     if (p === undefined) break;
     args.push(argTo(cx, a.pos, checkValue(cx, a, env, p.declared), p.declared));
@@ -427,8 +401,6 @@ export function checkCallArgs(
   return args;
 }
 
-// A call `obj.name(args)` of the function value in property name of obj. The function value is an arrow
-// function, which does not use the `this` that JavaScript passes to it.
 function checkPropCall(
   cx: Cx,
   e: Expr & { kind: "Call" },
@@ -441,7 +413,6 @@ function checkPropCall(
   return checkFnCall(cx, f, e.args, e.pos, env);
 }
 
-// A call of method name of class cls on obj
 function checkClassMethodCall(
   cx: Cx,
   e: Expr & { kind: "Call" },
@@ -452,7 +423,6 @@ function checkClassMethodCall(
 ): Checked {
   const fn = findMethod(cls, callee.name);
   if (fn === undefined && callee.name === "toString") {
-    // Object.prototype.toString, or the toString method of a class derived from cls
     if (e.args.length > 0) {
       report(cx, e.pos, "Expected 0 arguments, but got " + e.args.length + ".");
       return errorResult();
@@ -501,22 +471,16 @@ function mathFunction(name: string): MathFn | undefined {
   return undefined;
 }
 
-// Whether t accepts undefined. A function with such a return type may end without a value (tsc 5.1 and
-// later).
 export function acceptsUndefined(t: Type): boolean {
   return hasMember(t, "undef") || hasMember(t, "unknown");
 }
 
-// Values of type unknown are only stored, passed, returned, inspected with typeof and converted
-// with `as`. tsc allows more (comparisons, string conversion, console.log); tsac rejects those.
 export function rejectUnknown(cx: Cx, t: Type, pos: number, what: string): void {
   if (hasMember(t, "unknown")) {
     report(cx, pos, what + " a value of type 'unknown' is not supported (use typeof or 'as' first)");
   }
 }
 
-// Whether console.log leaves a first argument of this type unchanged when other arguments follow:
-// every value is a string literal without '%'.
 function isFormatFree(t: Type): boolean {
   for (const m of t) {
     if (m.k !== "str" || m.lit === undefined || m.lit.includes("%")) return false;
@@ -524,8 +488,6 @@ function isFormatFree(t: Type): boolean {
   return true;
 }
 
-// A method of String.prototype: the types of its parameters, of which the first `required` must be
-// given, and the values that the others take when they are omitted
 interface StringMethod {
   fn: StrFn;
   params: Type[];
@@ -541,7 +503,6 @@ function stringMethod(name: string): StringMethod | undefined {
     case "charAt":
       return { fn: "charAt", params: [NUMBER], required: 1, defaults: [] };
     case "slice":
-      // An omitted end is the length of the string; a position of +Infinity is clamped to it
       return {
         fn: "slice",
         params: [NUMBER, NUMBER],
@@ -549,7 +510,6 @@ function stringMethod(name: string): StringMethod | undefined {
         defaults: [zero, { k: "num", v: Infinity }],
       };
     case "substring":
-      // An omitted end is the length of the string, as +Infinity is after clamping
       return {
         fn: "substring",
         params: [NUMBER, NUMBER],
@@ -568,9 +528,6 @@ function stringMethod(name: string): StringMethod | undefined {
   return undefined;
 }
 
-// Checks the arguments of a call of a built-in function with parameters of type number or string.
-// Returns the receiver, if any, followed by the arguments and the default values of the omitted ones
-// (defaults[i] belongs to params[required + i]), or undefined when the number of arguments is wrong.
 function checkArgs(
   cx: Cx,
   e: Expr & { kind: "Call" },
@@ -592,7 +549,6 @@ function checkArgs(
     const r = checkExpr(cx, a, env, false);
     const ok = failed(r) || (assignable(r.ty, p) && r.rep === repOfType(p));
     if (!ok && i >= required && assignable(r.ty, union(p, UNDEFINED))) {
-      // tsc accepts undefined for an optional parameter; the runtime functions take a number or string
       report(cx, a.pos, "passing a value that can be undefined to an optional parameter is not supported");
     } else if (!ok) {
       report(
@@ -619,7 +575,6 @@ function strFnResult(fn: StrFn, args: TExpr[]): Checked {
   return { e: { k: "strfn", fn: fn, args: args }, ty: ty, rep: rep };
 }
 
-// The only argument of a call of an array method, or undefined when the number of arguments is not one
 function onlyArg(cx: Cx, e: Expr & { kind: "Call" }, method: string): Expr | undefined {
   if (e.args.length !== 1) {
     report(cx, e.pos, method + " is only supported with exactly one argument (got " + e.args.length + ")");
@@ -628,14 +583,11 @@ function onlyArg(cx: Cx, e: Expr & { kind: "Call" }, method: string): Expr | und
   return e.args[0];
 }
 
-// Checks that an argument is assignable to its parameter type and converts it to the representation of
-// that type
 function argTo(cx: Cx, pos: number, r: Checked, param: Type): TExpr {
   checkArgType(cx, pos, r, param);
   return coerceTo(r, param);
 }
 
-// argTo for an argument that is stored as an element of an array with element type elem
 function elemArgTo(cx: Cx, pos: number, r: Checked, elem: Type): TExpr {
   checkArgType(cx, pos, r, elem);
   return coerce(r, elemValueRep(elemRepOfType(elem)));
@@ -652,8 +604,6 @@ function checkArgType(cx: Cx, pos: number, r: Checked, param: Type): void {
   }
 }
 
-// Array.prototype.includes, pop, concat, slice, fill and forEach on an array with element type elem. Returns
-// undefined for other methods.
 function checkArrayMethod(
   cx: Cx,
   e: Expr & { kind: "Call" },
@@ -669,7 +619,6 @@ function checkArrayMethod(
       report(cx, callee.pos, "includes is only supported on arrays of numbers or strings");
       return errorResult();
     }
-    // tsc also accepts a second argument, the position to start the search at
     const a = onlyArg(cx, e, "includes");
     if (a === undefined) return errorResult();
     const search = argTo(cx, a.pos, checkValue(cx, a, env, elem), elem);
@@ -690,7 +639,6 @@ function checkArrayMethod(
     if (a === undefined) return errorResult();
     const r = checkValue(cx, a, env, arrTy);
     if (!failed(r) && arrayElem(r.ty) === undefined) {
-      // tsc also accepts a value of the element type, which concat appends as one element
       report(cx, a.pos, "concat is only supported with an argument of an array type");
       return errorResult();
     }
@@ -698,14 +646,12 @@ function checkArrayMethod(
     return { e: { k: "arrfn", fn: "concat", elem: rep, args: [obj.e, other] }, ty: arrTy, rep: "arr" };
   }
   if (name === "slice") {
-    // An omitted end is the length of the array; a position of +Infinity is clamped to it
     const defaults: TExpr[] = [{ k: "num", v: 0 }, { k: "num", v: Infinity }];
     const args = checkArgs(cx, e, env, obj.e, [NUMBER, NUMBER], 0, defaults);
     if (args === undefined) return errorResult();
     return { e: { k: "arrfn", fn: "slice", elem: rep, args: args }, ty: arrayOf(elem), rep: "arr" };
   }
   if (name === "fill") {
-    // fill replaces elements and holes below the length, so it creates no holes
     const first = e.args[0];
     if (first === undefined || e.args.length > 3) {
       report(cx, e.pos, "Expected 1-3 arguments, but got " + e.args.length + ".");
@@ -731,9 +677,6 @@ function checkArrayMethod(
   return undefined;
 }
 
-// Array.prototype.forEach on an array with element type elem. tsc also accepts a second argument, the
-// value of `this` in the callback. The callback may declare fewer parameters than the value, the index
-// and the array, and may return a value, which is discarded.
 function checkForEach(cx: Cx, e: Expr & { kind: "Call" }, obj: Checked, elem: Type, env: Env): Checked {
   const a = onlyArg(cx, e, "forEach");
   if (a === undefined) return errorResult();
@@ -771,7 +714,6 @@ function checkForEach(cx: Cx, e: Expr & { kind: "Call" }, obj: Checked, elem: Ty
   };
 }
 
-// new Array<T>(len), for an element type T that includes undefined: an array of len holes
 export function checkNewArray(
   cx: Cx,
   e: Expr & { kind: "New" },

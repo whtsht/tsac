@@ -1,5 +1,3 @@
-// Property and element accesses, and assignment targets.
-
 import { Expr } from "../ast.ts";
 import {
   elemRepOfType,
@@ -113,14 +111,10 @@ export function writableVar(cx: Cx, target: Expr): VarSym | undefined {
   }
   cx.assigned.set("" + sym.declPos, true);
   if (crossed > 0) cx.closureAssigned.set("" + sym.declPos, true);
-  // The C function of an arrow function in the top-level code writes top-level variables as globals
   if (sym.isTopLevel && cx.closures.length > 0) sym.global = true;
   return sym;
 }
 
-// The target of an assignment or update: the location, its declared type, its narrowed type before
-// the assignment, the variable or the property reference whose narrowing the assignment replaces, and,
-// in a constructor, the name of the property of `this` that the assignment initializes
 interface Target {
   lv: LValue;
   declared: Type;
@@ -130,9 +124,6 @@ interface Target {
   init: string | undefined;
 }
 
-// For a property, the object expression is checked here, before the assigned value, as JavaScript
-// evaluates it first. reads tells whether the assignment reads the target first (a compound assignment
-// or an update).
 export function checkTarget(cx: Cx, target: Expr, env: Env, reads: boolean): Target | undefined {
   if (target.kind === "Index") return elementTarget(cx, target, env);
   if (target.kind === "Member") {
@@ -212,14 +203,10 @@ export function checkTarget(cx: Cx, target: Expr, env: Env, reads: boolean): Tar
   };
 }
 
-// Whether an array with this element type may have holes: assignments to its elements and its length
-// and new Array(len) are accepted. A hole reads as undefined, which unknown absorbs.
 export function holesAllowed(elem: Type): boolean {
   return hasMember(elem, "undef") || hasMember(elem, "unknown");
 }
 
-// a[i] = v on an array whose element type includes undefined. The array and the index are checked
-// here, before the value, as JavaScript evaluates them first.
 function elementTarget(cx: Cx, target: Expr & { kind: "Index" }, env: Env): Target | undefined {
   const obj = checkExpr(cx, target.object, env, false);
   const index = checkExpr(cx, target.index, env, false);
@@ -262,7 +249,6 @@ function elementTarget(cx: Cx, target: Expr & { kind: "Index" }, env: Env): Targ
 export function afterAssign(cx: Cx, env: Env, target: Target, t: Type): void {
   if (target.lv.k === "prop") invalidateProperty(cx, env, target.lv.name);
   if (target.lv.k === "elem" || target.lv.k === "arrlen") {
-    // The write can reach an element of any array, or remove elements and append holes
     invalidateProperty(cx, env, "length");
     invalidateElements(cx, env);
   }
@@ -271,9 +257,6 @@ export function afterAssign(cx: Cx, env: Env, target: Target, t: Type): void {
   if (target.init !== undefined) markAssigned(env, target.init);
 }
 
-// Property `name` of obj, whose type is not a string or an array: the layout to access it through
-// (undefined for a union of object types), the union of its types in the members, its representation,
-// which every member must share, and whether its type is identical in every member
 interface FoundProp {
   layout: Layout | undefined;
   type: Type;
@@ -293,7 +276,6 @@ function objsOf(t: Type): ObjType[] {
   return objs;
 }
 
-// shown is the type of the object before withConstraints, which diagnostics print as tsc does
 function propertyOf(cx: Cx, obj: Checked, e: Expr & { kind: "Member" }, shown: Type): FoundProp | undefined {
   const recvErr = receiverError(obj);
   if (recvErr !== undefined) {
@@ -329,8 +311,6 @@ function propertyOf(cx: Cx, obj: Checked, e: Expr & { kind: "Member" }, shown: T
       return undefined;
     }
     const r = repOfType(p.type);
-    // A property stored as a tagged value in some members and as a nullable pointer in others, or as
-    // nullable pointers of different kinds, is read as a tagged value
     if (rep !== undefined && rep !== r && tagged(rep) && tagged(r)) rep = "val";
     else if (rep !== undefined && rep !== r) {
       report(
@@ -354,7 +334,6 @@ function propertyOf(cx: Cx, obj: Checked, e: Expr & { kind: "Member" }, shown: T
   };
 }
 
-// obj.name. The type is the narrowed type of the reference `obj.name` (see Env.vars).
 export function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env): Checked {
   const ns = namespaceMember(cx, e);
   if (ns.isNamespace) {
@@ -370,7 +349,6 @@ export function checkMember(cx: Cx, e: Expr & { kind: "Member" }, env: Env): Che
   return memberOf(cx, e, obj, env);
 }
 
-// A value of a type parameter has the properties of the parameter's constraint
 export function withConstraints(obj: Checked): Checked {
   if (!hasMember(obj.ty, "param")) return obj;
   let ty: Type = NEVER;
@@ -381,7 +359,6 @@ export function withConstraints(obj: Checked): Checked {
   return { e: obj.e, ty: ty, rep: repOfType(ty) };
 }
 
-// obj.name when obj is the checked object of e
 export function memberOf(cx: Cx, e: Expr & { kind: "Member" }, given: Checked, env: Env): Checked {
   const obj = withConstraints(given);
   const isLength = (obj.rep === "str" || obj.rep === "arr") && e.name === "length";
@@ -423,10 +400,6 @@ export function memberOf(cx: Cx, e: Expr & { kind: "Member" }, given: Checked, e
   return { e: coerce({ e: read, ty: ty, rep: declRep }, rep), ty: ty, rep: rep };
 }
 
-// a[i] reads an element of type T | undefined (noUncheckedIndexedAccess), or the narrowed type of
-// the element reference. A narrowed type without undefined means that the element exists. The
-// narrowing is discarded by element and length assignments, fill and pop, which replace or remove
-// elements, by push, which adds them, and by calls, which can do any of these.
 export function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env): Checked {
   const obj = checkExpr(cx, e.object, env, false);
   const index = checkExpr(cx, e.index, env, false);
@@ -457,7 +430,6 @@ export function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env): Check
     return errorResult();
   }
   const elemRep = elemRepOfType(elem);
-  // unknown absorbs undefined, so an element of type unknown may also not exist
   if (hasMember(ty, "undef") || hasMember(ty, "unknown")) {
     const read: TExpr = { k: "index", elem: elemRep, arr: obj.e, index: index.e, checked: false };
     const rep = repOfType(ty);

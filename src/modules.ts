@@ -1,5 +1,3 @@
-// Modules: loading the files that a program imports, and the order in which JavaScript evaluates them.
-
 import { Program } from "./ast.ts";
 import { Diag, SourceFile } from "./diag.ts";
 import { parse } from "./parser.ts";
@@ -8,24 +6,16 @@ import { currentDirectory, readTextFile } from "./sys.ts";
 export interface Module {
   file: SourceFile;
   prog: Program;
-  // For each import declaration, the index of the imported module in the module list; -1 when the
-  // module could not be loaded (the error is reported)
   deps: number[];
-  // The path of the module's directory as `new URL(".", import.meta.url).pathname` gives it in Deno:
-  // absolute, with a final "/", percent-encoded (see urlPath)
   dir: string;
 }
 
-// The directory part of a path including its final "/"; "" for a path without "/"
 function dirName(path: string): string {
   let i = path.length;
   while (i > 0 && path.charCodeAt(i - 1) !== 47) i -= 1;
   return path.slice(0, i);
 }
 
-// Resolves spec against the directory of the file at path importer and removes the "." and ".."
-// segments, as URL resolution does (Deno identifies a module by its file URL). Two specifiers that
-// name the same file through the same directories resolve to the same path.
 export function resolveModulePath(importer: string, spec: string): string {
   const path = dirName(importer) + spec;
   const absolute = path.startsWith("/");
@@ -49,10 +39,6 @@ function percentEncodeByte(b: number): string {
   return "%" + HEX_DIGITS.charAt(Math.floor(b / 16)) + HEX_DIGITS.charAt(b % 16);
 }
 
-// Percent-encodes a file path as the path of a file URL. Deno creates module URLs with Rust's url crate
-// (Url::from_file_path), which encodes the UTF-8 bytes of the C0 controls, space, '"', '#', '%', '<',
-// '>', '?', backslash, '`', '{', '}', DEL and all non-ASCII characters (measured with Deno 2.9.8). A lone
-// surrogate, which a path from the command line cannot contain, is encoded as U+FFFD.
 export function urlPath(path: string): string {
   let out = "";
   for (let i = 0; i < path.length; i++) {
@@ -87,17 +73,12 @@ function isRelativeTsPath(spec: string): boolean {
     spec.slice(spec.length - 3) === ".ts";
 }
 
-// Loads the file at path entry and the files that it imports, directly or indirectly. The entry is
-// module 0. Returns no modules when the entry cannot be read. A module that cannot be read is reported
-// at the import declaration that names it.
 export function loadModules(entry: string, diags: Diag[]): Module[] {
   const text = readTextFile(entry);
   if (text === undefined) return [];
   const modules: Module[] = [];
   const index = new Map<string, number>();
   const entryPath = resolveModulePath("", entry);
-  // Deno resolves the path of the entry module against the current directory without resolving
-  // symbolic links; the paths of imported modules are resolved against it
   const root = entryPath.startsWith("/") ? "" : currentDirectory() + "/";
   modules.push({
     file: { path: entryPath, text: text, base: 0 },
@@ -146,11 +127,6 @@ export function loadModules(entry: string, diags: Diag[]): Module[] {
   return modules;
 }
 
-// The order in which JavaScript evaluates the modules (ECMAScript InnerModuleEvaluation, starting at
-// the entry): a module is evaluated after the modules that it imports, in the order of its import
-// declarations, skipping modules whose evaluation has already started (in an import cycle, a module
-// can therefore be evaluated before a module it imports). kept[i][j] tells whether import declaration
-// j of module i takes part; modules that are not reached are not evaluated.
 export function evaluationOrder(modules: Module[], kept: boolean[][]): number[] {
   const order: number[] = [];
   visit(modules, kept, 0, new Map(), order);

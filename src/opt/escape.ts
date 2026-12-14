@@ -1,35 +1,8 @@
-// Escape analysis of objects and function values.
-//
-// An allocation (objlit, new whose constructor has been inlined, or closure with captured values) is
-// stored in the frame of the C function that runs it when its value cannot be reached after that
-// function returns. The analysis looks at one C function at a time: a function's body with the bodies
-// inlined into it, the top-level code, or the body of an arrow function. It does not consider the order
-// of the statements.
-//
-// The value of an allocation flows into variables, and from them into further variables and uses. It
-// escapes when it flows into a use other than those below, such as a store into a property or an array,
-// or a return from the C function. The uses that keep the value in the frame are the object of a
-// property access, an operand of a comparison or a test, the function value of a call or of forEach,
-// and an argument of a call whose callee does not let the parameter escape.
-//
-// The summary of a function tells for each parameter whether the value passed to it can be reached
-// after the call returns: whether the parameter escapes in the analysis of the function's own frame.
-// Summaries start with no parameter escaping and are recomputed until they no longer change, so that
-// recursive functions get summaries that hold for their own calls. A method call that is not
-// devirtualized uses the summaries of every method of the slot, and the runtime implements intrinsic
-// functions, whose parameters escape.
-//
-// Each allocation in the frame has one storage location, which it overwrites each time it runs. It runs
-// again only in a later iteration of the innermost loop that contains it, so every variable that it
-// flows into must be declared in the body of that loop, and must not keep the previous iteration's value.
-
 import { FuncSym, LValue, TExpr, TProgram, TStmt, VarSym } from "../tir.ts";
 
-// The destination of a value: a variable by C name, ESCAPE, or USE for a use that keeps it in the frame
 const ESCAPE = "!";
 const USE = ".";
 
-// An allocation that the analysis can move to the frame
 type Alloc = (TExpr & { k: "objlit" }) | (TExpr & { k: "new" }) | (TExpr & { k: "closure" });
 
 interface Site {
@@ -38,26 +11,19 @@ interface Site {
 }
 
 interface Summaries {
-  // Whether each parameter escapes, by the C name of the function
   escapes: Map<string, boolean[]>;
-  // Set for the last analysis of the frames, which moves allocations to the frames
   final: boolean;
 }
 
 interface Frame {
   sums: Summaries;
   sites: Site[];
-  // Edges from a site ("#" and its index) or a variable to the variables it flows into
   edges: Map<string, string[]>;
   escaped: Map<string, boolean>;
-  // The innermost loop around the declaration of each variable; 0 is no loop
   declLoop: Map<string, number>;
-  // The enclosing loop of each loop, by number
   loopParent: number[];
   loop: number;
-  // The destinations of the values that the return statements give, innermost inline body last
   rets: string[];
-  // Arrow function bodies found in this frame, which are analyzed as frames of their own
   arrows: TStmt[][];
 }
 
@@ -78,7 +44,6 @@ export function analyzeEscapes(prog: TProgram): void {
       const escapes: boolean[] = [];
       for (let i = 0; i < fn.sym.params.length; i++) {
         const p = fn.sym.params[i];
-        // A cell stores the parameter's value in the heap
         const e = p === undefined || p.cell || f.escaped.has(p.cname);
         if (e !== old[i]) changed = true;
         escapes.push(e);
@@ -109,7 +74,6 @@ function analyzeFrame(sums: Summaries, body: TStmt[]): Frame {
     arrows: [],
   };
   stmts(f, body);
-  // A source that flows into an escaping variable escapes
   const preds: Map<string, string[]> = new Map();
   for (const [src, dsts] of f.edges) {
     for (const d of dsts) {
@@ -139,7 +103,6 @@ function analyzeFrame(sums: Summaries, body: TStmt[]): Frame {
   return f;
 }
 
-// Whether every variable that the source flows into is declared in the body of loop
 function staysInLoop(f: Frame, src: string, loop: number): boolean {
   const seen: Map<string, boolean> = new Map();
   const work = [src];
@@ -176,7 +139,6 @@ function to(f: Frame, src: string, dst: string): void {
   else ds.push(dst);
 }
 
-// The destination of a value assigned to v. Cells and global variables are outside the frame.
 function varDst(v: VarSym): string {
   return v.cell || v.global ? ESCAPE : v.cname;
 }
@@ -280,15 +242,12 @@ function flows(f: Frame, es: TExpr[], dst: string): void {
   for (const e of es) flow(f, e, dst);
 }
 
-// Whether the value passed to parameter i of fn can escape. A method that declares fewer parameters than
-// the slot ignores the others.
 function paramEscapes(f: Frame, fn: FuncSym, i: number): boolean {
   const escapes = f.sums.escapes.get(fn.cname);
   if (escapes === undefined) return true;
   return i < escapes.length && escapes[i] === true;
 }
 
-// Records where the arguments of a call of one of fns flow; they start at parameter first
 function callArgs(f: Frame, fns: FuncSym[], args: TExpr[], first: number): void {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -301,7 +260,6 @@ function callArgs(f: Frame, fns: FuncSym[], args: TExpr[], first: number): void 
   }
 }
 
-// Records where the value of e and the values of its operands flow
 function flow(f: Frame, e: TExpr, dst: string): void {
   switch (e.k) {
     case "num":
@@ -341,7 +299,6 @@ function flow(f: Frame, e: TExpr, dst: string): void {
         site(f, e, dst);
         return;
       }
-      // A constructor that is not inlined takes the instance as its first parameter
       callArgs(f, [init], e.args, 1);
       if (!paramEscapes(f, init, 0)) site(f, e, dst);
       return;
@@ -349,7 +306,6 @@ function flow(f: Frame, e: TExpr, dst: string): void {
     case "closure":
       flows(f, e.caps, ESCAPE);
       f.arrows.push(e.body);
-      // A function without captured values has one static function value
       if (e.caps.length > 0) site(f, e, dst);
       return;
     case "cond":
@@ -422,7 +378,6 @@ function flow(f: Frame, e: TExpr, dst: string): void {
     case "arrlit":
       flows(f, e.elems, ESCAPE);
       return;
-    // tostr runs toString on an object, and box stores the value in a tagged value
     case "box":
     case "unbox":
     case "tostr":

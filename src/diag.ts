@@ -1,12 +1,8 @@
-// Compile-time diagnostics. tsac does not use exceptions; diagnostics are appended to an array.
-
 export interface Diag {
   pos: number;
   message: string;
 }
 
-// A source file of the program. Positions in the AST and in diagnostics are offsets in the text plus
-// base; the bases of the files are chosen so that the ranges [base, base + text.length] do not overlap.
 export interface SourceFile {
   path: string;
   text: string;

@@ -1,6 +1,3 @@
-// Maps: `new Map` and the methods get, set, has and delete. checkNew also dispatches `new` of classes and
-// of Array.
-
 import { Expr } from "../ast.ts";
 import { MapFn, mapFnRep, repOfType, TExpr } from "../tir.ts";
 import {
@@ -32,11 +29,6 @@ function mapExpr(fn: MapFn, args: TExpr[], m: MapArgs, ty: Type): Checked {
   };
 }
 
-// `new Map<K, V>()`, `new Map()` and `new Map(src)`. tsc gives `new Map()` without type arguments the
-// type `Map<any, any>` (the first construct signature of MapConstructor), which is assignable to every
-// Map type; tsac gives it the Map type expected by its location and rejects it where none is expected.
-// `new Map(src)` copies a map: tsc infers the type arguments from src, which tsac requires to be a Map
-// of the result type.
 export function checkNew(cx: Cx, e: Expr & { kind: "New" }, env: Env, expected: Type | undefined): Checked {
   const b = lookup(cx, e.callee);
   if (b !== undefined && b.k === "class") return checkNewClass(cx, e, b.cls, env);
@@ -96,7 +88,6 @@ export function checkNew(cx: Cx, e: Expr & { kind: "New" }, env: Env, expected: 
   return mapExpr("copy", [r.e], src, r.ty);
 }
 
-// A method call on obj, whose members are all Map types
 export function checkMapMethod(
   cx: Cx,
   e: Expr & { kind: "Call" },

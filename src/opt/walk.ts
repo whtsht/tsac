@@ -1,8 +1,5 @@
-// Collection of the expressions of a program for the optimizer
-
 import { LValue, TExpr, TProgram, TStmt } from "../tir.ts";
 
-// Every expression of the program, including those in the bodies of arrow functions
 export function exprsOf(prog: TProgram): TExpr[] {
   const out: TExpr[] = [];
   for (const f of prog.funcs) addStmts(out, f.body);
@@ -10,7 +7,6 @@ export function exprsOf(prog: TProgram): TExpr[] {
   return out;
 }
 
-// Every expression in the statements body, including those in the bodies of arrow functions
 export function exprsOfStmts(body: TStmt[]): TExpr[] {
   const out: TExpr[] = [];
   addStmts(out, body);

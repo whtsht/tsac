@@ -1,5 +1,3 @@
-// Expressions: dispatch on the syntax, identifiers, operators and `as`.
-
 import { AssignOp, Expr } from "../ast.ts";
 import { ArithOp, ClassDesc, isNullableRep, lvalueRep, repOfType, TExpr } from "../tir.ts";
 import {
@@ -61,7 +59,6 @@ function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
     } else if (name === "Map") {
       report(cx, pos, "'Map' can only be used in 'new Map(...)'");
     } else if (name === "this") {
-      // The parser accepts `this` only in a class, where only a static method has no binding of it
       report(
         cx,
         pos,
@@ -77,8 +74,6 @@ function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
   return checkBinding(cx, b, name, isImported(cx, name), pos, env);
 }
 
-// The object of a property access. Reading or writing a property of `this` is not a use of `this`
-// that checkThis restricts.
 export function checkObjectOf(cx: Cx, e: Expr, env: Env): Checked {
   const u = unparen(e);
   if (u.kind === "Ident" && u.name === "this") {
@@ -89,8 +84,6 @@ export function checkObjectOf(cx: Cx, e: Expr, env: Env): Checked {
   return checkExpr(cx, e, env, false);
 }
 
-// A reference to the binding b, written as text (a name, or `ns.name` for a member of a namespace
-// import). imported tells whether the binding comes from another module.
 export function checkBinding(
   cx: Cx,
   b: Binding,
@@ -132,10 +125,7 @@ export function checkBinding(
     report(cx, pos, "Block-scoped variable '" + text + "' used before its declaration.");
     return errorResult();
   }
-  // The C function of an arrow function in the top-level code reads top-level variables as globals
   if (sym.isTopLevel && (cx.func !== undefined || cx.closures.length > 0)) {
-    // A const cannot be assigned, so calls cannot change its value. A let would need the narrowing of
-    // the top-level code to be discarded at the calls that can run the function, which tsc does not do.
     if (!sym.isConst && cx.func !== undefined) {
       report(cx, pos, "referencing top-level 'let' variables from functions is not supported yet");
       return errorResult();
@@ -172,8 +162,6 @@ function toStr(cx: Cx, r: Checked, pos: number, env: Env): TExpr {
   if (r.rep === "str") return r.e;
   rejectUnknown(cx, r.ty, pos, "converting");
   if (hasMember(r.ty, "arr")) report(cx, pos, "converting an array to a string is not supported");
-  // An instance of a class is converted by its toString method, which can run any of the toString
-  // methods of the classes derived from its class
   if (hasMember(r.ty, "obj") && !onlyClasses(r.ty)) {
     report(cx, pos, "converting an object to a string is only supported for instances of classes");
   } else if (r.rep === "obj") {
@@ -187,10 +175,6 @@ function toStr(cx: Cx, r: Checked, pos: number, env: Env): TExpr {
   return { k: "tostr", e: r.e };
 }
 
-// Checks an expression whose value goes to a location of type `expected` (a declaration with a type
-// annotation, an assignment, an argument or a return value). As in tsc's contextual typing, the
-// expected type applies to array and object literals, `new Map()`, `new Array()`, arrow functions, the
-// right operand of `??` and the branches of `?:`.
 export function checkValue(cx: Cx, e: Expr, env: Env, expected: Type | undefined): Checked {
   const u = unparen(e);
   if (u.kind === "ArrayLit") return checkArrayLit(cx, u, env, expected);
@@ -282,7 +266,6 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       if (!isNumberType(tgt.current)) {
         report(cx, e.pos, "An arithmetic operand must be of type 'number'.");
       } else if (repOfType(tgt.declared) !== "f64" || !assignable(NUMBER, tgt.declared)) {
-        // tsc accepts ++ on a literal type such as 0 | 1, whose result need not be one of the literals
         const what = tgt.sym === undefined ? "properties" : "variables";
         report(cx, e.pos, e.op + " is only supported on " + what + " declared as 'number'");
       }
@@ -306,7 +289,6 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
         return { e: { k: "cmp", op: op, l: l.e, r: r.e, rep: rep }, ty: BOOLEAN, rep: "bool" };
       }
       if (op === "+" && (l.rep === "str" || r.rep === "str")) {
-        // A string on either side makes `+` a concatenation; the other operand is converted with ToString
         return {
           e: { k: "concat", l: toStr(cx, l, e.left.pos, env), r: toStr(cx, r, e.right.pos, env) },
           ty: STRING,
@@ -351,8 +333,6 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
         checkExpr(cx, e.value, env, false);
         return errorResult();
       }
-      // tsc accepts compound assignments to literal types such as 0 | 1, whose results need not be one
-      // of the literals
       const result = e.op === "+=" && repOfType(tgt.declared) === "str" ? STRING : NUMBER;
       if (isNumberType(tgt.current) || result === STRING) {
         if (!assignable(result, tgt.declared)) {
@@ -404,13 +384,11 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return checkArrow(cx, e, env, undefined);
     case "As": {
       const target = resolveType(cx, e.type);
-      // As in tsc, the operand of a type assertion has the target as its contextual type
       return checkCast(cx, checkValue(cx, e.expr, env, target), target, e.pos);
     }
   }
 }
 
-// Tags of TsValue (runtime/tsac.h) for the members of a type
 function memberTag(m: Member): number {
   if (m.k === "undef") return 0;
   if (m.k === "null") return 7;
@@ -423,7 +401,6 @@ function memberTag(m: Member): number {
   return 5;
 }
 
-// Whether a value of member m always belongs to type t
 function covered(m: Member, t: Type): boolean {
   for (const x of t) {
     if (x.k === "unknown") return true;
@@ -442,7 +419,6 @@ function covered(m: Member, t: Type): boolean {
   return false;
 }
 
-// Whether t has the instance type of a class derived from the class whose instance type is o
 function derivedIn(o: ObjType, t: Type): boolean {
   for (const x of t) {
     if (x.k === "obj" && derivesFrom(x.obj, o)) return true;
@@ -450,14 +426,7 @@ function derivedIn(o: ObjType, t: Type): boolean {
   return false;
 }
 
-// `e as target`. tsc accepts the assertion when the types overlap (TS2352 otherwise). tsac converts
-// the representation, and checks at run time that the value belongs to the target type when the
-// source type has members outside of it; a failed check throws a TypeError. This check and the check
-// of the arguments of covariant instances of generic classes (see variance.ts) are the places where
-// tsac's behavior differs from JavaScript, where `as` has no effect.
 function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
-  // As in tsc, the expression has the target type even when the assertion is rejected, so that
-  // later uses are checked against it; the placeholder expression is never emitted
   const rejected: Checked = { e: { k: "num", v: 0 }, ty: target, rep: repOfType(target) };
   if (failed(r)) return rejected;
   if (mentionsObject(r.ty) || mentionsObject(target)) {
@@ -477,7 +446,6 @@ function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
   for (const m of source) {
     if (covered(m, target)) overlap = true;
     else {
-      // An instance of a base class may be an instance of a class derived from it
       if (m.k === "obj" && derivedIn(m.obj, target)) overlap = true;
       uncovered = true;
       if (m.k === "arr" || m.k === "unknown") uncoveredArray = true;
@@ -486,7 +454,6 @@ function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
     }
   }
   if (uncoveredFn && hasMember(target, "fn")) {
-    // A function value does not record its parameter types and its return type
     report(
       cx,
       pos,
@@ -545,7 +512,6 @@ function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
       );
       return rejected;
     }
-    // An object of the source type can be an instance of another class, or not an instance at all
     let cls: ClassDesc | undefined = undefined;
     for (const m of target) {
       if (m.k !== "obj" || !uncoveredObject) continue;
@@ -574,9 +540,6 @@ function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checked {
   };
 }
 
-// Whether a value of type source can be a number, string or boolean that is not in target while target
-// has members of the same kind. The run-time check of `as` compares only the kind (the tag of TsValue),
-// so the result would have a literal type that does not contain the value.
 function needsLiteralCheck(source: Type, target: Type): boolean {
   for (const m of source) {
     if (m.k === "unknown") {
@@ -590,14 +553,11 @@ function needsLiteralCheck(source: Type, target: Type): boolean {
   return false;
 }
 
-// Whether t has members of the kind of `all` but does not contain every value of that kind
 function partialKind(t: Type, all: Type): boolean {
   const first = all[0];
   return first !== undefined && hasMember(t, first.k) && !assignable(all, t);
 }
 
-// Whether t has a member that `as` does not support: an object type that is not a class or a Map, also
-// as an element type of an array
 function mentionsObject(t: Type): boolean {
   for (const m of t) {
     if ((m.k === "obj" && !m.obj.nominal) || m.k === "map") return true;
@@ -606,7 +566,6 @@ function mentionsObject(t: Type): boolean {
   return false;
 }
 
-// Whether the element type of an array in t includes a class
 function classInArrays(t: Type): boolean {
   for (const m of t) {
     if (m.k === "arr" && (hasMember(m.elem, "obj") || classInArrays(m.elem))) return true;
@@ -614,8 +573,6 @@ function classInArrays(t: Type): boolean {
   return false;
 }
 
-// Whether t has an array type whose element type has a function type. The run-time check of an array
-// compares the name of its element type, which does not determine a function type.
 function fnInArrays(t: Type): boolean {
   for (const m of t) {
     if (m.k === "arr" && (hasMember(m.elem, "fn") || fnInArrays(m.elem))) return true;

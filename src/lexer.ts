@@ -1,5 +1,3 @@
-// Punctuators outside the PoC subset are still tokenized; the parser rejects them as unsupported.
-
 import { Diag } from "./diag.ts";
 import { numberFromString, stringFromCharCodes } from "./sys.ts";
 
@@ -7,29 +5,20 @@ type TokenKind = "num" | "str" | "ident" | "punct" | "eof";
 
 export interface Token {
   kind: TokenKind;
-  // Source text (including quotes for str)
   text: string;
-  // str: decoded string value; ident/punct: same as text
   value: string;
-  // num: numeric value
   num: number;
   pos: number;
-  // Whether a line terminator precedes this token (used to detect a newline after `return` etc.)
   nlBefore: boolean;
-  // Whether a line comment that is exactly INTRINSIC_MARK precedes this token, separated from it only by
-  // whitespace and comments
   marked: boolean;
 }
 
 export const INTRINSIC_MARK = "// @tsac-intrinsic";
 
-// Identifies a token by its kind and contents: the value of a string literal (so that the quotes do not
-// matter) and the source text of other tokens
 export function tokenKey(t: Token): string {
   return t.kind + " " + (t.kind === "str" ? t.value : t.text);
 }
 
-// Matched longest first
 const PUNCTS: string[] = [
   ">>>=",
   "...",
@@ -126,7 +115,6 @@ interface LexState {
   src: string;
   pos: number;
   diags: Diag[];
-  // Set by skipTrivia when it skips INTRINSIC_MARK
   marked: boolean;
 }
 
@@ -140,7 +128,6 @@ function peek(st: LexState, offset: number): number {
   return st.src.charCodeAt(i);
 }
 
-// Skips whitespace and comments. Returns true if a line terminator was skipped.
 function skipTrivia(st: LexState): boolean {
   let nl = false;
   while (st.pos < st.src.length) {
@@ -186,8 +173,6 @@ function isDigitOf(c: number, base: number): boolean {
   return c >= 48 && c < 48 + base;
 }
 
-// Reads digits of the base (2, 8, 10 or 16) allowing `_` separators and returns them with the separators
-// removed.
 function readDigits(st: LexState, base: number): string {
   let out = "";
   let prevSep = true;
@@ -230,7 +215,6 @@ function readNumber(st: LexState): number {
       digits = readDigits(st, 2);
       text = "0b" + digits;
     }
-    // When readDigits has reported a misplaced separator (0x_1), the literal is not reported again
     if (digits.length === 0 && st.diags.length === errorsBefore) {
       fail(st, start, "numeric literal has no digits");
       return 0;
@@ -240,7 +224,6 @@ function readNumber(st: LexState): number {
       fail(st, start, "numeric literals with a leading zero (legacy octal) are not allowed in strict mode");
       return 0;
     }
-    // ECMAScript DecimalIntegerLiteral: `0` is not followed by a NumericLiteralSeparator (tsc TS6188)
     if (c0 === 48 && c1 === 95) {
       fail(st, start + 1, "numeric separators are not allowed after a leading zero");
       return 0;
@@ -376,10 +359,9 @@ function readString(st: LexState): string {
         out.push(v);
       }
     } else if (e === 13) {
-      // Line continuation (CRLF counts as one line terminator)
       if (peek(st, 0) === 10) st.pos += 1;
+      // deno-lint-ignore no-empty
     } else if (e === 10 || e === 0x2028 || e === 0x2029) {
-      // Line continuation
     } else if (e < 0) {
       fail(st, start, "unterminated string literal");
       return "";
@@ -463,7 +445,6 @@ export function tokenize(src: string, diags: Diag[]): Token[] {
           break;
         }
       }
-      // In `a?.5:1`, `?.` is not optional chaining
       if (matched === "?." && isDigit(peek(st, 2))) matched = "?";
       if (matched.length === 0) {
         if (c > 127) fail(st, start, "non-ASCII characters are only allowed in strings and comments");

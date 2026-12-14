@@ -1,18 +1,3 @@
-// C emitter. Translates the typed IR into GNU C (statement expressions are used for temporaries).
-//
-// JavaScript evaluates operands left to right, while C leaves the order unspecified. When an operand
-// has a side effect and another operand is not a constant, all operands are first evaluated into
-// temporaries in source order.
-//
-// String literals become static TsString objects; equal literals share one object.
-// Array elements are stored unboxed: a number[] holds doubles, a string[] holds TsString pointers.
-// Values of union types are TsValue structs (a tag and a payload).
-// Each object layout becomes a C struct whose first member points to the layout's shape, a static
-// table of the property names (as numbers) and their offsets. The shape of the instances of a class
-// points to a static TsClass with the class's vtable; a method call goes through the vtable of the
-// receiver's class.
-// Maps are TsMap pointers; their keys are TsMapKey unions and their values TsValue structs.
-
 import { rangeOf } from "./opt/range.ts";
 import { exprsOfStmts } from "./opt/walk.ts";
 import { numberToString } from "./sys.ts";
@@ -45,39 +30,24 @@ import {
 } from "./tir.ts";
 
 interface EmitState {
-  // The integer ranges of variables and properties (see src/opt/range.ts)
   ranges: Map<string, IntRange>;
-  // The int32_t parameters of the function being emitted that its body does not assign, by C name. Their
-  // C parameters keep the doubles that the callers pass, which double arithmetic reads without a
-  // conversion from int32_t.
   fixedParams: Map<string, boolean>;
   out: string[];
   indent: number;
   nextTemp: number;
-  // String literal value -> C name of its static object
   strings: Map<string, string>;
   stringDecls: string[];
-  // Layout id -> number of its C struct and shape
   layouts: Map<string, number>;
-  // Layout id of a class's instances -> number of the class's TsClass and vtable
   classes: Map<string, number>;
   layoutDecls: string[];
-  // Property name -> number used in shapes
   propNames: Map<string, number>;
-  // The C functions of the arrow functions whose function values the emitted code creates, with their
-  // bodies, in the order they were reached; arrowsDone counts those already emitted
   arrows: { fn: FuncSym; body: TStmt[] }[];
   arrowsDone: number;
-  // While the body of an inline node is emitted: the C variable that receives the returned value (empty
-  // for a void body) and the label at the end of the body, to which a return statement jumps
   inlineRet: { v: string; label: string } | undefined;
-  // Declarations of the storage of the objects and function values that the C function being emitted
-  // keeps in its frame (see src/opt/escape.ts)
   slots: string[];
 }
 
 function cType(rep: Rep): string {
-  // A nullable pointer has the C type of its pointer representation
   if (isNullableRep(rep)) return cType(baseRep(rep));
   if (rep === "f64") return "double";
   if (rep === "bool") return "bool";
@@ -97,7 +67,6 @@ function hasPointers(rep: Rep): boolean {
   return b === "str" || b === "arr" || b === "obj" || b === "map" || b === "fn" || b === "val";
 }
 
-// Suffix of the runtime functions specialized for a representation (tsac_box_num etc.)
 function repName(rep: Rep): string {
   if (rep === "f64") return "num";
   if (rep === "bool") return "bool";
@@ -109,7 +78,6 @@ function repName(rep: Rep): string {
   return "val";
 }
 
-// Result of typeof for a value of a representation other than "val"
 function typeofRep(rep: Rep): string {
   if (rep === "f64") return "number";
   if (rep === "bool") return "boolean";
@@ -118,7 +86,6 @@ function typeofRep(rep: Rep): string {
   return "object";
 }
 
-// TsValue tags tested by `typeof v === name`; empty when no tsac value has that typeof
 function typeofTags(name: string): string[] {
   if (name === "undefined") return ["TSAC_TAG_UNDEFINED"];
   if (name === "number") return ["TSAC_TAG_NUMBER"];
@@ -129,13 +96,11 @@ function typeofTags(name: string): string[] {
   return [];
 }
 
-// Evaluates e for its side effects and yields the C expression `value`
 function after(st: EmitState, e: TExpr, value: string): string {
   if (!hasSideEffect(e)) return value;
   return "((void)" + expr(st, e) + ", " + value + ")";
 }
 
-// The TsValue tag of the values of a pointer representation
 function pointerTag(rep: Rep): string {
   if (rep === "str") return "TSAC_TAG_STRING";
   if (rep === "obj") return "TSAC_TAG_OBJECT";
@@ -144,8 +109,6 @@ function pointerTag(rep: Rep): string {
   return "TSAC_TAG_ARRAY";
 }
 
-// The C value code of representation `from` in representation `to`. The static type guarantees that
-// the value has a representation in `to` (see the unbox node).
 function convert(code: string, from: Rep, to: Rep): string {
   if (from === to) return code;
   if (to === "val") {
@@ -156,11 +119,9 @@ function convert(code: string, from: Rep, to: Rep): string {
     if (isNullableRep(to)) return "((" + cType(to) + ")tsac_unbox_nptr(" + code + "))";
     return code + ".u." + payload(to);
   }
-  // A pointer and a nullable pointer of the same kind have the same C type
   return code;
 }
 
-// Member of TsValue's payload union holding a value of the representation
 function payload(rep: Rep): string {
   if (rep === "f64") return "num";
   if (rep === "bool") return "boolean";
@@ -171,7 +132,6 @@ function payload(rep: Rep): string {
   return "arr";
 }
 
-// Comment text showing a string literal; characters other than printable ASCII are escaped.
 function literalComment(v: string): string {
   let out = '"';
   let i = 0;
@@ -185,9 +145,6 @@ function literalComment(v: string): string {
   return out + '"';
 }
 
-// A C string literal holding the UTF-8 encoding of v. Characters other than printable ASCII are
-// written as octal escapes; '?' is escaped so that no trigraph forms. A lone surrogate is encoded as
-// U+FFFD.
 function cString(v: string): string {
   let out = '"';
   let i = 0;
@@ -277,15 +234,10 @@ function propName(st: EmitState, name: string): number {
   return n;
 }
 
-// C member name of a property; the prefix keeps C keywords out
 function fieldName(name: string): string {
   return "p_" + name;
 }
 
-// Number of the C struct `TsObj_<n>` and the shape `tsac_shape_<n>` of a layout. The struct starts with
-// a member of type TsObject, or of the struct of the base class for a derived class. Code reads the
-// shape through TsObject and the properties of a base class through its struct, and C allows these
-// accesses to an object in a C variable (see src/opt/escape.ts) only when its type contains those types.
 function layoutNumber(st: EmitState, layout: Layout): number {
   const known = st.layouts.get(layout.id);
   if (known !== undefined) return known;
@@ -311,7 +263,6 @@ function layoutNumber(st: EmitState, layout: Layout): number {
     );
   }
   st.layoutDecls.push("typedef struct {" + members + " } " + struct + ";");
-  // A class without properties has an empty layout, and C has no empty arrays
   let fields = "NULL";
   if (entries.length > 0) {
     st.layoutDecls.push(
@@ -327,7 +278,6 @@ function layoutNumber(st: EmitState, layout: Layout): number {
   return n;
 }
 
-// Number of the TsClass `tsac_class_<n>` of a class and of its vtable `tsac_vtable_<n>`
 function classNumber(st: EmitState, cls: ClassDesc): number {
   const known = st.classes.get(cls.layout.id);
   if (known !== undefined) return known;
@@ -350,14 +300,12 @@ function classNumber(st: EmitState, cls: ClassDesc): number {
   return n;
 }
 
-// The member designator of property name in the struct of layout
 function fieldPath(layout: Layout, name: string): string {
   const base = layout.cls === undefined ? undefined : layout.cls.base;
   if (base !== undefined && hasField(base.layout, name)) return "base." + fieldPath(base.layout, name);
   return fieldName(name);
 }
 
-// The layout of the class among cls and its base classes that declares property name
 function declaringLayout(cls: ClassDesc, name: string): Layout {
   let c = cls;
   let base = c.base;
@@ -375,7 +323,6 @@ function hasField(layout: Layout, name: string): boolean {
   return false;
 }
 
-// Whether objects of the layout hold a pointer that the garbage collector must scan
 function layoutHasPointers(layout: Layout): boolean {
   for (const f of layout.fields) {
     if (hasPointers(f.rep)) return true;
@@ -383,17 +330,11 @@ function layoutHasPointers(layout: Layout): boolean {
   return false;
 }
 
-// Address of property `name` of the object in the C variable obj, whose static type has the given
-// layout: direct when the object has that layout or the layout is a class's, otherwise looked up in
-// the object's shape. Without a layout (a union of object types) the property is always looked up.
 function fieldAddr(st: EmitState, obj: string, layout: Layout | undefined, name: string, rep: Rep): string {
   const ct = cType(rep);
   const lookup = "(" + ct + "*)((char*)" + obj + " + tsac_shape_offset(" + obj + "->shape, " +
     propName(st, name) + "))";
   if (layout === undefined) return lookup;
-  // An object of a class type is an instance of the class or of a derived class, whose layout starts
-  // with the fields of the class. Every access to a property goes through the struct of the class that
-  // declares it, so that the C compiler sees one type for all accesses to it.
   const cls = layout.cls;
   if (cls !== undefined) {
     return "&((TsObj_" + layoutNumber(st, declaringLayout(cls, name)) + "*)" + obj + ")->" + fieldName(name);
@@ -403,19 +344,14 @@ function fieldAddr(st: EmitState, obj: string, layout: Layout | undefined, name:
     fieldName(name) + " : " + lookup + ")";
 }
 
-// The C lvalue of a variable. The C variable of a cell variable points to its cell.
 function varRef(sym: VarSym): string {
   return sym.cell ? "(*" + sym.cname + ")" : sym.cname;
 }
 
-// Whether the C variable of sym is an int32_t, which holds a number that is an integer in its range (see
-// src/opt/range.ts). Reads that need a double convert it.
 function isIntVar(st: EmitState, sym: VarSym): boolean {
   return !sym.cell && !sym.global && st.ranges.has(sym.cname);
 }
 
-// A C statement that declares sym with the value of init, or with zero when init is undefined (sym is
-// then not read before it is assigned)
 function declareExpr(st: EmitState, sym: VarSym, init: TExpr | undefined): string {
   if (isIntVar(st, sym)) {
     return "int32_t " + sym.cname + " = " + (init === undefined ? "0" : intExpr(st, init)) + ";";
@@ -423,8 +359,6 @@ function declareExpr(st: EmitState, sym: VarSym, init: TExpr | undefined): strin
   return declare(sym, init === undefined ? zeroValue(repOfType(sym.declared)) : expr(st, init));
 }
 
-// The operators whose C int32_t operation gives the number that JavaScript computes when the operands
-// and the result are int32_t integers
 function isIntOp(op: string): boolean {
   return op === "+" || op === "-" || op === "*" || op === "%" || op === "&" || op === "|" || op === "^";
 }
@@ -434,8 +368,6 @@ function intLiteral(v: number): string {
   return v < 0 ? "(" + v + ")" : "" + v;
 }
 
-// e as a C int32_t expression; e is a number expression whose value is an int32_t integer, which its
-// range or the context guarantees
 function intExpr(st: EmitState, e: TExpr): string {
   if (e.k === "num" && rangeOf(st.ranges, e) !== undefined) return intLiteral(e.v);
   if (e.k === "var" && isIntVar(st, e.sym)) return e.sym.cname;
@@ -445,13 +377,10 @@ function intExpr(st: EmitState, e: TExpr): string {
   return "((int32_t)" + expr(st, e) + ")";
 }
 
-// ToInt32 of the number expression e as a C int32_t expression
 function int32Of(st: EmitState, e: TExpr): string {
   return rangeOf(st.ranges, e) !== undefined ? intExpr(st, e) : "tsac_to_int32(" + expr(st, e) + ")";
 }
 
-// `l op r` on int32_t operands, evaluated in order. For an arithmetic operator both operands have
-// ranges; a bitwise operator converts an operand without a range with ToInt32.
 function intBinary(st: EmitState, op: string, l: TExpr, r: TExpr): string {
   const a = int32Of(st, l);
   const b = int32Of(st, r);
@@ -464,12 +393,10 @@ function intBinary(st: EmitState, op: string, l: TExpr, r: TExpr): string {
     "; })";
 }
 
-// The C type of a variable that holds the value of sym, or the pointer to its cell
 function varCType(sym: VarSym): string {
   return cType(repOfType(sym.declared)) + (sym.cell ? "*" : "");
 }
 
-// A C statement that declares sym with the value init, allocating its cell for a cell variable
 function declare(sym: VarSym, init: string): string {
   if (sym.global) return sym.cname + " = " + init + ";";
   const rep = repOfType(sym.declared);
@@ -478,8 +405,6 @@ function declare(sym: VarSym, init: string): string {
     (hasPointers(rep) ? "true" : "false") + "); *" + sym.cname + " = " + init + ";";
 }
 
-// An assignment target as a C lvalue. For a property, `pre` declares temporaries that evaluate the
-// object and compute the property's address; it must run before the assigned value is evaluated.
 function lvalue(st: EmitState, lv: LValue): { pre: string; ref: string } {
   if (lv.k === "var") return { pre: "", ref: varRef(lv.sym) };
   if (lv.k !== "prop") throw new Error("an element or a length is not a C lvalue");
@@ -500,10 +425,6 @@ function isConstant(e: TExpr): boolean {
   return e.k === "num" || e.k === "bool" || e.k === "str" || e.k === "undef" || e.k === "null";
 }
 
-// Evaluates operands in order. Returns C declarations of temporaries and the operand expressions
-// to use afterwards. Temporaries are needed when an operand has a side effect and another operand
-// is not a constant: the other operand could observe the effect (`(x = 1) + x`) or have an effect
-// of its own.
 function sequence(st: EmitState, operands: TExpr[]): { decls: string; vals: string[] } {
   let effects = 0;
   let nonConstant = 0;
@@ -526,12 +447,10 @@ function sequence(st: EmitState, operands: TExpr[]): { decls: string; vals: stri
   return { decls: decls, vals: vals };
 }
 
-// The instance of a class that e converts to a string, if e is such a conversion
 function objectConversion(e: TExpr): TExpr | undefined {
   return e.k === "tostr" && repOf(e.e) === "obj" ? e.e : undefined;
 }
 
-// The C expression e preceded by the C declarations and statements decls
 function withDecls(decls: string, e: string): string {
   if (decls.length === 0) return e;
   return "({ " + decls + e + "; })";
@@ -541,7 +460,6 @@ function elemRef(arr: string, elem: Rep, index: string): string {
   return "TSAC_ARR_DATA(" + arr + ", " + cType(elem) + ")[" + index + "]";
 }
 
-// The element of arr at index in representation elemValueRep(elem); a hole reads as undefined
 function elemRead(arr: string, elem: Rep, index: string): string {
   const read = elemRef(arr, elem, index);
   if (elem === "val") return "tsac_unhole(" + read + ")";
@@ -549,21 +467,16 @@ function elemRead(arr: string, elem: Rep, index: string): string {
   return elemLoaded(elem, read);
 }
 
-// The element of arr at k in representation orUndefinedRep(elem), or undefined when k is negative
 function elemOrUndefined(arr: string, elem: Rep, k: string): string {
   const rep = orUndefinedRep(elem);
   const undef = rep === "val" ? "TSAC_UNDEFINED" : "NULL";
   return k + " < 0 ? " + undef + " : " + convert(elemRead(arr, elem, k), elemValueRep(elem), rep);
 }
 
-// The C value that stores value, in representation elemValueRep(elem), as an element of representation
-// elem
 function elemStored(elem: Rep, value: string): string {
   return elem === "nbool" || elem === "nf64" ? "tsac_" + elem + "_from_val(" + value + ")" : value;
 }
 
-// " || " and a C condition that tells whether the element ref of representation elem is a hole, or "" for
-// representations that have no holes
 function holeTest(ref: string, elem: Rep): string {
   if (elem === "val") return " || " + ref + ".tag == TSAC_TAG_HOLE";
   if (elem === "nbool") return " || " + ref + " == TSAC_NBOOL_HOLE";
@@ -571,24 +484,18 @@ function holeTest(ref: string, elem: Rep): string {
   return isNullableRep(elem) ? " || " + ref + " == TSAC_HOLE_PTR" : "";
 }
 
-// The value of the element read, which has the C type of the element representation elem (a nullable
-// pointer as void *), in representation elemValueRep(elem)
 function elemLoaded(elem: Rep, read: string): string {
   if (elem === "nbool" || elem === "nf64") return "tsac_" + elem + "_to_val(" + read + ")";
   return isNullableRep(elem) ? "(" + cType(elem) + ")" + read : read;
 }
 
-// Suffix of the runtime functions that read and write elements of representation elem (tsac_arr_get
-// etc.), for an element type that includes undefined
 function elemAccessSuffix(elem: Rep): string {
   if (elem === "nbool" || elem === "nf64") return "_" + elem;
   return isNullableRep(elem) ? "_ptr" : "";
 }
 
-// A new object of the layout, with its properties uninitialized
 function objNew(st: EmitState, layout: Layout, stack: boolean): string {
   const n = layoutNumber(st, layout);
-  // The compound literal sets the properties to zero, as the garbage collector does for new memory
   if (stack) {
     const v = slot(st, "TsObj_" + n);
     return "(" + v + " = (TsObj_" + n + "){&tsac_shape_" + n + "}, (TsObject*)&" + v + ")";
@@ -597,14 +504,12 @@ function objNew(st: EmitState, layout: Layout, stack: boolean): string {
     (layoutHasPointers(layout) ? "true" : "false") + ")";
 }
 
-// A new variable in the frame of the C function being emitted
 function slot(st: EmitState, ctype: string): string {
   const v = temp(st);
   st.slots.push(ctype + " " + v + ";");
   return v;
 }
 
-// `target op= value`, or `target += value` on strings when op is undefined
 function compoundAssign(st: EmitState, target: LValue, op: ArithOp | undefined, value: TExpr): string {
   const lv = lvalue(st, target);
   if (!hasSideEffect(value)) {
@@ -671,12 +576,10 @@ function mapFnName(fn: MapFn): string {
   }
 }
 
-// A key in the representation of the key type as a TsMapKey
 function mapKey(stringKeys: boolean, key: string): string {
   return "(TsMapKey){." + (stringKeys ? "str" : "num") + " = " + key + "}";
 }
 
-// The value of a map entry (a TsValue) in the representation rep
 function entryValue(entry: string, rep: Rep): string {
   return convert(entry + "->value", "val", rep);
 }
@@ -699,11 +602,6 @@ function arrFnName(fn: ArrFn, elem: Rep): string {
   return "tsac_arr_pop";
 }
 
-// C's floor, sqrt and fabs give the results that ECMAScript specifies. ECMAScript leaves the precision of
-// sin and cos to the implementation, so their results may differ from V8's in the last bit; C's sin
-// and cos are used. C's round, fmax and fmin differ
-// from Math.round, Math.max and Math.min for halves, NaN and signed zeros, so the runtime implements
-// these three.
 function mathCall(fn: MathFn, args: string[]): string {
   if (fn === "max" || fn === "min") {
     if (args.length === 0) return fn === "max" ? "(-INFINITY)" : "INFINITY";
@@ -717,7 +615,6 @@ function mathCall(fn: MathFn, args: string[]): string {
   return fn + "(" + arg + ")";
 }
 
-// Whether the tagged value in the C variable v is a truthy value of the kind (see truthyKinds)
 function truthyKindTest(kind: string, v: string): string {
   if (kind === "bool") return "(" + v + ".tag == TSAC_TAG_BOOLEAN && " + v + ".u.boolean)";
   if (kind === "num") {
@@ -731,11 +628,8 @@ function truthyKindTest(kind: string, v: string): string {
   return "(" + v + ".tag == TSAC_TAG_FUNCTION)";
 }
 
-// ToBoolean of the C variable v of representation rep, as a C condition. kinds limits the tags of a
-// tagged value (see truthyKinds).
 function truthyTest(rep: Rep, v: string, kinds: string[] | undefined): string {
   if (rep === "bool") return v;
-  // NaN fails v == v
   if (rep === "f64") return "(" + v + " == " + v + " && " + v + " != 0)";
   if (rep === "str") return "(" + v + "->len != 0)";
   if (rep === "val") {
@@ -755,9 +649,6 @@ function arith(op: string, l: string, r: string): string {
   if (op === "&" || op === "|" || op === "^") {
     return "((double)(tsac_to_int32(" + l + ") " + op + " tsac_to_int32(" + r + ")))";
   }
-  // The shift count is the right operand modulo 32. A left shift is done on uint32_t, where C defines
-  // the bits shifted out; converting the result to int32_t keeps the low 32 bits (GCC defines the
-  // conversion of an out-of-range value, and >> on a negative int32_t, as two's complement).
   const count = "(tsac_to_uint32(" + r + ") & 31)";
   if (op === "<<") return "((double)(int32_t)((uint32_t)tsac_to_int32(" + l + ") << " + count + "))";
   if (op === ">>") return "((double)(tsac_to_int32(" + l + ") >> " + count + "))";
@@ -785,7 +676,6 @@ function expr(st: EmitState, e: TExpr): string {
       if (target.k === "var" && isIntVar(st, target.sym)) {
         const v = target.sym.cname;
         if (!hasSideEffect(e.value)) return "((double)(" + v + " = " + intExpr(st, e.value) + "))";
-        // The value is evaluated before the store, which must not be unsequenced with a store inside it
         const t = temp(st);
         return "({ int32_t " + t + " = " + intExpr(st, e.value) + "; " + v + " = " + t + "; (double)" + t +
           "; })";
@@ -806,8 +696,6 @@ function expr(st: EmitState, e: TExpr): string {
           const stored = elemStored(elem, v);
           const set = "tsac_arr_set" + elemAccessSuffix(elem);
           if (intIndex) {
-            // An int32_t index names an element exactly when it is below the length as a uint32_t; a negative
-            // index becomes at least 2^31, which is above any length
             code += "if ((uint32_t)" + i + " < " + a + "->len) " + elemRef(a, elem, i) + " = " + stored +
               "; else " +
               set + "_slow(" + a + ", (double)" + i + ", " + stored + tag + "); ";
@@ -819,8 +707,6 @@ function expr(st: EmitState, e: TExpr): string {
         }
         return code + v + "; })";
       }
-      // The value is evaluated before the store; a store inside the value must not be unsequenced
-      // with the outer store (`x = (x = 5) + 1`)
       const lv = lvalue(st, target);
       if (!hasSideEffect(e.value)) return withDecls(lv.pre, "(" + lv.ref + " = " + expr(st, e.value) + ")");
       const t = temp(st);
@@ -870,7 +756,6 @@ function expr(st: EmitState, e: TExpr): string {
         return withDecls(s.decls, "(tsac_str_compare(" + l + ", " + r + ") " + e.op + " 0)");
       }
       if (e.rep === "nstr") {
-        // Equal when both are the same pointer (undefined, null or a string) or strings with equal contents
         const a = temp(st);
         const b = temp(st);
         const strs = "TSAC_IS_PTR(" + a + ") && TSAC_IS_PTR(" + b + ")";
@@ -897,7 +782,6 @@ function expr(st: EmitState, e: TExpr): string {
       if (isNullableRep(rep)) {
         return "(" + expr(st, e.e) + " == " + (e.k === "isundef" ? "NULL" : "TSAC_NULL_PTR") + ")";
       }
-      // A value of another representation is neither undefined nor null
       return after(st, e.e, "false");
     }
     case "box":
@@ -913,7 +797,6 @@ function expr(st: EmitState, e: TExpr): string {
     case "seq":
       return after(st, e.first, expr(st, e.then));
     case "logical": {
-      // The right operand is evaluated only when the left one does not decide the value
       const t = temp(st);
       const test = truthyTest(e.rep, t, e.kinds);
       const r = expr(st, e.r);
@@ -929,7 +812,6 @@ function expr(st: EmitState, e: TExpr): string {
       return "({ " + cType(rep) + " " + t + " = " + expr(st, e.l) + "; " + nullish + " ? " + expr(st, e.r) +
         " : " + convert(t, rep, e.rep) + "; })";
     }
-    // A nullable pointer is converted to a string, and its typeof is taken, as a tagged value
     case "tostr": {
       const rep = repOf(e.e);
       if (isNullableRep(rep)) return "tsac_str_from_val(" + convert(expr(st, e.e), rep, "val") + ")";
@@ -989,7 +871,6 @@ function expr(st: EmitState, e: TExpr): string {
         const s = sequence(st, [e.l, e.r]);
         return withDecls(s.decls, "tsac_str_concat(" + (s.vals[0] ?? "") + ", " + (s.vals[1] ?? "") + ")");
       }
-      // JavaScript evaluates both operands before it converts them, and converts the left one first
       const s = sequence(st, [lo === undefined ? e.l : lo, ro === undefined ? e.r : ro]);
       const a = temp(st);
       const b = temp(st);
@@ -1020,7 +901,6 @@ function expr(st: EmitState, e: TExpr): string {
       return withDecls(s.decls, mapFnName(e.fn) + "(" + args.join(", ") + ")");
     }
     case "arrlit": {
-      // Elements are stored by separate statements, so they are evaluated in order
       const t = temp(st);
       let code = "({ TsArray* " + t + " = tsac_arr_new(" + e.elems.length + ", sizeof(" + cType(e.elem) +
         "), " + (hasPointers(e.elem) ? "true" : "false") + ", " + cString(e.elemType) + "); ";
@@ -1035,14 +915,11 @@ function expr(st: EmitState, e: TExpr): string {
       return "tsac_arr_new_holes(" + expr(st, e.len) + ", sizeof(" + cType(e.elem) + "), " +
         (hasPointers(e.elem) ? "true" : "false") + ", " + cString(e.elemType) + ")";
     case "index": {
-      // The array is stored in a temporary so that it is evaluated once and before the index
       const arr = temp(st);
       let decl = "TsArray* " + arr + " = " + expr(st, e.arr) + "; ";
       const holey = e.elem === "val" || e.elem === "nbool" || e.elem === "nf64" || isNullableRep(e.elem);
       const ir = rangeOf(st.ranges, e.index);
       if (ir !== undefined && (holey || !e.checked)) {
-        // An int32_t index names an element exactly when it is below the length as a uint32_t; a negative
-        // index becomes at least 2^31, which is above any length
         const k = temp(st);
         decl += "int32_t " + k + " = " + intExpr(st, e.index) + "; ";
         const inside = "(uint32_t)" + k + " < " + arr + "->len";
@@ -1060,7 +937,6 @@ function expr(st: EmitState, e: TExpr): string {
         const slow = "tsac_arr_get" + elemAccessSuffix(e.elem) + "_slow(" + arr + ", (double)" + k + ")";
         return "({ " + decl + elemLoaded(e.elem, "(" + inside + " ? " + fast + " : " + slow + ")") + "; })";
       }
-      // An array whose element type includes undefined can have holes and properties that are not elements
       if (holey) {
         const read = "tsac_arr_get" + elemAccessSuffix(e.elem) + "(" + arr + ", " + expr(st, e.index) + ")";
         return "({ " + decl + elemLoaded(e.elem, read) + "; })";
@@ -1074,7 +950,6 @@ function expr(st: EmitState, e: TExpr): string {
         elemOrUndefined(arr, e.elem, k) + "; })";
     }
     case "objlit": {
-      // The values are evaluated in source order before the object is allocated
       const n = layoutNumber(st, e.layout);
       let code = "({ ";
       const vals: string[] = [];
@@ -1094,8 +969,6 @@ function expr(st: EmitState, e: TExpr): string {
       return code + "(TsObject*)" + o + "; })";
     }
     case "new": {
-      // The properties stay uninitialized until the constructor assigns them; the checker rejects a read
-      // before the assignment
       const s = sequence(st, e.args);
       const o = temp(st);
       let code = "({ " + s.decls + "TsObject* " + o + " = " + objNew(st, e.layout, e.stack) + "; ";
@@ -1105,8 +978,6 @@ function expr(st: EmitState, e: TExpr): string {
     }
     case "prop": {
       const o = temp(st);
-      // The members of a union of object types can store a property of a tagged type as a tagged value
-      // or as a nullable pointer (see the checker's propertyOf)
       if (e.layout === undefined && e.rep === "val") {
         return "({ TsObject* " + o + " = " + expr(st, e.obj) + "; tsac_shape_read_val(" + o + ", " +
           propName(st, e.name) + "); })";
@@ -1122,8 +993,6 @@ function expr(st: EmitState, e: TExpr): string {
     case "arrfn": {
       const recv = e.args[0];
       if (e.fn === "pop" && recv !== undefined) {
-        // tsac_arr_pop returns the position of the removed element, which stays in the data until a
-        // push overwrites it
         const arr = temp(st);
         const k = temp(st);
         return "({ TsArray* " + arr + " = " + expr(st, recv) + "; int64_t " + k + " = tsac_arr_pop(" + arr +
@@ -1148,7 +1017,6 @@ function expr(st: EmitState, e: TExpr): string {
       if (slot === undefined || recv === undefined) {
         throw new Error("a method call without a slot or a receiver");
       }
-      // The receiver is evaluated once, before the arguments
       const r = temp(st);
       const s = sequence(st, e.args.slice(1));
       const types: string[] = [];
@@ -1157,7 +1025,6 @@ function expr(st: EmitState, e: TExpr): string {
       for (const p of slot.root.params) {
         const rep = repOfType(p.declared);
         types.push(cType(rep));
-        // The method that runs declares fewer parameters than root and ignores the others
         if (i >= vals.length) vals.push(zeroValue(rep));
         i += 1;
       }
@@ -1175,7 +1042,6 @@ function expr(st: EmitState, e: TExpr): string {
     case "closure":
       return closure(st, e.fn, e.caps, e.body, e.stack);
     case "fcall": {
-      // The function value is evaluated once, before the arguments
       const f = temp(st);
       const s = sequence(st, e.args);
       return "({ TsFunc* " + f + " = " + expr(st, e.f) + "; " + s.decls + "((" + fnPointerType(e.type) + ")" +
@@ -1191,7 +1057,6 @@ function expr(st: EmitState, e: TExpr): string {
         ? ""
         : convert(elemRead(a, e.elem, k), elemValueRep(e.elem), repOfType(value.type));
       const args = [f, elem, "(double)" + k, a].slice(0, e.type.params.length + 1);
-      // A hole is not an element, and the callback is not called for it
       const hole = holeTest(elemRef(a, e.elem, k), e.elem);
       return "({ TsArray* " + a + " = " + expr(st, e.arr) + "; TsFunc* " + f + " = " + expr(st, e.f) +
         "; uint32_t " + n + " = " + a + "->len; for (uint32_t " + k + " = 0; " + k + " < " + n + "; " + k +
@@ -1201,7 +1066,6 @@ function expr(st: EmitState, e: TExpr): string {
     case "inline":
       return inlineBody(st, e.params, e.args, e.body, e.rep);
     case "log": {
-      // All arguments are evaluated before anything is printed
       let code = "({ ";
       const vals: string[] = [];
       for (const a of e.args) {
@@ -1224,20 +1088,16 @@ function expr(st: EmitState, e: TExpr): string {
   }
 }
 
-// The C type of a pointer to the C function of a value of the function type
 function fnPointerType(type: FnMember): string {
   const params = ["TsFunc*"];
   for (const p of type.params) params.push(cType(repOfType(p.type)));
   return cType(repOfType(type.ret)) + " (*)(" + params.join(", ") + ")";
 }
 
-// C struct holding the function pointer and the captured values of the function values of fn
 function envStruct(fn: FuncSym): string {
   return "TsEnv_" + fn.cname;
 }
 
-// A new function value of the arrow function whose C function is fn. A function without captured values
-// has one static function value.
 function closure(st: EmitState, fn: FuncSym, caps: TExpr[], body: TStmt[], stack: boolean): string {
   const env = fn.env ?? [];
   let known = false;
@@ -1281,8 +1141,6 @@ function closure(st: EmitState, fn: FuncSym, caps: TExpr[], body: TStmt[], stack
   return code + "&" + t + "->base; })";
 }
 
-// A statement expression that declares the parameters, runs the body and gives the returned value. The
-// statements of the body are emitted into a separate list of lines, which the expression then contains.
 function inlineBody(st: EmitState, params: VarSym[], args: TExpr[], body: TStmt[], rep: Rep): string {
   let code = "({ ";
   for (let i = 0; i < params.length; i++) {
@@ -1340,7 +1198,6 @@ function stmt(st: EmitState, s: TStmt): void {
       line(st, "}");
       return;
     case "dowhile":
-      // C's continue in a do statement also goes to the condition
       line(st, "do {");
       block(st, s.body);
       line(st, "} while (" + expr(st, s.cond) + ");");
@@ -1361,7 +1218,6 @@ function stmt(st: EmitState, s: TStmt): void {
     case "forof": {
       const arr = temp(st);
       const index = temp(st);
-      // The loop variable has the element type of the array
       const elem = elemRepOfType(s.sym.declared);
       line(st, "{");
       st.indent += 1;
@@ -1442,9 +1298,6 @@ function stmt(st: EmitState, s: TStmt): void {
   }
 }
 
-// The number of the clause that control enters is computed first, so that the case expressions are
-// compared in clause order whatever the position of the default clause; a C switch on that number
-// keeps the fallthrough and break behavior. With no matching clause the number is -1.
 function switchStmt(st: EmitState, s: TStmt & { k: "switch" }): void {
   const sel = temp(st);
   let dflt = -1;
@@ -1465,7 +1318,6 @@ function switchStmt(st: EmitState, s: TStmt & { k: "switch" }): void {
   line(st, "switch (" + sel + ") {");
   if (s.exhaustive) line(st, "default: tsac_unreachable();");
   for (let i = 0; i < s.bodies.length; i++) {
-    // The braces give every label a statement, also when the body is empty
     line(st, "case " + i + ": {");
     block(st, s.bodies[i] ?? []);
     line(st, "}");
@@ -1489,8 +1341,6 @@ function intrinsicBody(st: EmitState, fn: FuncSym, code: TIntrinsic): void {
       line(st, "return " + stringLiteral(st, code.value) + ";");
       break;
     case "command": {
-      // The checker has verified that the layout has the properties code: number, stdout: string and
-      // stderr: string
       const n = layoutNumber(st, code.layout);
       const struct = "TsObj_" + n;
       line(st, "TsCommandOutput r = tsac_sys_run_command(" + params.join(", ") + ");");
@@ -1505,8 +1355,6 @@ function intrinsicBody(st: EmitState, fn: FuncSym, code: TIntrinsic): void {
   st.indent -= 1;
 }
 
-// A C value of the representation, passed for a parameter that the called function ignores and stored in
-// a variable declared without an initializer, which is not read before it is assigned
 function zeroValue(rep: Rep): string {
   if (rep === "f64") return "0";
   if (rep === "bool") return "false";
@@ -1514,15 +1362,10 @@ function zeroValue(rep: Rep): string {
   return "NULL";
 }
 
-// The C parameter that passes the value of p. The value of a cell variable is stored in its cell, and
-// the value of an int32_t variable is converted from the double that callers pass, so that the C
-// parameter types follow the declared types of the parameters, as the vtable slots require.
 function paramName(st: EmitState, p: VarSym): string {
   return p.cell || isIntVar(st, p) ? "arg_" + p.cname : p.cname;
 }
 
-// Declares the cells of the parameters of fn that are cell variables and the int32_t variables of the
-// parameters that hold only int32_t integers
 function paramCells(st: EmitState, fn: FuncSym): void {
   for (const p of fn.params) {
     if (p.cell) line(st, declare(p, paramName(st, p)));
@@ -1545,10 +1388,8 @@ function fixedParams(st: EmitState, fn: FuncSym, body: TStmt[]): Map<string, boo
 
 function signature(st: EmitState, fn: FuncSym): string {
   const params: string[] = [];
-  // The C function of an arrow function takes the function value, which holds the captured values
   if (fn.env !== undefined) params.push("TsFunc* self");
   for (const p of fn.params) params.push(cType(repOfType(p.declared)) + " " + paramName(st, p));
-  // A method takes the parameters of the method that added its vtable slot
   const slot = fn.vslot;
   if (slot !== undefined) {
     for (let i = fn.params.length; i < slot.root.params.length; i++) {
@@ -1560,8 +1401,6 @@ function signature(st: EmitState, fn: FuncSym): string {
     (params.length === 0 ? "void" : params.join(", ")) + ")";
 }
 
-// The body of a C function is emitted into a separate list of lines, which endFrame appends after the
-// opening line, so that the opening line can declare the frame variables that the body uses
 function beginFrame(st: EmitState): string[] {
   const outer = st.out;
   st.out = [];
@@ -1594,7 +1433,6 @@ export function emitC(prog: TProgram): string {
     ranges: prog.ranges,
     fixedParams: new Map(),
   };
-  // The garbage collector scans global variables, so the values they hold stay alive
   for (const g of prog.globals) line(st, "static " + cType(repOfType(g.declared)) + " " + g.cname + ";");
   for (const f of prog.funcs) {
     line(st, "");
@@ -1617,7 +1455,6 @@ export function emitC(prog: TProgram): string {
   block(st, prog.main);
   endFrame(st, mainOuter, "void tsac_main(void)");
   line(st, "}");
-  // Emitting the body of an arrow function can reach further arrow functions
   while (st.arrowsDone < st.arrows.length) {
     const a = st.arrows[st.arrowsDone];
     st.arrowsDone += 1;
@@ -1636,7 +1473,6 @@ export function emitC(prog: TProgram): string {
     endFrame(st, arrowOuter, signature(st, a.fn));
     line(st, "}");
   }
-  // String literals are collected while the code is emitted, so the header is assembled last
   let header = '// Generated by tsac\n#include "tsac.h"\n\n';
   for (const d of st.stringDecls) header += d + "\n";
   if (st.stringDecls.length > 0) header += "\n";
@@ -1645,7 +1481,6 @@ export function emitC(prog: TProgram): string {
     for (const [name, n] of st.propNames) names.push(n + " " + name);
     header += "// Property names in shapes: " + names.join(", ") + "\n";
   }
-  // The vtables in the layout declarations refer to the functions
   for (const f of prog.funcs) header += signature(st, f.sym) + ";\n";
   for (const a of st.arrows) header += signature(st, a.fn) + ";\n";
   if (prog.funcs.length + st.arrows.length > 0) header += "\n";

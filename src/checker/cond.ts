@@ -1,5 +1,3 @@
-// Conditions: equality, typeof comparisons, `&&`, `||`, `!` and `??`, and the narrowings they produce.
-
 import { Expr } from "../ast.ts";
 import { baseRep, CmpOp, hasSideEffect, isNullableRep, Rep, repOfType, TExpr, truthyKinds } from "../tir.ts";
 import {
@@ -95,7 +93,6 @@ function assignsTo(e: Expr, name: string): boolean {
       return assignsTo(e.expr, name);
     case "Cond":
       return assignsTo(e.cond, name) || assignsTo(e.then, name) || assignsTo(e.else, name);
-    // Creating an arrow function does not run its body
     case "Arrow":
       return false;
   }
@@ -114,15 +111,12 @@ export function condAsValue(cx: Cx, e: Expr, env: Env): Checked {
   return { e: c.e, ty: c.ty, rep: c.rep };
 }
 
-// Checks an expression as a condition and continues with the join of both outcomes
 export function condValue(cx: Cx, e: Expr, env: Env): CondResult {
   const c = checkCond(cx, e, env);
   assignEnv(env, joinEnvs([c.t, c.f]));
   return c;
 }
 
-// Operand of `typeof x === "name"` or `"name" === typeof x` as tsc recognizes it for narrowing
-// (parentheses are allowed around both sides)
 function typeofComparison(e: Expr & { kind: "Binary" }): { operand: Expr; name: string } | undefined {
   const l = unparen(e.left);
   const r = unparen(e.right);
@@ -139,8 +133,6 @@ function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResu
   const l = checkExpr(cx, e.left, env, false);
   const mark = cx.invalidations;
   const r = checkExpr(cx, e.right, env, false);
-  // The left operand is read before the right one is evaluated: if that evaluation can change a
-  // property, the comparison need not describe the property's value afterwards
   const leftSettled = cx.invalidations === mark;
   const tc = typeofComparison(e);
   if (tc !== undefined) return checkTypeofEquality(cx, e, env, l, r, tc.operand, tc.name);
@@ -216,8 +208,6 @@ function checkTypeofEquality(
   return { e: isEq ? test : { k: "not", e: test }, ty: BOOLEAN, rep: "bool", t: t, f: f, n: n };
 }
 
-// "undef" or "null" when r has no side effect and its type has the single member undefined or null, so
-// that its value is that constant
 function nullishConstant(r: Checked): string | undefined {
   const m = r.ty[0];
   if (r.ty.length !== 1 || m === undefined || hasSideEffect(r.e)) return undefined;
@@ -232,7 +222,6 @@ export function equalityExpr(op: CmpOp, l: Checked, r: Checked): TExpr {
   else if (rc === "null" || lc === "null") test = { k: "isnull", e: rc === "null" ? l.e : r.e };
   if (test === undefined) {
     if (l.rep === r.rep) return { k: "cmp", op: op, l: l.e, r: r.e, rep: l.rep };
-    // A pointer and a nullable pointer of the same kind are compared without conversion
     if (baseRep(l.rep) === baseRep(r.rep) && (isNullableRep(l.rep) || isNullableRep(r.rep))) {
       return { k: "cmp", op: op, l: l.e, r: r.e, rep: isNullableRep(l.rep) ? l.rep : r.rep };
     }
@@ -241,8 +230,6 @@ export function equalityExpr(op: CmpOp, l: Checked, r: Checked): TExpr {
   return op === "===" ? test : { k: "not", e: test };
 }
 
-// Error tsc reports for `??` from the syntax of the left operand alone: TS2869 when the left
-// operand can never be nullish, TS2871 when it is always nullish (getSyntacticNullishnessSemantics)
 function nullishSyntaxError(e: Expr): string | undefined {
   let u = e;
   while (u.kind === "Paren" || u.kind === "As") u = u.expr;
@@ -259,11 +246,9 @@ function nullishSyntaxError(e: Expr): string | undefined {
       if (u.op === "??" || u.op === "||" || u.op === "&&") return undefined;
       break;
     case "Assign":
-      // The value of an assignment is its right operand
       if (u.op === "=") return nullishSyntaxError(u.value);
       break;
     case "Cond": {
-      // The value is one of the branches: an error applies only when it applies to both
       const err = nullishSyntaxError(u.then);
       return err === nullishSyntaxError(u.else) ? err : undefined;
     }
@@ -273,14 +258,10 @@ function nullishSyntaxError(e: Expr): string | undefined {
 
 interface CoalesceParts {
   l: Checked;
-  // Environment after the left operand when it is neither undefined nor null
   nonNull: Env;
-  // Environment after the left operand when it is undefined or null (the right operand is evaluated in it)
   nullish: Env;
 }
 
-// Left operand of `l ?? r`. tsc narrows the left operand to undefined or null while checking the right
-// operand, and to its other members on the path that skips the right operand.
 function coalesceLeft(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CoalesceParts {
   const err = nullishSyntaxError(e.left);
   if (err !== undefined) report(cx, e.left.pos, err);
@@ -311,18 +292,12 @@ export function checkCoalesce(
   expected: Type | undefined,
 ): Checked {
   const p = coalesceLeft(cx, e, env);
-  // As in tsc, the contextual type of the right operand is that of the whole expression or else the
-  // type of the left operand
   const ctx = expected === undefined ? removeNullish(p.l.ty) : expected;
   const r = checkValue(cx, e.right, p.nullish, ctx);
   assignEnv(env, joinEnvs([p.nonNull, p.nullish]));
   return coalesceResult(p.l, r);
 }
 
-// `cond ? then : else`. As in tsc, each branch is checked with the narrowing of its outcome of the
-// condition and with the contextual type of the whole expression, and the type is the union of the
-// types of the branches. tsc does not narrow by the branches when the whole expression is a condition
-// (narrowType has no case for a conditional expression), so checkCond checks it as a value.
 export function checkConditional(
   cx: Cx,
   e: Expr & { kind: "Cond" },
@@ -342,8 +317,6 @@ export function checkConditional(
   };
 }
 
-// `l ?? r` as a condition: the right operand is checked as a condition, and the path that skips it
-// reaches both branches without narrowing. tsc does not inline `??` through aliases.
 function checkCoalesceCond(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResult {
   const p = coalesceLeft(cx, e, env);
   const b = checkCond(cx, e.right, p.nullish);
@@ -358,8 +331,6 @@ function checkCoalesceCond(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): Cond
   };
 }
 
-// `x = value` as a condition: the references in the value are narrowed as in a condition, then x is
-// narrowed by truthiness (tsc's narrowType for an assignment expression)
 function checkAssignCond(cx: Cx, e: Expr & { kind: "Assign" }, env: Env): CondResult {
   const sym = writableVar(cx, e.target);
   const c = checkCond(cx, e.value, env);
@@ -388,20 +359,14 @@ function checkAssignCond(cx: Cx, e: Expr & { kind: "Assign" }, env: Env): CondRe
   };
 }
 
-// The value of `a && b` or `a || b`, whose type is ty: a when a is falsy (for &&) or truthy (for ||),
-// otherwise b. With boolean operands it is C's && or ||.
 function logicalValue(op: "&&" | "||", a: CondResult, b: CondResult, ty: Type): { e: TExpr; rep: Rep } {
   if (a.rep === "bool" && b.rep === "bool") {
     return { e: op === "&&" ? { k: "and", l: a.e, r: b.e } : { k: "or", l: a.e, r: b.e }, rep: "bool" };
   }
-  // When the type of a decides the outcome, the value is that of one operand, whose representation can
-  // differ from the other operand's (`5 && "five"`)
   const decidesA = op === "&&" ? !canBeTruthy(a.ty) : !canBeFalsy(a.ty);
   if (decidesA) return { e: a.e, rep: a.rep };
   const decidesB = op === "&&" ? !canBeFalsy(a.ty) : !canBeTruthy(a.ty);
   if (decidesB) return { e: { k: "seq", first: a.e, then: b.e }, rep: b.rep };
-  // a is tested in a representation that holds all of its values; the value of the logical
-  // expression, of type ty, is then converted to the representation of ty
   const wide = repOfType(union(a.ty, ty));
   const v: TExpr = {
     k: "logical",
@@ -483,7 +448,6 @@ export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
     narrowIn(f, ref, { k: "truthy", truthy: false }, true);
     n = refNarrowing(ref, { k: "truthy", truthy: true });
   }
-  // tsc inlines the condition only through a constant reference (an imported const is not one)
   const alias = e.kind === "Ident" && ref !== undefined && ref.constant ? ref.sym.alias : undefined;
   if (alias !== undefined) {
     const inlined: Narrowing = { k: "alias", n: alias };

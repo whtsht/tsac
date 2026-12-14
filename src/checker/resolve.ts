@@ -1,5 +1,3 @@
-// Interfaces, type aliases and the resolution of type annotations.
-
 import { ClassDecl, PropSig, Stmt, TypeDecl, TypeNode, TypeParam } from "../ast.ts";
 import { Layout, Rep, repOfType } from "../tir.ts";
 import {
@@ -32,7 +30,6 @@ import { Cx, NEVER, PendingObj, report, TypeEntry } from "./context.ts";
 import { classSymOf, findMethod } from "./class.ts";
 import { declares } from "./names.ts";
 
-// Names that tsc does not allow as interface or type alias names
 const BUILTIN_TYPE_NAMES: string[] = [
   "number",
   "string",
@@ -48,8 +45,6 @@ const BUILTIN_TYPE_NAMES: string[] = [
   "bigint",
 ];
 
-// Registers the interfaces and type aliases of the current module. They are resolved by resolveTypes
-// after the imported types are registered too.
 export function registerTypes(cx: Cx, stmts: Stmt[]): void {
   for (const stmt of stmts) {
     let s: TypeDecl | undefined = undefined;
@@ -94,8 +89,6 @@ export function registerTypes(cx: Cx, stmts: Stmt[]): void {
 
 const GENERICS_UNSUPPORTED = "generics are not supported yet";
 
-// Creates the type parameters of a generic declaration and puts them in scope (Cx.typeParams), where the
-// caller resolves the types of the declaration. A constraint may refer to the parameters.
 export function declareTypeParams(cx: Cx, ps: TypeParam[], outer: Map<string, Type>): TypeParamInfo[] {
   const out: TypeParamInfo[] = [];
   const nodes: TypeParam[] = [];
@@ -125,18 +118,14 @@ export function declareTypeParams(cx: Cx, ps: TypeParam[], outer: Map<string, Ty
   return out;
 }
 
-// The scope of the type parameters ps, for the check of the body of their declaration
 export function typeParamScope(ps: TypeParamInfo[]): Map<string, Type> {
   const scope = new Map<string, Type>();
-  // The parameters of a method follow those of its class and hide those with the same names
   for (const p of ps) scope.set(p.name, [{ k: "param", param: p }]);
   return scope;
 }
 
-// Reports the generic type aliases among the top-level statements whose type is not an object type
 export function rejectGenerics(cx: Cx, stmts: Stmt[]): void {
   for (const s of stmts) {
-    // A generic interface or object type is instantiated as a generic class is
     if (s.kind === "TypeDecl" && s.type.kind !== "TObject") rejectTypeParams(cx, s.typeParams);
   }
 }
@@ -160,9 +149,6 @@ function classTypeDecl(c: ClassDecl): TypeDecl {
   };
 }
 
-// Resolves the types of the current module. An object type is created before its properties are
-// resolved, so that properties can refer to the type itself or to types declared later. A type alias
-// that refers to itself other than through an object type is circular.
 export function resolveTypes(cx: Cx): void {
   for (const entry of cx.mod.types.values()) {
     if (entry.type === undefined) resolveEntry(cx, entry);
@@ -170,7 +156,6 @@ export function resolveTypes(cx: Cx): void {
   resolvePending(cx);
 }
 
-// The names in a declaration refer to the declarations of its module
 function resolveEntry(cx: Cx, entry: TypeEntry): void {
   const saved = cx.mod;
   const savedParams = cx.typeParams;
@@ -211,8 +196,6 @@ function resolveEntry(cx: Cx, entry: TypeEntry): void {
   cx.typeParams = savedParams;
 }
 
-// The instance type of the base class of the class whose instance type is obj. The type of the class
-// is created before its base class is resolved, so a cycle of base classes ends at the class.
 function resolveBase(
   cx: Cx,
   obj: ObjType,
@@ -267,8 +250,6 @@ function newObjType(
   return obj;
 }
 
-// The type that the reference `name<args>` (args undefined without type arguments) to the resolved
-// entry denotes
 function typeArgsApplied(
   cx: Cx,
   entry: TypeEntry,
@@ -296,9 +277,6 @@ function typeArgsApplied(
   return classInstanceType(cx, entry, own.obj, types, pos);
 }
 
-// The instance type of the generic class of entry, whose own instance type is own, with type arguments
-// args. Each instance type is created once; its properties are those the class declares with its type
-// parameters standing for args, and its base class is an instance type in the same way.
 function classInstanceType(cx: Cx, entry: TypeEntry, own: ObjType, args: Type[], pos: number): Type {
   let isOwn = true;
   for (let i = 0; i < args.length; i++) {
@@ -353,7 +331,6 @@ function classInstanceType(cx: Cx, entry: TypeEntry, own: ObjType, args: Type[],
     const a = args[i];
     const c = tp === undefined ? undefined : tp.constraint;
     if (c === undefined || a === undefined) continue;
-    // Whether a class satisfies the constraint depends on its methods, which are known once it is declared
     cx.constraints.push({ arg: a, constraint: resolveTypeNode(cx, c), pos: pos });
   }
   if (entry.base !== undefined) obj.base = resolveBase(cx, obj, entry.base);
@@ -374,9 +351,6 @@ export function checkConstraints(cx: Cx): void {
   }
 }
 
-// Whether type argument t satisfies constraint c. As in tsc, an instance of a class satisfies an object
-// type whose members it has, although tsac does not assign class instances to object types (classes are
-// compared by name). A method satisfies a method signature with the same parameter types and return type.
 export function satisfies(cx: Cx, t: Type, c: Type): boolean {
   for (const m of t) {
     if (assignable([m], c)) continue;
@@ -414,8 +388,6 @@ function hasMembers(cx: Cx, o: ObjType, shape: ObjType): boolean {
   return true;
 }
 
-// The nesting of type arguments beyond which instantiation stops, which ends the instantiation of
-// generic code that creates instances with ever larger type arguments
 const MAX_INSTANCE_DEPTH = 20;
 
 function typeDepth(t: Type): number {
@@ -434,8 +406,6 @@ function typeDepth(t: Type): number {
   return d;
 }
 
-// t with the type parameters in map (by id) replaced by their types. An instance type of a generic class
-// is replaced by the instance type with the replaced type arguments.
 export function substitute(cx: Cx, t: Type, map: Map<number, Type>, pos: number): Type {
   const out = substType(cx, t, map, pos);
   resolvePending(cx);
@@ -497,7 +467,6 @@ export function mentionsParam(t: Type): boolean {
   return false;
 }
 
-// A key that tells types apart within one pass: type parameters and object types by their ids
 export function typeKey(t: Type): string {
   const parts: string[] = [];
   for (const m of t) {
@@ -517,7 +486,6 @@ export function typeKey(t: Type): string {
 function resolvePending(cx: Cx): void {
   const saved = cx.mod;
   const savedParams = cx.typeParams;
-  // Resolving properties can add object types to the list
   for (let i = 0; i < cx.pending.length; i++) {
     const p = cx.pending[i];
     if (p === undefined) break;
@@ -549,8 +517,6 @@ function resolvePending(cx: Cx): void {
   cx.pending = [];
 }
 
-// Puts the properties of the base class before the properties that the class p declares. The base class
-// is either resolved earlier or in cx.pending, where it is handled first.
 function inheritProps(cx: Cx, p: PendingObj, done: Map<number, boolean>): void {
   if (done.has(p.obj.id)) return;
   done.set(p.obj.id, true);
@@ -579,14 +545,12 @@ function inheritProps(cx: Cx, p: PendingObj, done: Map<number, boolean>): void {
   p.obj.props = props;
 }
 
-// Resolves a type annotation, including the properties of the object types in it
 export function resolveType(cx: Cx, t: TypeNode): Type {
   const out = resolveTypeNode(cx, t);
   resolvePending(cx);
   return out;
 }
 
-// The object types created here are resolved later by resolvePending
 function resolveTypeNode(cx: Cx, t: TypeNode): Type {
   if (t.kind === "TArray") {
     cx.arrayDepth += 1;
@@ -596,7 +560,6 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
   }
   if (t.kind === "TMap") {
     const key = resolveTypeNode(cx, t.key);
-    // tsc resolves type arguments lazily, like array element types
     cx.arrayDepth += 1;
     const value = resolveTypeNode(cx, t.value);
     cx.arrayDepth -= 1;
@@ -612,7 +575,6 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
   }
   if (t.kind === "TObject") return [{ k: "obj", obj: newObjType(cx, undefined, t, false) }];
   if (t.kind === "TFunc") {
-    // tsc resolves the types of a function type lazily, like array element types
     cx.arrayDepth += 1;
     const params: FnParam[] = [];
     for (const p of t.params) {
@@ -639,7 +601,6 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
         return NUMBER;
       }
     } else {
-      // A local variable does not hide a namespace import in a type
       const ns = cx.mod.top.names.get(t.qualifier);
       if (ns === undefined || ns.k !== "ns") {
         report(cx, t.pos, "Cannot find namespace '" + t.qualifier + "'.");
@@ -653,7 +614,6 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
     }
     if (entry.type !== undefined) return typeArgsApplied(cx, entry, t.name, t.args, t.pos);
     if (entry.resolving) {
-      // tsc resolves array element types lazily, so it accepts `type A = A[] | undefined`
       if (cx.arrayDepth > entry.depth) {
         report(
           cx,
@@ -691,10 +651,6 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
 const INTERSECTION_FORM = "intersection types are supported only in the form 'T & { p: literal }', " +
   "which selects the members of the union T whose property p has that literal type";
 
-// tsc reduces the intersection of two object types to never when a property has different literal types
-// in them. So `T & { p: L }`, where every member of T is an object type whose property p has a literal
-// type, is the union of the members whose p has type L: for such a member M, M & { p: L } has the same
-// properties as M. Other intersections are rejected.
 function resolveIntersection(cx: Cx, t: TypeNode & { kind: "TIntersect" }): Type {
   const left = resolveTypeNode(cx, t.left);
   const right = t.right;
@@ -760,9 +716,6 @@ function isLiteralType(t: Type): boolean {
   return m.k === "bool" || ((m.k === "num" || m.k === "str") && m.lit !== undefined);
 }
 
-// The type of the property name of o, which may still wait in cx.pending for its properties. A waiting
-// property is resolved here only if it is written as a literal or a type name, since resolving another
-// type node twice would create its object types twice.
 function earlyPropType(cx: Cx, o: ObjType, name: string): Type | undefined {
   if (o.ready) {
     const p = findProp(o, name);
@@ -785,8 +738,6 @@ function earlyPropType(cx: Cx, o: ObjType, name: string): Type | undefined {
   return undefined;
 }
 
-// Storage layout of objects created with type o: the properties in declaration order. The instances of
-// a class have a layout of their own (see declareClass), so that the shape of an object tells its class.
 export function layoutOf(cx: Cx, o: ObjType): Layout {
   if (o.nominal) {
     const cls = classSymOf(cx, o);
@@ -796,7 +747,6 @@ export function layoutOf(cx: Cx, o: ObjType): Layout {
   return newLayout(o, "");
 }
 
-// A layout with the properties of o, whose id starts with prefix; its cls is undefined
 export function newLayout(o: ObjType, prefix: string): Layout {
   const fields: { name: string; rep: Rep }[] = [];
   const parts: string[] = [];
@@ -808,7 +758,6 @@ export function newLayout(o: ObjType, prefix: string): Layout {
   return { id: prefix + parts.join(","), fields: fields, cls: undefined };
 }
 
-// Appended to "not assignable" diagnostics when tsc accepts the assignment
 export function invarianceNote(s: Type, t: Type): string {
   if (nominalMismatch(s, t)) {
     return " tsac compares class types by name (tsc compares them by their members, so it can accept a " +
@@ -819,7 +768,6 @@ export function invarianceNote(s: Type, t: Type): string {
     "which lets a write through one type break the other)";
 }
 
-// Whether an object member of s is not in t while it or an object member of t is a class
 function nominalMismatch(s: Type, t: Type): boolean {
   for (const m of s) {
     if (m.k !== "obj") continue;

@@ -1,61 +1,26 @@
-// Integer ranges of numbers.
-//
-// The analysis finds the local variables and the number properties that hold only integers within the
-// range of int32_t, so that the emitter can store such variables in int32_t and compute with integers
-// where the result is the same as with doubles. It looks at the whole program without considering the
-// order of the statements: the range of a variable or a property is the union of the ranges of the
-// values assigned to it. The arguments of the calls of a function are assigned to its parameters. A
-// method call that is not devirtualized can run every method of its vtable slot, and the functions of
-// arrow functions are called through function values, whose parameters the analysis does not track.
-// A property is identified by its name, so the range of a property covers its
-// values in every class and object type. The sound type system guarantees that the assignments in the
-// program are the only writes of a number property, except for the objects that the runtime creates,
-// whose properties are excluded.
-//
-// A counter that grows in every iteration of a loop would get a larger range in each round of the
-// analysis. A variable is therefore no longer an integer once its range has grown too often, except
-// for the variable of a counting loop `for (...; i < bound; i += c)` or `while (i < bound) { ...; i += c }`
-// whose only assignment in the loop is the update: the condition bounds the value of the update.
-//
-// A variable that is not assigned after its declaration keeps its value, so a comparison of it limits
-// its range in the code that runs only when the comparison holds or only when it fails: the branches of
-// an if statement, and the statements after an if statement one of whose branches ends with a jump.
-
 import { CmpOp, FuncSym, IntRange, LValue, repOfType, TExpr, TProgram, TStmt, VarSym } from "../tir.ts";
 import { exprsOf, exprsOfStmts } from "./walk.ts";
 
 const INT_MIN = -2147483648;
 const INT_MAX = 2147483647;
-// The maximum lengths of arrays and strings (TSAC_ARR_MAX_LEN and TSAC_STR_MAX_LEN in the runtime)
 const ARR_MAX_LEN = 134217728;
 const STR_MAX_LEN = 536870888;
-// The number of times that the range of a variable or a property may grow. The parameter of a recursive
-// function whose calls change it by one, until a comparison stops the recursion, grows once in each
-// round of the analysis, as in the Queens and Permute benchmarks (8 and 7 rounds).
 const GROWTH_LIMIT = 10;
 
-// The range of no value, for a variable or a property that has not been assigned yet
 const EMPTY: IntRange = { lo: 1, hi: 0 };
 const FULL: IntRange = { lo: INT_MIN, hi: INT_MAX };
 
 interface Analysis {
   ranges: Map<string, IntRange>;
-  // The keys of variables and properties that may hold a number that is not an int32_t integer
   none: Map<string, boolean>;
-  // The local variables that the analysis considers, by C name
   locals: Map<string, boolean>;
   growths: Map<string, number>;
-  // The variables that an assignment writes after their declaration, by C name
   assigned: Map<string, boolean>;
-  // The comparisons that hold where the analysis is
   facts: Fact[];
   changed: boolean;
-  // While the analysis runs, a variable or a property without a range has no value yet; afterwards it
-  // has no range
   final: boolean;
 }
 
-// The variable key, which is not assigned after its declaration, compares with op to a value in r
 interface Fact {
   key: string;
   op: CmpOp;
@@ -103,8 +68,6 @@ export function analyzeRanges(prog: TProgram): Map<string, IntRange> {
   return out;
 }
 
-// The range of the value of e with the ranges that the analysis has found, or undefined when e may be a
-// number that is not an int32_t integer (or is not a number)
 export function rangeOf(ranges: Map<string, IntRange>, e: TExpr): IntRange | undefined {
   return exprRange(newAnalysis(ranges, true), e);
 }
@@ -129,7 +92,6 @@ function varKey(a: Analysis, v: VarSym): string | undefined {
   return a.final || a.locals.has(v.cname) ? v.cname : undefined;
 }
 
-// The key of the variable or property that lv names, if the analysis tracks it
 function targetKey(a: Analysis, lv: LValue): string | undefined {
   if (lv.k === "var") return varKey(a, lv.sym);
   if (lv.k === "prop" && lv.rep === "f64") return "." + lv.name;
@@ -141,7 +103,6 @@ function targetRange(a: Analysis, lv: LValue): IntRange | undefined {
   return key === undefined ? undefined : lookup(a, key);
 }
 
-// Records that the variable or property key may hold the values in r (any number when r is undefined)
 function write(a: Analysis, key: string | undefined, r: IntRange | undefined): void {
   if (key === undefined || a.none.has(key)) return;
   if (r === undefined) {
@@ -162,9 +123,6 @@ function write(a: Analysis, key: string | undefined, r: IntRange | undefined): v
   a.ranges.set(key, cur === undefined ? r : { lo: Math.min(cur.lo, r.lo), hi: Math.max(cur.hi, r.hi) });
 }
 
-// A local variable or a parameter of the C function that the analysis can store in an int32_t: not a
-// global, a cell or a variable of an arrow function that holds a captured value (these are not declared
-// by a statement)
 function declare(a: Analysis, v: VarSym): string | undefined {
   if (v.cell || v.global || repOfType(v.declared) !== "f64") return undefined;
   a.locals.set(v.cname, true);
@@ -178,19 +136,15 @@ function join(l: IntRange | undefined, r: IntRange | undefined): IntRange | unde
   return { lo: Math.min(l.lo, r.lo), hi: Math.max(l.hi, r.hi) };
 }
 
-// The smallest number of the form 2^n - 1 that is at least x (x >= 0)
 function bitMask(x: number): number {
   let m = 0;
   while (m < x) m = m * 2 + 1;
   return m;
 }
 
-// The range of `l op r` for operands with ranges l and r (undefined for any number)
 function arith(op: string, l: IntRange | undefined, r: IntRange | undefined): IntRange | undefined {
   if (op === "&" || op === "|" || op === "^" || op === "<<" || op === ">>") {
-    // ToInt32 makes any number an int32_t
     if ((l !== undefined && isEmpty(l)) || (r !== undefined && isEmpty(r))) return EMPTY;
-    // The bits of a non-negative operand limit the result of &
     const maskL = l !== undefined && l.lo >= 0 ? l.hi : -1;
     const maskR = r !== undefined && r.lo >= 0 ? r.hi : -1;
     if (op === "&" && maskL >= 0 && maskR >= 0) return { lo: 0, hi: Math.min(maskL, maskR) };
@@ -204,9 +158,7 @@ function arith(op: string, l: IntRange | undefined, r: IntRange | undefined): In
   if (isEmpty(l) || isEmpty(r)) return EMPTY;
   if (op === "+") return fits(l.lo + r.lo, l.hi + r.hi);
   if (op === "-") return fits(l.lo - r.hi, l.hi - r.lo);
-  // A product with a negative factor can be -0, which an int32_t cannot hold
   if (op === "*" && l.lo >= 0 && r.lo >= 0) return fits(l.lo * r.lo, l.hi * r.hi);
-  // A remainder of a negative dividend can be -0, and a zero divisor gives NaN
   if (op === "%" && l.lo >= 0 && r.lo >= 1) return { lo: 0, hi: Math.min(l.hi, r.hi - 1) };
   return undefined;
 }
@@ -214,7 +166,6 @@ function arith(op: string, l: IntRange | undefined, r: IntRange | undefined): In
 function exprRange(a: Analysis, e: TExpr): IntRange | undefined {
   switch (e.k) {
     case "num":
-      // -0 fails 1 / v > 0
       if (Math.floor(e.v) === e.v && e.v >= INT_MIN && e.v <= INT_MAX && (e.v !== 0 || 1 / e.v > 0)) {
         return { lo: e.v, hi: e.v };
       }
@@ -265,8 +216,6 @@ function exprRange(a: Analysis, e: TExpr): IntRange | undefined {
   }
 }
 
-// The values of the return statements of body, outside the bodies of arrow functions and of inline
-// nodes, which are expressions
 function returned(body: TStmt[]): TExpr[] {
   const out: TExpr[] = [];
   addReturned(out, body);
@@ -293,7 +242,6 @@ function addReturned(out: TExpr[], body: TStmt[]): void {
   }
 }
 
-// The range r of a variable limited to the values for which fact holds
 function refine(r: IntRange, fact: Fact): IntRange {
   let lo = r.lo;
   let hi = r.hi;
@@ -311,8 +259,6 @@ function refine(r: IntRange, fact: Fact): IntRange {
   return lo > hi ? EMPTY : { lo: lo, hi: hi };
 }
 
-// The comparison that holds when `l op r` fails. Both operands are integers where facts are used, so
-// neither is NaN.
 function negated(op: CmpOp): CmpOp {
   if (op === "<") return ">=";
   if (op === "<=") return ">";
@@ -321,7 +267,6 @@ function negated(op: CmpOp): CmpOp {
   return op === "===" ? "!==" : "===";
 }
 
-// The comparison `r op' l` that is equivalent to `l op r`
 function swapped(op: CmpOp): CmpOp {
   if (op === "<") return ">";
   if (op === "<=") return ">=";
@@ -330,7 +275,6 @@ function swapped(op: CmpOp): CmpOp {
   return op;
 }
 
-// Adds the facts that hold where cond has the value holds
 function addFacts(a: Analysis, cond: TExpr, holds: boolean): void {
   if (cond.k === "not") {
     addFacts(a, cond.e, !holds);
@@ -354,7 +298,6 @@ function dropFacts(a: Analysis, count: number): void {
   while (a.facts.length > count) a.facts.pop();
 }
 
-// Whether control leaves body at its end instead of reaching the statement after it
 function jumps(body: TStmt[]): boolean {
   const last = body[body.length - 1];
   if (last === undefined) return false;
@@ -366,8 +309,6 @@ function stmts(a: Analysis, body: TStmt[]): void {
   stmtsWithUpdate(a, body, -1, undefined);
 }
 
-// Records the assignments in body, where the statement at index at, if counted is given, is the update
-// of a counting loop with that range
 function stmtsWithUpdate(
   a: Analysis,
   body: TStmt[],
@@ -411,8 +352,6 @@ function stmt(a: Analysis, s: TStmt): void {
     }
     case "while": {
       expr(a, s.cond);
-      // A statement of the body that updates the counter runs once in each iteration, as the update
-      // of a for statement does
       let counted: { key: string; range: IntRange | undefined } | undefined = undefined;
       let at = -1;
       for (let i = 0; i < s.body.length && counted === undefined; i++) {
@@ -472,10 +411,6 @@ function stmt(a: Analysis, s: TStmt): void {
   }
 }
 
-// For the update of a counting loop `for (...; i < bound; i += c)` (or `<=`, or `>` and `>=` with
-// `i -= c`, or ++ and --) that is the only assignment to i in the condition and the body (the other
-// statements of the body of a while statement): i and the range of its updated value, which the
-// condition limits. The step c is a literal or a variable whose range has the sign of the direction.
 function countedUpdate(
   a: Analysis,
   cond: TExpr | undefined,
@@ -488,7 +423,6 @@ function countedUpdate(
     target = update.target;
     step = update.op === "++" ? { lo: 1, hi: 1 } : { lo: -1, hi: -1 };
   } else if (update.k === "compound" && (update.op === "+" || update.op === "-")) {
-    // A literal or a variable as the step cannot assign the counter
     const c = update.value;
     const r = c.k === "num" || c.k === "var" ? exprRange(a, c) : undefined;
     if (r === undefined) return undefined;
@@ -514,7 +448,6 @@ function countedUpdate(
   const cur = lookup(a, key);
   if (bound === undefined || cur === undefined) return { key: key, range: undefined };
   if (isEmpty(bound) || isEmpty(cur)) return { key: key, range: EMPTY };
-  // Before the update, cur.lo <= i < bound.hi (or <= for <=), and the reverse for a decreasing loop
   if (up) return { key: key, range: fits(cur.lo + step.lo, bound.hi - (cond.op === "<" ? 1 : 0) + step.hi) };
   return { key: key, range: fits(bound.lo + (cond.op === ">" ? 1 : 0) + step.lo, cur.hi + step.hi) };
 }
@@ -523,7 +456,6 @@ function exprs(a: Analysis, es: TExpr[]): void {
   for (const e of es) expr(a, e);
 }
 
-// Records that each function of fns is called with args, which start at its parameter first
 function passArgs(a: Analysis, fns: FuncSym[], args: TExpr[], first: number): void {
   for (const fn of fns) {
     for (let i = 0; i < args.length; i++) {
@@ -543,7 +475,6 @@ function lvalue(a: Analysis, lv: LValue): void {
   if (lv.k === "arrlen") expr(a, lv.arr);
 }
 
-// Records the assignments in e
 function expr(a: Analysis, e: TExpr): void {
   switch (e.k) {
     case "assign":
@@ -579,8 +510,6 @@ function expr(a: Analysis, e: TExpr): void {
       stmts(a, e.body);
       return;
     case "closure":
-      // The variables that hold the captured values in the arrow function are copied from the function
-      // value, which stores doubles
       for (const v of e.fn.env ?? []) a.none.set(v.cname, true);
       exprs(a, e.caps);
       stmts(a, e.body);
@@ -640,7 +569,6 @@ function expr(a: Analysis, e: TExpr): void {
     }
     case "new":
       exprs(a, e.args);
-      // The constructor's first parameter is the new object
       if (e.init !== undefined) passArgs(a, [e.init], e.args, 1);
       return;
     case "arrlit":

@@ -1,5 +1,3 @@
-// Array and object literals.
-
 import { Expr } from "../ast.ts";
 import { elemRepOfType, elemValueRep, TExpr } from "../tir.ts";
 import {
@@ -41,8 +39,6 @@ export function checkArrayLit(
   env: Env,
   expected: Type | undefined,
 ): Checked {
-  // tsc takes the element types of the array members of a union; tsac uses the element type only when
-  // there is one array member
   const ctxElem = expected === undefined ? undefined : onlyArrayElem(expected);
   const elems: Checked[] = [];
   let acc: Type = NEVER;
@@ -68,9 +64,7 @@ export function checkArrayLit(
     );
     return errorResult();
   }
-  // All elements failed to check; their errors are already reported
   if (ctxElem === undefined && acc.length === 0) return errorResult();
-  // As in tsc, the element type of an array literal is the widened union of the element types
   const elem: Type = ctxElem !== undefined ? ctxElem : widen(acc);
   const out: TExpr[] = [];
   const rep = elemRepOfType(elem);
@@ -82,10 +76,6 @@ export function checkArrayLit(
   };
 }
 
-// An object literal takes its type from the expected type when that has one object member, or when
-// the literal values of its discriminant properties select one of several object members; tsc then
-// reports properties the type does not have (excess property check) and missing properties. Without
-// an expected object type, the literal has a new type with the widened types of its values.
 export function checkObjectLit(
   cx: Cx,
   e: Expr & { kind: "ObjectLit" },
@@ -95,7 +85,6 @@ export function checkObjectLit(
   let ctx: ObjType | undefined = undefined;
   if (expected !== undefined) {
     const objs: ObjType[] = [];
-    // An object literal never creates an instance of a class
     for (const m of expected) {
       if (m.k === "obj" && !m.obj.nominal) objs.push(m.obj);
     }
@@ -210,9 +199,6 @@ export function checkObjectLit(
   };
 }
 
-// The object member of `expected` that the literal values of the literal's discriminant properties
-// select; undefined unless exactly one member remains. The values are judged by their syntax, before
-// they are checked against a member's property types.
 function selectMember(
   cx: Cx,
   e: Expr & { kind: "ObjectLit" },
@@ -234,7 +220,6 @@ function selectMember(
   return cands.length === 1 ? cands[0] : undefined;
 }
 
-// The type of a literal: a string, a number with an optional minus sign, a boolean or undefined
 function literalType(cx: Cx, e: Expr): Type | undefined {
   const u = unparen(e);
   if (u.kind === "Str") return strLit(u.value);

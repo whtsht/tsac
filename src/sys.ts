@@ -1,8 +1,3 @@
-// All host (Deno) dependent operations live in this file.
-// tsac compiles a function marked `// @tsac-intrinsic` into a call to a runtime function that behaves as
-// the body does under `deno run -A`. tsac accepts such a declaration only if its text is the one
-// that tsac implements (src/checker/intrinsics.ts), and does not parse the body.
-
 // @tsac-intrinsic
 export function numberFromString(text: string): number {
   return Number(text);

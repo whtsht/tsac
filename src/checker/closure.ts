@@ -1,18 +1,3 @@
-// Arrow functions: their checking, the capture of variables, and calls of function values.
-//
-// An arrow function becomes a C function and a function value that holds the captured values. A variable
-// whose value does not change after its declaration (a const, or a parameter or let variable that is never
-// assigned after it) is captured by copying its value when the function value is created. The copy has
-// the type that the variable has there, so the narrowings there apply in the body. Another variable is
-// stored in a cell (VarSym.cell), and the function value holds the cell. The narrowings where the
-// function value is created need not hold when it is called, so the body starts with the declared type of
-// such a variable. Top-level variables are not captured; the body reads the C globals, starting with their
-// declared types.
-//
-// A call can run an arrow function that assigns variables declared outside of it, so the narrowings of
-// these variables are discarded at the calls that can run an arrow function (see invalidateAll and
-// invalidateCall).
-
 import { Expr, TypeNode } from "../ast.ts";
 import { FnMember, FuncSym, repOfType, TExpr, TStmt, VarSym } from "../tir.ts";
 import {
@@ -47,14 +32,12 @@ import { isConstantSym, newVarSym, predeclare } from "./names.ts";
 import { invarianceNote, resolveType } from "./resolve.ts";
 import { checkFunctionEnd, checkStmt } from "./stmt.ts";
 
-// The function type of t when t has exactly one member and it is a function type
 export function onlyFn(t: Type): FnMember | undefined {
   const only = t[0];
   if (t.length !== 1 || only === undefined || only.k !== "fn") return undefined;
   return only;
 }
 
-// The function type among the members of an expected type, when there is exactly one
 function expectedFn(t: Type | undefined): FnMember | undefined {
   if (t === undefined) return undefined;
   let found: FnMember | undefined = undefined;
@@ -70,10 +53,6 @@ function isVoidNode(t: TypeNode): boolean {
   return t.kind === "TPrim" && t.name === "void";
 }
 
-// An arrow function whose value goes to a location of type expected. As in tsc, a function type in the
-// expected type gives the types of the parameters without annotations and the return type. When the
-// parameters have the types of the expected function type, the function gets that type, also when it
-// declares fewer parameters: its C function takes the others and ignores them.
 export function checkArrow(
   cx: Cx,
   e: Expr & { kind: "Arrow" },
@@ -113,10 +92,8 @@ export function checkArrow(
       syms.push(sym);
     }
   }
-  // The return type is undefined for void; inferred tells whether it comes from the expression body
   let ret: Type | undefined = undefined;
   let inferred = false;
-  // Without a return type, the diagnostics of the return statements would follow from the reported error
   let untyped = false;
   const annotation = e.ret;
   if (annotation !== undefined) {
@@ -158,7 +135,6 @@ export function checkArrow(
   cx.loops = [];
   cx.ctor = undefined;
   const body: TStmt[] = [];
-  // A variable that is definitely assigned where the function is created stays assigned when it is called
   let inner = newEnv();
   assignedKeys(env, inner);
   const stmts = e.body;
@@ -181,10 +157,8 @@ export function checkArrow(
     }
     body.push({ k: "return", e: coerceTo(r, ret) });
   } else if (value !== undefined) {
-    // With the return type void, the value of the expression is discarded
     const r = checkExpr(cx, value, inner, true);
     if (inferred && r.rep !== "void") {
-      // tsc widens the literal types of the inferred return type of a function without an expected type
       ret = widen(r.ty);
       body.push({ k: "return", e: coerceTo(r, ret) });
     } else {
@@ -206,11 +180,6 @@ export function checkArrow(
   };
 }
 
-// The binding b of a variable found by lookup after it left the scopes of the innermost `crossed` arrow
-// functions. A variable that can be captured is captured by each of these functions, from the outermost
-// one in; the variable that holds the captured value is added to the scope of the function's parameters,
-// where later lookups find it. Other variables keep their binding, and checkBinding or writableVar reports
-// the reference.
 export function captureVar(cx: Cx, b: Binding & { k: "var" }, crossed: number): Binding {
   let sym = b.sym;
   if (sym.isTopLevel || !sym.ready) return b;
@@ -231,15 +200,11 @@ export function captureVar(cx: Cx, b: Binding & { k: "var" }, crossed: number): 
   return { k: "var", sym: sym };
 }
 
-// Whether an arrow function captures sym by copying its value. A variable declared without an initializer
-// is shared instead, so that the body sees whether it is assigned (see checkArrow).
 function isCopied(cx: Cx, sym: VarSym): boolean {
   return isConstantSym(cx, sym) && !sym.uninit;
 }
 
 function captureInto(cx: Cx, c: ClosureCtx, sym: VarSym): VarSym {
-  // In a constructor, the function can be called after the constructor returns, so capturing `this`
-  // lets other code see the instance
   if (sym.name === "this" && c.ctor !== undefined) {
     const ctor = cx.ctor;
     cx.ctor = c.ctor;
@@ -247,7 +212,6 @@ function captureInto(cx: Cx, c: ClosureCtx, sym: VarSym): VarSym {
     cx.ctor = ctor;
   }
   let ty = varType(c.env, sym);
-  // A variable narrowed to never is captured only in unreachable code
   if (ty.length === 0) ty = sym.declared;
   const declRep = repOfType(sym.declared);
   const rep = repOfType(ty);
@@ -262,13 +226,8 @@ function captureInto(cx: Cx, c: ClosureCtx, sym: VarSym): VarSym {
   return copy;
 }
 
-// The message for a reference from an arrow function to a variable declared outside of it that tsac does
-// not support, or undefined when the reference is supported or the variable is not declared outside of an
-// arrow function around the reference
 export function uncapturedMessage(cx: Cx, sym: VarSym, crossed: number, text: string): string | undefined {
   if (crossed === 0) return undefined;
-  // The body is checked where the function is created, so a variable whose declaration runs later is not
-  // ready even when the function is called after it
   if (!sym.ready) {
     return "an arrow function cannot reference '" + text + "' before its declaration has run (not supported)";
   }
@@ -280,7 +239,6 @@ export function uncapturedMessage(cx: Cx, sym: VarSym, crossed: number, text: st
   return undefined;
 }
 
-// tsc's message for a call of a value whose type is a function type and undefined or null
 function invokeError(t: Type): string | undefined {
   const isNull = hasMember(t, "null");
   const isUndef = hasMember(t, "undef");
@@ -290,7 +248,6 @@ function invokeError(t: Type): string | undefined {
   return undefined;
 }
 
-// A call of the function value f with the arguments args; f is checked, and its type is a function type
 export function checkFnCall(cx: Cx, f: Checked, args: Expr[], pos: number, env: Env): Checked {
   const ft = onlyFn(removeNullish(f.ty));
   if (ft === undefined) {

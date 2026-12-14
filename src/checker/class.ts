@@ -1,22 +1,3 @@
-// Classes: declarations, `new`, calls of static methods, and the rules that keep a constructor from
-// reading a property before it is assigned.
-//
-// tsc does not check that a property declared with `declare` is assigned in the constructor, and a
-// property read before its assignment is undefined in JavaScript. tsac tracks the properties that are
-// definitely assigned on every path through the constructor (in Env.vars, under initKey). A required
-// property (one whose type does not accept undefined) must be assigned before it is read and before the
-// constructor ends. Until every required property is assigned, `this` may only be used to read and
-// write properties: a method called on it, or code that receives it, could read a property that is
-// still undefined. The exception is a call `this.m(...)` of a method that cannot read a property
-// (callableBeforeInit).
-//
-// A derived class calls the constructor of its base class with `super(...)`, which tsac accepts only as
-// a statement at the top level of the constructor, so that it runs exactly once on every path that
-// reaches the end of the constructor. The properties of the base class are assigned when it returns.
-// The constructor of a base class does not know the properties of the classes derived from it, so when
-// it lets `this` escape (see ClassSym.escape), the derived classes may only declare properties that
-// accept undefined and that JavaScript does not reset when super returns (checkBaseEscape).
-
 import { ClassDecl, Expr, Method, Param, Stmt, TypeNode } from "../ast.ts";
 import { ClassDesc, FuncSym, repOfType, TExpr, VarSym } from "../tir.ts";
 import { findProp, ObjType, STRING, Type, typeEquals, typeToString, UNDEFINED, union } from "../types.ts";
@@ -57,8 +38,6 @@ import {
   typeParamScope,
 } from "./resolve.ts";
 
-// A function with the given parameters; for a method or a constructor, self is the instance type, the
-// type of the first parameter `this`
 export function newFuncSym(
   cx: Cx,
   name: string,
@@ -102,9 +81,7 @@ export function newFuncSym(
   };
 }
 
-// The instance type of class c of the current module, once its type is resolved
 function instanceType(cx: Cx, c: ClassDecl): ObjType | undefined {
-  // registerTypes has reported the error when the type is not this class's
   const entry = cx.mod.types.get(c.name);
   if (entry === undefined || !entry.isClass || entry.decl.pos !== c.pos || entry.type === undefined) {
     return undefined;
@@ -114,16 +91,12 @@ function instanceType(cx: Cx, c: ClassDecl): ObjType | undefined {
   return m.obj;
 }
 
-// Whether the base class of class c of the current module, if it has one, is declared, so that c can
-// be declared
 export function baseDeclared(cx: Cx, c: ClassDecl): boolean {
   const o = instanceType(cx, c);
   if (o === undefined || o.base === undefined) return true;
   return classSymOf(cx, o.base) !== undefined;
 }
 
-// The class whose instance type is o. The class of an instance type of a generic class is created when
-// it is first needed, once the generic class is declared.
 export function classSymOf(cx: Cx, o: ObjType): ClassSym | undefined {
   const known = cx.classes.get(o.id);
   if (known !== undefined) return known;
@@ -132,13 +105,6 @@ export function classSymOf(cx: Cx, o: ObjType): ClassSym | undefined {
   return declareInstance(cx, g, o);
 }
 
-// The class of the instance type obj of the generic class g: the methods and the constructor of g with
-// their types resolved with the type parameters of g standing for the type arguments of obj.
-//
-// An instance whose type arguments have type parameters is used only in generic code, which is not
-// emitted, so its functions share the C names of those of g. The other instances have their own C
-// functions, whose bodies are checked with the type parameters standing for the type arguments, and
-// their own layouts and vtables.
 function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
   const savedMod = cx.mod;
   const savedParams = cx.typeParams;
@@ -258,7 +224,6 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
   return cls;
 }
 
-// The declaration of a generic function or method, which instantiateFn instantiates
 function genericSrc(
   f: Method,
   bindings: Map<string, Type>,
@@ -268,8 +233,6 @@ function genericSrc(
   return { params: f.params, ret: f.ret, body: f.body, pos: f.pos, bindings: bindings, mod: mod, self: self };
 }
 
-// The instance of the generic function or method fn for the type arguments in map (by the ids of the
-// type parameters of fn), none of which has type parameters. The body of a new instance is checked later.
 export function instantiateFn(cx: Cx, fn: FuncSym, map: Map<number, Type>): FuncSym | undefined {
   const args: Type[] = [];
   const keys: string[] = [];
@@ -313,10 +276,6 @@ export function instantiateFn(cx: Cx, fn: FuncSym, map: Map<number, Type>): Func
   return inst;
 }
 
-// A part of a C name that differs for type arguments with different names; characters other than
-// letters and digits are written as _ and their character codes
-// shortcut: classes of the same name in different modules give the same C names, which the C compiler
-// rejects as redefinitions; include the module of a class when a program needs both.
 function mangle(args: Type[]): string {
   const names: string[] = [];
   for (const a of args) names.push(typeToString(a));
@@ -324,7 +283,6 @@ function mangle(args: Type[]): string {
   let out = "";
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
-    // a-z, A-Z and 0-9
     if ((c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57)) out += s.slice(i, i + 1);
     else out += "_" + c + "_";
   }
@@ -337,8 +295,6 @@ export function addCall(cx: Cx, from: string, to: string): void {
   else calls.push(to);
 }
 
-// Declares the class c of the current module after its type and its base class are resolved; cname
-// prefixes the C names of its functions
 export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): void {
   if (top.names.has(c.name)) {
     report(cx, c.pos, "Duplicate identifier '" + c.name + "'.");
@@ -352,8 +308,6 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
   cx.typeParams = classScope;
   const self: Type = [{ k: "obj", obj: obj }];
   const base = obj.base === undefined ? undefined : classSymOf(cx, obj.base);
-  // The base class is not declared when its module comes later in an import cycle, or when its
-  // declaration has an error that is reported
   const b = c.base;
   if (obj.base !== undefined && base === undefined && b !== undefined && cx.mod.imports.has(b.name)) {
     report(cx, b.pos, notEvaluatedMessage(b.name));
@@ -382,7 +336,6 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
     fn.typeParams = own;
     methods.set(f.name, fn);
     const overridden = base === undefined ? undefined : findMethod(base, f.name);
-    // Every class inherits toString from Object.prototype, so tsc requires `override` on it in a derived class
     const isToString = f.name === "toString";
     checkOverrideModifier(cx, c, f, base, overridden !== undefined || (isToString && base !== undefined));
     if (isToString) checkToString(cx, fn, own.length, f.pos);
@@ -394,7 +347,6 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
           "primitive value)",
       );
     }
-    // A generic method is called directly by its instances, so it has no vtable slot
     if (own.length > 0 || (overridden !== undefined && overridden.typeParams.length > 0)) {
       if (overridden !== undefined) {
         report(cx, f.pos, "overriding a generic method or with a generic method is not supported yet");
@@ -413,7 +365,6 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
     const next: FuncSym[] = [];
     for (const g of vtable) next.push(next.length === slot.index ? fn : g);
     vtable = next;
-    // A call of the overridden method can run this one (see checkTopLevelCalls)
     addCall(cx, overridden.cname, fn.cname);
   }
   const statics = new Map<string, FuncSym>();
@@ -431,7 +382,6 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
       );
       continue;
     }
-    // Static members cannot refer to the type parameters of their class
     const own = declareTypeParams(cx, f.typeParams, new Map());
     const fn = newFuncSym(
       cx,
@@ -497,8 +447,6 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
   top.names.set(c.name, { k: "class", cls: cls });
 }
 
-// Converting an instance to a string calls its toString method (see ClassDesc.toString), which must
-// therefore take no arguments and return a string
 function checkToString(cx: Cx, fn: FuncSym, typeParams: number, pos: number): void {
   const r = fn.ret;
   if (fn.params.length === 1 && typeParams === 0 && r !== undefined && typeEquals(r, STRING)) return;
@@ -510,10 +458,6 @@ function checkToString(cx: Cx, fn: FuncSym, typeParams: number, pos: number): vo
   );
 }
 
-// The toString methods that converting a value of type t, whose members are instances of classes, can
-// run: those that its classes inherit and those of the classes derived from them. For an instance of a
-// generic class, these are the methods of the generic class, whose writes and reads cover those of
-// their instances.
 export function toStringsOf(cx: Cx, t: Type): FuncSym[] {
   const found = new Map<string, FuncSym>();
   for (const m of t) {
@@ -536,14 +480,12 @@ export function toStringsOf(cx: Cx, t: Type): FuncSym[] {
   return out;
 }
 
-// The toString method that the instances of a class with the given methods and base class run
 function ownToString(methods: Map<string, FuncSym>, base: ClassSym | undefined): FuncSym | undefined {
   const own = methods.get("toString");
   if (own !== undefined && own.typeParams.length === 0) return own;
   return base === undefined ? undefined : base.desc.toString;
 }
 
-// tsc's checks of the `override` modifier with noImplicitOverride, which Deno enables
 function checkOverrideModifier(
   cx: Cx,
   c: ClassDecl,
@@ -575,11 +517,6 @@ function checkOverrideModifier(
   }
 }
 
-// A method that overrides another must have the parameter types and the return type of the overridden
-// method, and may declare fewer parameters. tsc relates the types of the two methods by assignability;
-// tsac requires identical types so that both methods take the same C parameters. The same rule applies
-// to a static method that hides a static method of a base class. The parameters before first (`this` of
-// an instance method, whose type is the class) are not compared.
 function checkOverride(cx: Cx, fn: FuncSym, overridden: FuncSym, first: number, pos: number): void {
   let same = fn.params.length <= overridden.params.length;
   for (let i = first; same && i < fn.params.length; i++) {
@@ -602,7 +539,6 @@ function checkOverride(cx: Cx, fn: FuncSym, overridden: FuncSym, first: number, 
   );
 }
 
-// The static method name of class cls, declared in the class or inherited from a base class
 function findStatic(cls: ClassSym, name: string): FuncSym | undefined {
   let c: ClassSym | undefined = cls;
   while (c !== undefined) {
@@ -613,7 +549,6 @@ function findStatic(cls: ClassSym, name: string): FuncSym | undefined {
   return undefined;
 }
 
-// The method name of class cls, declared in the class or inherited from a base class
 export function findMethod(cls: ClassSym, name: string): FuncSym | undefined {
   let c: ClassSym | undefined = cls;
   while (c !== undefined) {
@@ -624,22 +559,16 @@ export function findMethod(cls: ClassSym, name: string): FuncSym | undefined {
   return undefined;
 }
 
-// The class whose instance type is t, if t is one
 export function classOf(cx: Cx, t: Type): ClassSym | undefined {
   const m = t[0];
   if (t.length !== 1 || m === undefined || m.k !== "obj" || !m.obj.nominal) return undefined;
   return classSymOf(cx, m.obj);
 }
 
-// The key in Env.vars recorded when property `name` of `this` is definitely assigned in a constructor.
-// Calls and property writes do not discard it (see isChangedByCalls and invalidateProperty), since
-// properties are never removed.
 function initKey(name: string): string {
   return "@" + name;
 }
 
-// The key in Env.vars recorded when the constructor of a derived class has called super. A property
-// name is an identifier, so no initKey is equal to it.
 const SUPER_KEY = "@super()";
 
 export function isThis(e: Expr): boolean {
@@ -656,12 +585,10 @@ function isAssigned(env: Env, name: string): boolean {
   return env.dead || env.vars.has(initKey(name));
 }
 
-// Records that the constructor has assigned property name of `this`
 export function markAssigned(env: Env, name: string): void {
   if (!env.dead) env.vars.set(initKey(name), NEVER);
 }
 
-// The first required property of the class that is not definitely assigned
 function unassigned(cls: ClassSym, env: Env): string | undefined {
   for (const p of cls.obj.props) {
     if (!acceptsUndefined(p.type) && !isAssigned(env, p.name)) return p.name;
@@ -669,15 +596,12 @@ function unassigned(cls: ClassSym, env: Env): string | undefined {
   return undefined;
 }
 
-// A read of property name of `this` (also by a compound assignment or an update) in a constructor
 export function checkThisPropRead(cx: Cx, env: Env, name: string, pos: number): void {
   const c = cx.ctor;
   if (c === undefined || !isRequired(c.obj, name) || isAssigned(env, name)) return;
   report(cx, pos, "Property '" + name + "' is used before being assigned.");
 }
 
-// Any use of `this` in a constructor. JavaScript throws a ReferenceError when the constructor of a
-// derived class uses `this` before it calls super. Returns false when the use is reported.
 export function checkThisReady(cx: Cx, env: Env, pos: number): boolean {
   const c = cx.ctor;
   if (c === undefined || c.decl.base === undefined || env.dead || env.vars.has(SUPER_KEY)) return true;
@@ -685,11 +609,6 @@ export function checkThisReady(cx: Cx, env: Env, pos: number): boolean {
   return false;
 }
 
-// Whether the constructor of cls may call method name on `this` before every property is assigned. The
-// method that runs must use `this` only as the object of a property assignment `this.p = value`, so that
-// it neither reads a property nor lets other code see the instance. The method that runs can be one that
-// overrides it in a class derived from cls, so a method that a derived class overrides is not accepted.
-// Assignments in the method do not count as assignments of the constructor.
 export function callableBeforeInit(cx: Cx, cls: ClassSym, name: string): boolean {
   let owner: ClassSym | undefined = cls;
   while (owner !== undefined && !owner.methods.has(name)) owner = owner.base;
@@ -703,19 +622,15 @@ export function callableBeforeInit(cx: Cx, cls: ClassSym, name: string): boolean
   return false;
 }
 
-// Whether d is cls or a class derived from it
 function isDerived(d: ClassSym, cls: ClassSym): boolean {
   let c: ClassSym | undefined = d;
   while (c !== undefined) {
-    // An instance of a generic class has the methods that the generic class declares
     if (c.decl === cls.decl) return true;
     c = c.base;
   }
   return false;
 }
 
-// Whether `this` occurs in stmts other than as the object of a property assignment `this.p = value`. A
-// nested function or class declaration counts as a use.
 function stmtsUseThis(stmts: Stmt[]): boolean {
   for (const s of stmts) {
     if (stmtUsesThis(s)) return true;
@@ -826,7 +741,6 @@ function exprUsesThis(e: Expr): boolean {
   }
 }
 
-// A use of `this` other than a property access in a constructor
 export function checkThis(cx: Cx, env: Env, pos: number): void {
   const c = cx.ctor;
   if (c === undefined || !checkThisReady(cx, env, pos)) return;
@@ -843,8 +757,6 @@ export function checkThis(cx: Cx, env: Env, pos: number): void {
   );
 }
 
-// The end of a constructor, or a return statement in one. A constructor of a derived class without a
-// call of super is reported by checkBody.
 export function checkCtorEnd(cx: Cx, env: Env, returnPos: number | undefined): void {
   const c = cx.ctor;
   if (c === undefined) return;
@@ -870,7 +782,6 @@ export function checkCtorEnd(cx: Cx, env: Env, returnPos: number | undefined): v
   }
 }
 
-// A class declared without a constructor leaves its properties undefined
 export function checkNoCtor(cx: Cx, cls: ClassSym): void {
   for (const f of cls.decl.fields) {
     if (isRequired(cls.obj, f.name)) reportUnassigned(cx, f.name, f.pos);
@@ -885,10 +796,6 @@ function reportUnassigned(cx: Cx, name: string, pos: number): void {
   );
 }
 
-// The properties that a class derived from a class whose constructor lets `this` escape declares must
-// accept undefined and be declared with `declare`: the escaped instance can be read before the
-// constructor of the derived class assigns its properties, and JavaScript resets a property declared
-// without `declare` to undefined when super returns, which could discard a value written meanwhile.
 export function checkBaseEscape(cx: Cx, cls: ClassSym): void {
   let b = cls.base;
   while (b !== undefined && (b.generic === undefined ? b : b.generic).escape === undefined) b = b.base;
@@ -906,7 +813,6 @@ export function checkBaseEscape(cx: Cx, cls: ClassSym): void {
   }
 }
 
-// Whether s is a call of super written as a statement
 export function superCallOf(s: Stmt): (Expr & { kind: "Call" }) | undefined {
   if (s.kind !== "ExprStmt") return undefined;
   const e = s.expr;
@@ -915,8 +821,6 @@ export function superCallOf(s: Stmt): (Expr & { kind: "Call" }) | undefined {
   return callee.kind === "Ident" && callee.name === "super" ? e : undefined;
 }
 
-// A call of super written as a statement at the top level of the constructor of cx.ctor. It calls the
-// constructor that the base class runs, if any, and assigns the properties of the base class.
 export function checkSuperCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): TExpr | undefined {
   const c = cx.ctor;
   if (c === undefined) return undefined;
@@ -960,7 +864,6 @@ export function checkSuperCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): TE
   return out;
 }
 
-// A use of super other than a call written as a statement at the top level of a constructor
 export function reportMisplacedSuper(cx: Cx, pos: number): void {
   const c = cx.ctor;
   if (c === undefined) {
@@ -981,12 +884,10 @@ export function reportMisplacedSuper(cx: Cx, pos: number): void {
   }
 }
 
-// JavaScript evaluates the base class of a class when the class declaration runs
 export function checkBaseReady(cx: Cx, cls: ClassSym): void {
   const base = cls.base;
   const b = cls.decl.base;
   if (base === undefined || b === undefined) return;
-  // Marks the import of the base class as used, so that its module is evaluated first
   lookup(cx, b.name);
   if (base.sym.ready) {
     recordRead(cx, base.sym);
@@ -1001,10 +902,6 @@ export function checkBaseReady(cx: Cx, cls: ClassSym): void {
   );
 }
 
-// A read of the binding of class cls, written as text, by `new` or a call of a static method. JavaScript
-// initializes the binding when the class declaration runs, so the same rules as for a top-level const
-// apply (see checkBinding). imported tells whether the binding comes from another module. Returns false
-// when the read is reported.
 function checkClassRead(cx: Cx, cls: ClassSym, text: string, imported: boolean, pos: number): boolean {
   const sym = cls.sym;
   if (!sym.ready && imported) {
@@ -1019,7 +916,6 @@ function checkClassRead(cx: Cx, cls: ClassSym, text: string, imported: boolean, 
   return true;
 }
 
-// The class that e names, written as `C` or `ns.C`, or undefined when e names no class
 export function classNamed(cx: Cx, e: Expr): ClassSym | undefined {
   if (e.kind === "Ident") {
     const b = lookup(cx, e.name);
@@ -1031,8 +927,6 @@ export function classNamed(cx: Cx, e: Expr): ClassSym | undefined {
   return b !== undefined && b.k === "class" ? b.cls : undefined;
 }
 
-// `C.name`, a read of a static property of class cls, written as `C` or `ns.C`. A static property is
-// inherited, and tsac does not support assigning it.
 export function checkStaticRead(cx: Cx, e: Expr & { kind: "Member" }, cls: ClassSym, env: Env): Checked {
   let c: ClassSym | undefined = cls;
   let sym: VarSym | undefined = undefined;
@@ -1061,7 +955,6 @@ export function checkStaticRead(cx: Cx, e: Expr & { kind: "Member" }, cls: Class
   return checkBinding(cx, { k: "var", sym: sym }, text + "." + e.name, imported, e.pos, env);
 }
 
-// `C.name(args)`, a call of a static method of class cls, written as `C` or `ns.C`
 export function checkStaticCall(
   cx: Cx,
   e: Expr & { kind: "Call" },
@@ -1094,7 +987,6 @@ export function checkStaticCall(
   };
 }
 
-// `new C(args)`.
 export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, generic: ClassSym, env: Env): Checked {
   let cls = generic;
   if (e.typeArgs !== undefined) {
@@ -1118,7 +1010,6 @@ export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, generic: ClassS
   let inferred = false;
   const gi = generic.init;
   if (e.typeArgs === undefined && generic.typeParams.length > 0 && gi !== undefined) {
-    // The type arguments are inferred from the arguments of the constructor that `new` runs
     const r = inferCall(cx, generic.typeParams, e.args, e.pos, env, gi.params.slice(1), gi.required - 1);
     if (r === undefined) return errorResult();
     const inst = classOf(cx, substitute(cx, [{ k: "obj", obj: generic.obj }], r.map, e.pos));

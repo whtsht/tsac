@@ -1,43 +1,23 @@
-// Inlining of calls.
-//
-// A call of a small function is replaced with a copy of the function's body (TExpr "inline"). The C
-// compiler inlines the same calls, but it cannot remove the allocations of the garbage collector in the
-// copied bodies. With the body in the caller, the optimizer can tell within one function whether an
-// allocated object or function value outlives the call.
-//
-// The bodies are expanded bottom-up: a body copied into a caller already has its own calls expanded. A
-// call is not expanded when its callee is being expanded, which stops recursion.
-
 import { FuncSym, LValue, Rep, repOf, repOfType, TExpr, TFunc, TProgram, TStmt, VarSym } from "../tir.ts";
 
-// The largest number of expressions and statements in an expanded body that is copied into callers
 const MAX_SIZE = 30;
 
 interface Body {
   stmts: TStmt[];
   size: number;
-  // The body creates a function value. Its C function would be emitted once per copy, so the body is not
-  // copied.
   closure: boolean;
 }
 
 interface Ctx {
-  // The functions and their expanded bodies, by C name
   funcs: Map<string, TFunc>;
   done: Map<string, Body>;
-  // The functions whose bodies are being expanded
   active: Map<string, boolean>;
   nextVar: number;
 }
 
-// The state of one expansion or copy of a body
 interface Copy {
   ctx: Ctx;
-  // For a copy into a caller: the fresh variables that replace the variables of the body, by C name.
-  // Undefined while a function's own body is expanded, which keeps its variables.
   vars: Map<string, VarSym> | undefined;
-  // For a copy of a constructor's body: the copy of `this`, which a return statement without a value
-  // returns
   self: VarSym | undefined;
   size: number;
   closure: boolean;
@@ -70,17 +50,12 @@ function expanded(ctx: Ctx, f: TFunc): Body {
   return b;
 }
 
-// The copy of the body of callee for a call with the given (already copied) arguments and result
-// representation, or undefined when the call is not expanded. For a constructor, args[0] allocates the
-// instance, which the copy returns.
 function expand(c: Copy, callee: FuncSym, args: TExpr[], rep: Rep, ctor: boolean): TExpr | undefined {
   const ctx = c.ctx;
   const f = ctx.funcs.get(callee.cname);
   if (f === undefined || f.intrinsic !== undefined || ctx.active.has(callee.cname)) return undefined;
   const b = expanded(ctx, f);
   if (b.size > MAX_SIZE || b.closure || args.length < callee.params.length) return undefined;
-  // A method that overrides another can declare parameters or a return type with other representations
-  // than the method that the call names
   if (!ctor && repOfType(callee.ret) !== rep) return undefined;
   for (let i = 0; i < callee.params.length; i++) {
     const p = callee.params[i];
@@ -91,8 +66,6 @@ function expand(c: Copy, callee: FuncSym, args: TExpr[], rep: Rep, ctor: boolean
   const params: VarSym[] = [];
   for (const p of callee.params) params.push(fresh(copy, p));
   if (ctor) copy.self = params[0];
-  // A method that declares fewer parameters than the method that the call names ignores the remaining
-  // arguments, which are still evaluated
   const body: TStmt[] = [];
   for (let i = callee.params.length; i < args.length; i++) {
     const a = args[i];
@@ -223,8 +196,6 @@ function mapLValue(c: Copy, lv: LValue): LValue {
   }
 }
 
-// The children of each node are copied in evaluation order, so that a variable is replaced after its
-// declaration has been copied
 function mapExpr(c: Copy, e: TExpr): TExpr {
   c.size += 1;
   switch (e.k) {
@@ -396,7 +367,6 @@ function mapExpr(c: Copy, e: TExpr): TExpr {
       const args = mapExprs(c, e.args);
       const params: VarSym[] = [];
       for (const p of e.params) params.push(fresh(c, p));
-      // The return statements of a nested body return from that body, not from a constructor
       const self = c.self;
       c.self = undefined;
       const body = mapStmts(c, e.body);

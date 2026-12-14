@@ -1,10 +1,3 @@
-// Intrinsic functions: functions that depend on Deno, such as those of src/sys.ts and of the host module
-// of the benchmarks (benchmarks/awfy/host.ts). tsac compiles a function marked
-// `// @tsac-intrinsic` into a call to a runtime function (runtime/tsac.h, "Host operations") that
-// behaves as the body does under `deno run -A`. The declaration is accepted only if its tokens from
-// `function` to the closing brace equal those of the declaration below with the same name, so each
-// runtime function implements a known body. tsac does not parse the body; tsc checks it.
-
 import { tokenize, tokenKey } from "../lexer.ts";
 import { FuncDecl } from "../ast.ts";
 import { Diag } from "../diag.ts";
@@ -16,7 +9,6 @@ import { layoutOf } from "./resolve.ts";
 interface IntrinsicDef {
   name: string;
   source: string;
-  // The runtime function; "" when the compiler emits the code (see TIntrinsic)
   fn: string;
 }
 
@@ -77,8 +69,6 @@ const INTRINSICS: IntrinsicDef[] = [
     fn: "tsac_sys_current_directory",
   },
   {
-    // The directory of the module that declares the function, as Deno sees it when it runs the
-    // program from the paths given to tsac
     name: "dirOfModule",
     source: 'function dirOfModule(): string { return new URL(".", import.meta.url).pathname; }',
     fn: "",
@@ -95,7 +85,6 @@ function findIntrinsic(name: string): IntrinsicDef | undefined {
 function sameKeys(keys: string[], source: string): boolean {
   const diags: Diag[] = [];
   const toks = tokenize(source, diags);
-  // The last token is the end of the source
   if (diags.length > 0 || toks.length - 1 !== keys.length) return false;
   for (let i = 0; i < keys.length; i++) {
     const t = toks[i];
@@ -104,8 +93,6 @@ function sameKeys(keys: string[], source: string): boolean {
   return true;
 }
 
-// Whether o has exactly the properties code: number, stdout: string and stderr: string. The tokens of
-// runCommand fix the name of its return type, not the type.
 function isCommandResult(o: ObjType): boolean {
   if (o.props.length !== 3) return false;
   for (const p of o.props) {
@@ -117,8 +104,6 @@ function isCommandResult(o: ObjType): boolean {
   return true;
 }
 
-// Checks the declaration f of an intrinsic function, whose tokens have the keys (FuncDecl.intrinsic) and
-// whose symbol is fn, declared in the module whose directory is dir (Module.dir). Returns its code.
 export function checkIntrinsic(
   cx: Cx,
   f: FuncDecl,

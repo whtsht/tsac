@@ -35,9 +35,9 @@ Every change: `deno task gate` passes.
 
 Tasks come from GitHub issues. An issue with the `idea` label records a problem or a change noticed during
 other work. Use the skills in `.claude/skills/`: `propose` to investigate an idea and rewrite it into an
-issue, and `impl` to implement an issue and open a pull request. The hooks in `.claude/settings.json` enforce
-these rules: they stop changes to protected files and to `main` that the owner has not approved, and they keep
-Claude from finishing before `deno task gate` passes.
+issue, and `impl` to implement an issue and open a pull request. The hooks in `.claude/settings.json` deny
+force pushes, pushes to `main`, hard resets and merges, and keep Claude from finishing before `deno task gate`
+passes.
 
 ## Pull requests
 
@@ -48,9 +48,11 @@ The Pull request section of the `impl` skill gives the format of a pull request 
 - Base optimizations and design changes on existing language implementations or published work, and name the
   source in the PR. An approach without a source needs the owner's approval first.
 - Add no code that the change does not need. Revert an optimization whose gain is within noise.
-- Do not edit `benchmarks/awfy/`, `tests/common.ts`, `tests/runner.ts`, `tests/selfhost.ts`, `tests/cdiff.ts`,
-  `benchmarks/bench.ts`, `.claude/hooks/`, `.claude/settings.json`, or the `// error:` / `// exit:` header of
-  an existing test, unless the task is to change them.
+- The protected files are `benchmarks/awfy/`, `benchmarks/bench.ts`, `tests/common.ts`, `tests/runner.ts`,
+  `tests/selfhost.ts`, `tests/cdiff.ts`, `tests/unit/hooks_test.ts`, `.claude/hooks/`, `.claude/settings.json`
+  and `deno.json`. A change to a protected file, a change to the `// error:` / `// exit:` header of an
+  existing test, and the removal of an existing test stay in a pull request only when the review of the `impl`
+  skill judges them needed.
 - Work on a branch and open a pull request to `main`. Never merge it; the owner merges.
 - Write all text in English: commit messages, PR titles and descriptions, comments and documents.
 - Commit messages: one imperative line that says what the commit does, with no body. Make each commit one

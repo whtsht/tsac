@@ -435,7 +435,23 @@ function binaryInfo(t: Token): BinInfo | undefined {
   return undefined;
 }
 
-const ASSIGN_OPS: AssignOp[] = ["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>="];
+const ASSIGN_OPS: AssignOp[] = [
+  "=",
+  "+=",
+  "-=",
+  "*=",
+  "/=",
+  "%=",
+  "&=",
+  "|=",
+  "^=",
+  "<<=",
+  ">>=",
+  ">>>=",
+  "&&=",
+  "||=",
+  "??=",
+];
 
 function toAssignOp(p: string): AssignOp | undefined {
   for (const op of ASSIGN_OPS) {
@@ -444,7 +460,7 @@ function toAssignOp(p: string): AssignOp | undefined {
   return undefined;
 }
 
-const UNSUPPORTED_ASSIGN: string[] = ["**=", "&&=", "||=", "??="];
+const UNSUPPORTED_ASSIGN: string[] = ["**="];
 
 function parseExpr(st: ParseState): Expr {
   if (isPunct(st, ",")) {

@@ -26,7 +26,7 @@ import {
 import { afterAssign, checkIndex, checkMember, checkTarget } from "./access.ts";
 import { checkCall, notEvaluatedMessage, recordCall, recordRead, rejectUnknown } from "./call.ts";
 import { checkThis, checkThisReady, toStringsOf } from "./class.ts";
-import { checkCoalesce, checkConditional, checkOptChain, condAsValue } from "./cond.ts";
+import { checkCoalesce, checkConditional, checkLogicalAssign, checkOptChain, condAsValue } from "./cond.ts";
 import {
   Binding,
   Checked,
@@ -299,6 +299,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return { e: { k: "arith", op: op, l: l.e, r: r.e }, ty: NUMBER, rep: "f64" };
     }
     case "Assign": {
+      if (e.op === "&&=" || e.op === "||=" || e.op === "??=") return checkLogicalAssign(cx, e, env);
       const tgt = checkTarget(cx, e.target, env, e.op !== "=");
       if (tgt === undefined) {
         checkExpr(cx, e.value, env, false);

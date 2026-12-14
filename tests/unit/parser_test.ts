@@ -294,6 +294,7 @@ Deno.test("object literals, object types and type declarations", () => {
   assertEquals(p("type = 1;"), "(= type 1)");
   assertEquals(p("{ a; }"), "{a}");
   assertEquals(p("o.p.q = o.r;"), "(= (. (. o p) q) (. o r))");
+  assertEquals(p("a ??= b ||= c &&= d;"), "(??= a (||= b (&&= c d)))");
   assertEquals(p("`a${x}b${y}`;"), '(+ (+ (+ "a" x) "b") y)');
   assertEquals(p("[1] as const as T;"), "(as (as-const [1]) T)");
   assertEquals(p("a?.b.c(x)?.[0];"), "(?. a (?. (call (. (. ?. b) c) x) (idx ?. 0)))");

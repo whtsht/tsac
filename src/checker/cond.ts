@@ -1,5 +1,15 @@
 import { CHAIN_BASE, Expr } from "../ast.ts";
-import { baseRep, CmpOp, hasSideEffect, isNullableRep, Rep, repOfType, TExpr, truthyKinds } from "../tir.ts";
+import {
+  baseRep,
+  CmpOp,
+  hasSideEffect,
+  isNullableRep,
+  Rep,
+  repOfType,
+  TExpr,
+  truthyKinds,
+  VarSym,
+} from "../tir.ts";
 import {
   assignable,
   assignmentReduced,
@@ -254,6 +264,7 @@ function nullishSyntaxError(e: Expr): string | undefined {
       break;
     case "Assign":
       if (u.op === "=") return nullishSyntaxError(u.value);
+      if (u.op === "&&=" || u.op === "||=" || u.op === "??=") return undefined;
       break;
     case "Cond": {
       const err = nullishSyntaxError(u.then);
@@ -305,6 +316,19 @@ export function checkCoalesce(
   return coalesceResult(p.l, r);
 }
 
+// Binds name in a new scope to a new constant variable that holds the value of r, with type ty in env.
+function bindTemp(cx: Cx, name: string, r: Checked, ty: Type, env: Env, pos: number): VarSym {
+  const sym = newVarSym(cx, name, true, false, pos);
+  sym.cname = "v_tmp_" + sym.id;
+  sym.declared = r.ty;
+  sym.ready = true;
+  setVar(env, sym, ty);
+  const names = new Map<string, Binding>();
+  names.set(name, { k: "var", sym: sym });
+  cx.scope = { names: names, parent: cx.scope };
+  return sym;
+}
+
 // An optional chain binds the value of its object to a variable, which rest reads with null and undefined
 // removed from its type, and short-circuits to undefined when the value is null or undefined, as
 // TypeScript's ES2020 transform lowers it.
@@ -312,16 +336,9 @@ export function checkOptChain(cx: Cx, e: Expr & { kind: "OptChain" }, env: Env):
   const object = checkExpr(cx, e.object, env, false);
   if (failed(object)) return errorResult();
   rejectUnknown(cx, object.ty, e.object.pos, "'?.' on");
-  const sym = newVarSym(cx, CHAIN_BASE, true, false, e.pos);
-  sym.cname = "v_chain_" + sym.id;
-  sym.declared = object.ty;
-  sym.ready = true;
-  const nonNull = cloneEnv(env);
-  setVar(nonNull, sym, removeNullish(object.ty));
   const outer = cx.scope;
-  const names = new Map<string, Binding>();
-  names.set(CHAIN_BASE, { k: "var", sym: sym });
-  cx.scope = { names: names, parent: outer };
+  const nonNull = cloneEnv(env);
+  const sym = bindTemp(cx, CHAIN_BASE, object, removeNullish(object.ty), nonNull, e.pos);
   const r = checkExpr(cx, e.rest, nonNull, true);
   cx.scope = outer;
   const isUndef = hasMember(object.ty, "undef");
@@ -346,6 +363,50 @@ export function checkOptChain(cx: Cx, e: Expr & { kind: "OptChain" }, env: Env):
   const skipped = rep === "void" ? undef.e : coerce(undef, rep);
   const body: TExpr = { k: "cond", cond: test, then: skipped, els: coerce(r, rep), rep: rep };
   return { e: { k: "let", sym: sym, init: init, body: body }, ty: ty, rep: rep };
+}
+
+// Whether evaluating e twice is the same as evaluating it once: TypeScript's isSimpleCopiableExpression.
+function isSimpleCopiable(e: Expr): boolean {
+  return e.kind === "Ident" || e.kind === "Num" || e.kind === "Str" || e.kind === "Bool" || e.kind === "Null";
+}
+
+// `t ??= v` is `t ?? (t = v)`, and `||=` and `&&=` likewise, as TypeScript's ES2021 transform lowers them.
+// The object and the index of t are evaluated once: one that is not simple to copy is held in a variable.
+export function checkLogicalAssign(cx: Cx, e: Expr & { kind: "Assign" }, env: Env): Checked {
+  const op = e.op === "&&=" ? "&&" : e.op === "||=" ? "||" : "??";
+  const outer = cx.scope;
+  const temps: { sym: VarSym; init: TExpr }[] = [];
+  let target = e.target;
+  if ((target.kind === "Member" || target.kind === "Index") && !isSimpleCopiable(target.object)) {
+    const o = checkExpr(cx, target.object, env, false);
+    if (failed(o)) return errorResult();
+    temps.push({ sym: bindTemp(cx, "?.object", o, o.ty, env, e.pos), init: coerceTo(o, o.ty) });
+    const object: Expr = { kind: "Ident", name: "?.object", pos: target.object.pos };
+    target = target.kind === "Member"
+      ? { kind: "Member", object: object, name: target.name, pos: target.pos }
+      : { kind: "Index", object: object, index: target.index, pos: target.pos };
+  }
+  if (target.kind === "Index" && !isSimpleCopiable(target.index)) {
+    const i = checkExpr(cx, target.index, env, false);
+    if (failed(i)) return errorResult();
+    temps.push({ sym: bindTemp(cx, "?.index", i, i.ty, env, e.pos), init: coerceTo(i, i.ty) });
+    const index: Expr = { kind: "Ident", name: "?.index", pos: target.index.pos };
+    target = { kind: "Index", object: target.object, index: index, pos: target.pos };
+  }
+  const assign: Expr = { kind: "Assign", op: "=", target: target, value: e.value, pos: e.pos };
+  const r = checkValue(
+    cx,
+    { kind: "Binary", op: op, left: target, right: assign, pos: e.pos },
+    env,
+    undefined,
+  );
+  cx.scope = outer;
+  let out = r.e;
+  for (let i = temps.length - 1; i >= 0; i--) {
+    const t = temps[i];
+    if (t !== undefined) out = { k: "let", sym: t.sym, init: t.init, body: out };
+  }
+  return { e: out, ty: r.ty, rep: r.rep };
 }
 
 // A chain whose value is not undefined has an object that is neither null nor undefined.

@@ -1,10 +1,10 @@
 import { ClassDecl, Expr, Method, Param, Stmt, TypeNode } from "../ast.ts";
-import { ClassDesc, FuncSym, repOfType, TExpr, VarSym } from "../tir.ts";
+import { ClassDesc, FuncSym, TExpr, VarSym } from "../tir.ts";
 import { findProp, ObjType, STRING, Type, typeEquals, typeToString, UNDEFINED, union } from "../types.ts";
 import {
   acceptsUndefined,
   checkCallArgs,
-  checkGenericCall,
+  checkFuncCall,
   inferCall,
   notEvaluatedMessage,
   recordCall,
@@ -981,16 +981,7 @@ export function checkStaticCall(
   const text = owner.kind === "Ident" ? owner.name : cls.name;
   const imported = owner.kind !== "Ident" || isImported(cx, owner.name);
   if (!checkClassRead(cx, cls, text, imported, callee.pos)) return errorResult();
-  if (fn.typeParams.length > 0) return checkGenericCall(cx, fn, e, env, undefined);
-  recordCall(cx, fn, e.pos);
-  const args = checkCallArgs(cx, e.args, e.pos, env, fn.params, fn.required);
-  if (args === undefined) return errorResult();
-  invalidateCall(cx, env, fn);
-  return {
-    e: { k: "call", fn: fn, args: args },
-    ty: fn.ret === undefined ? NEVER : fn.ret,
-    rep: repOfType(fn.ret),
-  };
+  return checkFuncCall(cx, fn, e, env);
 }
 
 export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, generic: ClassSym, env: Env): Checked {

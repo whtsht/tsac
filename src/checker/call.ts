@@ -163,7 +163,10 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     report(cx, callee.pos, "This expression is not callable.");
     return errorResult();
   }
-  const fn = b.fn;
+  return checkFuncCall(cx, b.fn, e, env);
+}
+
+export function checkFuncCall(cx: Cx, fn: FuncSym, e: Expr & { kind: "Call" }, env: Env): Checked {
   if (fn.typeParams.length > 0) return checkGenericCall(cx, fn, e, env, undefined);
   recordCall(cx, fn, e.pos);
   const args = checkCallArgs(cx, e.args, e.pos, env, fn.params, fn.required);

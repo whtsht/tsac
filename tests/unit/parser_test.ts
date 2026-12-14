@@ -128,14 +128,21 @@ function st(s: Stmt): string {
       const fn = (name: string, params: Param[], ret: string, body: Stmt[]) =>
         "(" + name + " (" + params.map((p) => p.name + (p.optional ? "?" : "") + ":" + ty(p.type)).join(" ") +
         ")" + ret + " " + body.map(st).join(" ") + ")";
+      const access = (a: string) => a === "public" ? "" : a + " ";
       const members = s.fields.map((f) =>
-        "(" + (f.declare ? "declare " : "") + f.name + ":" + ty(f.type) + ")"
+        "(" + access(f.access) + (f.declare ? "declare " : "") + (f.readonly ? "readonly " : "") + f.name +
+        ":" + ty(f.type) + (f.init === undefined ? "" : " = " + ex(f.init)) + ")"
       )
-        .concat(s.ctor === undefined ? [] : [fn("constructor", s.ctor.params, "", s.ctor.body)])
+        .concat(
+          s.ctor === undefined ? [] : [
+            fn((s.ctor.synthesized ? "synthesized " : "") + "constructor", s.ctor.params, "", s.ctor.body),
+          ],
+        )
         .concat(
           s.methods.map((m) =>
             fn(
-              (m.override ? "override " : "") + m.name + tyParams(m.typeParams),
+              access(m.access) + (m.override ? "override " : "") + (m.kind === "method" ? "" : m.kind + " ") +
+                m.name + tyParams(m.typeParams),
               m.params,
               ":" + ty(m.ret),
               m.body,
@@ -158,7 +165,8 @@ function st(s: Stmt): string {
             ")"
           ),
         );
-      const base = s.base === undefined ? "" : " extends " + s.base.name + tyArgs(s.base.args);
+      const base = (s.base === undefined ? "" : " extends " + s.base.name + tyArgs(s.base.args)) +
+        (s.implements.length === 0 ? "" : " implements " + s.implements.map(ty).join(","));
       return "(" + (s.exported ? "export " : "") + "class " + s.name + tyParams(s.typeParams) + base +
         members.map((m) => " " + m).join("") +
         ")";
@@ -323,15 +331,24 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "class A { m(): void { super.m(); } }",
       "super();",
       "class A { static x: number; }",
-      "class A { private x: number; }",
-      "class A { get x(): number { return 1; } }",
-      "class A { x = 1; }",
-      "class A { x?: number; }",
       "class A { x; }",
+      "class A { x = y; }",
+      "class A { declare x: number = 1; }",
+      "class A { private #x: number; }",
+      "class A { readonly private x: number; }",
+      "class A { private private x: number; }",
+      "class A { readonly m(): void {} }",
+      "class A { get x(y: number): number { return y; } }",
+      "class A { set x(): void {} }",
+      "class A { set x(y: number): void {} }",
+      "class A { get x: number; }",
+      "class A { static get x(): number { return 1; } }",
+      "class A { private static x = 1; }",
+      "class A { private constructor() {} }",
+      "class A { # x: number; }",
       "class A { m() {} }",
       "class A { constructor(): void {} }",
       "class A { constructor() {} constructor() {} }",
-      "class A { #x: number; }",
       "function f(): void { class A {} }",
       "this;",
       "switch (x) { case 1: let y = 1; }",
@@ -496,6 +513,22 @@ Deno.test("class declarations", () => {
   assertEquals(
     p("class A { static x = 1; static y: number | null = A.x; }"),
     "(class A (static x = 1) (static y:(number|null) = (. A x)))",
+  );
+  assertEquals(
+    p(
+      "class A extends B implements I, J<number> { public x: number = 1; private readonly y?: string; " +
+        "static readonly z = 1; #w = true; f = (a: number): number => a; }",
+    ),
+    "(class A extends B implements I,J<number> (x:number = 1) (private readonly y:(string|undefined)) " +
+      "(private #w:boolean = true) (f:(fn (a:number) number) = (=> (a:number):number a)) (synthesized constructor () ) (static z = 1))",
+  );
+  assertEquals(
+    p(
+      "class A { get x(): number { return 1; } set x(v: number) {} protected override get(): void {} " +
+        "#m(): void {} get #p(): number { return 1; } }",
+    ),
+    "(class A (get x ():number (return 1)) (set x (v:number):void ) (protected override get ():void ) " +
+      "(private #m ():void ) (private get #p ():number (return 1)))",
   );
 });
 

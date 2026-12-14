@@ -63,9 +63,11 @@ import { invarianceNote, mentionsParam, resolveType, satisfies, substitute } fro
 import {
   addCall,
   callableBeforeInit,
+  checkAccess,
   checkStaticCall,
   classNamed,
   classOf,
+  findAccessor,
   findMethod,
   instantiateFn,
   isThis,
@@ -415,10 +417,13 @@ function checkClassMethodCall(
     return { e: { k: "tostr", e: obj.e }, ty: STRING, rep: "str" };
   }
   if (fn === undefined) {
-    if (findProp(cls.obj, callee.name) !== undefined) return checkPropCall(cx, e, callee, obj, env);
+    if (findProp(cls.obj, callee.name) !== undefined || findAccessor(cls, callee.name) !== undefined) {
+      return checkPropCall(cx, e, callee, obj, env);
+    }
     report(cx, callee.pos, "Property '" + callee.name + "' does not exist on type '" + cls.name + "'.");
     return errorResult();
   }
+  if (!checkAccess(cx, cls, callee.name, callee.name, callee.pos)) return errorResult();
   if (fn.typeParams.length > 0) return checkGenericCall(cx, fn, e, env, obj.e);
   recordCall(cx, fn, e.pos);
   const args = checkCallArgs(cx, e.args, e.pos, env, fn.params.slice(1), fn.required - 1);

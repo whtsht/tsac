@@ -24,7 +24,14 @@ import {
   widen,
 } from "../types.ts";
 import { afterAssign, checkIndex, checkMember, checkTarget } from "./access.ts";
-import { checkCall, notEvaluatedMessage, recordCall, recordRead, rejectUnknown } from "./call.ts";
+import {
+  checkCall,
+  checkCallArgs,
+  notEvaluatedMessage,
+  recordCall,
+  recordRead,
+  rejectUnknown,
+} from "./call.ts";
 import { checkThis, checkThisReady, toStringsOf } from "./class.ts";
 import { checkCoalesce, checkConditional, checkLogicalAssign, checkOptChain, condAsValue } from "./cond.ts";
 import {
@@ -35,6 +42,7 @@ import {
   Env,
   errorResult,
   failed,
+  NEVER,
   neverMessage,
   report,
   requireNumber,
@@ -259,6 +267,10 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
     case "Update": {
       const tgt = checkTarget(cx, e.target, env, true);
       if (tgt === undefined) return errorResult();
+      if (tgt.k === "setter") {
+        report(cx, e.pos, e.op + " on an accessor property is not supported yet");
+        return errorResult();
+      }
       if (tgt.lv.k === "elem" || tgt.lv.k === "arrlen") {
         report(cx, e.pos, e.op + " on an array element or length is not supported yet");
         return errorResult();
@@ -304,6 +316,25 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       if (tgt === undefined) {
         checkExpr(cx, e.value, env, false);
         return errorResult();
+      }
+      if (tgt.k === "setter") {
+        if (e.op !== "=") {
+          report(cx, e.pos, "compound assignment to an accessor property is not supported yet");
+          checkExpr(cx, e.value, env, false);
+          return errorResult();
+        }
+        const args = checkCallArgs(cx, [e.value], e.value.pos, env, tgt.fn.params.slice(1), 1);
+        if (args === undefined) return errorResult();
+        invalidateCall(cx, env, tgt.fn);
+        const call: TExpr = {
+          k: "method",
+          fn: tgt.fn,
+          args: [tgt.recv].concat(args),
+          cls: tgt.cls,
+          possibleCallees: [],
+          direct: undefined,
+        };
+        return { e: call, ty: NEVER, rep: "void" };
       }
       if (e.op === "=") {
         const v = checkValue(cx, e.value, env, tgt.declared);

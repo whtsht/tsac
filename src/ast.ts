@@ -160,15 +160,22 @@ export interface TypeDecl {
   pos: number;
 }
 
+export type Access = "public" | "private" | "protected";
+
 export interface ClassField {
   name: string;
   type: TypeNode;
   declare: boolean;
+  readonly: boolean;
+  access: Access;
+  init: Expr | undefined;
   pos: number;
 }
 
 export interface Method {
+  kind: "method" | "get" | "set";
   name: string;
+  access: Access;
   typeParams: TypeParam[];
   params: Param[];
   ret: TypeNode;
@@ -180,6 +187,9 @@ export interface Method {
 export interface Constructor {
   params: Param[];
   body: Stmt[];
+  // Added by the parser to run property initializers; in a derived class it passes its arguments to
+  // the base constructor.
+  synthesized: boolean;
   pos: number;
 }
 
@@ -188,6 +198,7 @@ export interface ClassDecl {
   name: string;
   typeParams: TypeParam[];
   base: { name: string; args: TypeNode[] | undefined; pos: number } | undefined;
+  implements: TypeNode[];
   fields: ClassField[];
   ctor: Constructor | undefined;
   methods: Method[];

@@ -27,7 +27,7 @@ import {
   VarList,
 } from "./ast.ts";
 import { Diag } from "./diag.ts";
-import { INTRINSIC_MARK, Token, tokenize, tokenKey } from "./lexer.ts";
+import { INTRINSIC_MARK, opensSubstitution, Token, tokenize, tokenKey } from "./lexer.ts";
 
 interface ParseState {
   toks: Token[];
@@ -684,6 +684,10 @@ function parseCallMember(st: ParseState): Expr {
   let e = parsePrimary(st);
   while (!st.failed) {
     const t = cur(st);
+    if (t.kind === "template" && t.text.startsWith("`")) {
+      err(st, t.pos, "tagged templates are not supported");
+      break;
+    }
     if (t.kind !== "punct") break;
     if (t.text === ".") {
       st.i += 1;
@@ -752,6 +756,7 @@ function parsePrimary(st: ParseState): Expr {
     st.i += 1;
     return { kind: "Str", value: t.value, pos: t.pos };
   }
+  if (t.kind === "template" && t.text.startsWith("`")) return parseTemplate(st);
   if (t.kind === "ident") {
     if (t.text === "true" || t.text === "false") {
       st.i += 1;
@@ -822,6 +827,35 @@ function parsePrimary(st: ParseState): Expr {
     if (t.text === "{") return parseObjectLit(st);
   }
   return rejectExpr(st, t.pos, "expected an expression but found " + describe(t));
+}
+
+// A template literal is the concatenation of its strings and substitutions, as TypeScript's ES2015 transform
+// lowers it: `a${x}b` is "a" + x + "b". The first operand is a string, so each '+' converts the substitution
+// with ToString, as the template does.
+function parseTemplate(st: ParseState): Expr {
+  let part = cur(st);
+  st.i += 1;
+  let e: Expr = { kind: "Str", value: part.value, pos: part.pos };
+  while (!st.failed && opensSubstitution(part)) {
+    const sub = parseExpr(st);
+    e = { kind: "Binary", op: "+", left: e, right: sub, pos: sub.pos };
+    part = cur(st);
+    if (part.kind !== "template" || !part.text.startsWith("}")) {
+      err(st, part.pos, "expected '}' but found " + describe(part));
+      break;
+    }
+    st.i += 1;
+    if (part.value !== "") {
+      e = {
+        kind: "Binary",
+        op: "+",
+        left: e,
+        right: { kind: "Str", value: part.value, pos: part.pos },
+        pos: part.pos,
+      };
+    }
+  }
+  return e;
 }
 
 function parseObjectLit(st: ParseState): Expr {

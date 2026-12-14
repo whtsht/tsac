@@ -288,6 +288,9 @@ Deno.test("object literals, object types and type declarations", () => {
   assertEquals(p("type = 1;"), "(= type 1)");
   assertEquals(p("{ a; }"), "{a}");
   assertEquals(p("o.p.q = o.r;"), "(= (. (. o p) q) (. o r))");
+  assertEquals(p("`a${x}b${y}`;"), '(+ (+ (+ "a" x) "b") y)');
+  assertEquals(rejects("`a${x`;"), true);
+  assertEquals(rejects("`a${}`;"), true);
 });
 
 Deno.test("syntax creating holes and unsupported syntax are rejected", () => {

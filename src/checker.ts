@@ -286,6 +286,7 @@ function checkProgram(
     sharedKeys: new Map(),
     pending: [],
     nextObjId: 0,
+    instanceNames: new Map(),
     arrayDepth: 0,
     invalidations: 0,
     writes: new Map(),

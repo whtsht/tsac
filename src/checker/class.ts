@@ -117,7 +117,7 @@ function declareInstance(cx: Cx, g: ClassSym, obj: ObjType): ClassSym {
     bindings.set(p.name, a);
     if (mentionsParam(a)) concrete = false;
   }
-  const prefix = concrete ? g.cname + "_" + mangle(obj.typeArgs) : g.cname;
+  const prefix = concrete ? instanceName(cx, g.cname, obj.typeArgs) : g.cname;
   cx.typeParams = bindings;
   const self: Type = [{ k: "obj", obj: obj }];
   const base = obj.base === undefined ? undefined : classSymOf(cx, obj.base);
@@ -253,7 +253,15 @@ export function instantiateFn(cx: Cx, fn: FuncSym, map: Map<number, Type>): Func
   const savedParams = cx.typeParams;
   cx.mod = src.mod;
   cx.typeParams = bindings;
-  const inst = newFuncSym(cx, fn.name, src.params, src.ret, fn.cname + "_" + mangle(args), src.self, src.pos);
+  const inst = newFuncSym(
+    cx,
+    fn.name,
+    src.params,
+    src.ret,
+    instanceName(cx, fn.cname, args),
+    src.self,
+    src.pos,
+  );
   cx.mod = savedMod;
   cx.typeParams = savedParams;
   cx.fnInstances.set(key, inst);
@@ -271,16 +279,19 @@ export function instantiateFn(cx: Cx, fn: FuncSym, map: Map<number, Type>): Func
   return inst;
 }
 
-function mangle(args: Type[]): string {
+function instanceName(cx: Cx, prefix: string, args: Type[]): string {
   const names: string[] = [];
   for (const a of args) names.push(typeToString(a));
   const s = names.join(",");
-  let out = "";
+  let name = prefix + "_";
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
-    if ((c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57)) out += s.slice(i, i + 1);
-    else out += "_" + c + "_";
+    if ((c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57)) name += s.slice(i, i + 1);
+    else name += "_" + c + "_";
   }
+  let out = name;
+  for (let n = 2; cx.instanceNames.has(out); n++) out = name + "_" + n;
+  cx.instanceNames.set(out, true);
   return out;
 }
 

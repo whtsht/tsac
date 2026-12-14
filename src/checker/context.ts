@@ -90,6 +90,7 @@ export interface Cx {
   sharedKeys: Map<string, boolean>;
   pending: PendingObj[];
   nextObjId: number;
+  instanceNames: Map<string, boolean>;
   arrayDepth: number;
   invalidations: number;
   writes: Map<string, Writes>;

@@ -1,7 +1,9 @@
 import { Expr } from "../ast.ts";
 import {
+  ClassDesc,
   elemRepOfType,
   elemValueRep,
+  FuncSym,
   isNullableRep,
   Layout,
   LValue,
@@ -28,6 +30,7 @@ import {
 import {
   acceptsUndefined,
   Checked,
+  ClassSym,
   coerce,
   Cx,
   Env,
@@ -39,6 +42,7 @@ import {
   reportReceiver,
 } from "./context.ts";
 import {
+  invalidateCall,
   invalidateElements,
   invalidateProperty,
   isDefinitelyAssigned,
@@ -54,14 +58,19 @@ import {
 import { checkBinding, checkExpr, checkObjectOf, usedBeforeAssigned } from "./expr.ts";
 import { uncapturedMessage } from "./closure.ts";
 import {
+  checkAccess,
   checkStaticRead,
+  checkThis,
   checkThisPropRead,
+  checkWritable,
   classNamed,
   classOf,
+  findAccessor,
   findMethod,
   isThis,
   markAssigned,
 } from "./class.ts";
+import { recordCall } from "./call.ts";
 import { closuresCrossed, isImported, lookup, namespaceMember } from "./names.ts";
 import { layoutOf } from "./resolve.ts";
 
@@ -117,6 +126,7 @@ export function writableVar(cx: Cx, target: Expr): VarSym | undefined {
 }
 
 interface Target {
+  k: "lv";
   lv: LValue;
   declared: Type;
   current: Type;
@@ -125,7 +135,15 @@ interface Target {
   init: string | undefined;
 }
 
-export function checkTarget(cx: Cx, target: Expr, env: Env, reads: boolean): Target | undefined {
+// An assignment target that is an accessor property: the assignment calls its 'set' accessor.
+export interface Setter {
+  k: "setter";
+  fn: FuncSym;
+  recv: TExpr;
+  cls: ClassDesc;
+}
+
+export function checkTarget(cx: Cx, target: Expr, env: Env, reads: boolean): Target | Setter | undefined {
   if (target.kind === "Index") return elementTarget(cx, target, env);
   if (target.kind === "Member") {
     if (classNamed(cx, target.object) !== undefined) {
@@ -147,6 +165,7 @@ export function checkTarget(cx: Cx, target: Expr, env: Env, reads: boolean): Tar
         return undefined;
       }
       return {
+        k: "lv",
         lv: { k: "arrlen", arr: obj.e },
         declared: NUMBER,
         current: NUMBER,
@@ -159,6 +178,14 @@ export function checkTarget(cx: Cx, target: Expr, env: Env, reads: boolean): Tar
       report(cx, target.pos, "Cannot assign to '" + target.name + "' because it is a read-only property.");
       return undefined;
     }
+    const cls = classOf(cx, obj.ty);
+    if (cls !== undefined && findAccessor(cls, target.name) !== undefined) {
+      return setterOf(cx, target, obj, cls, env);
+    }
+    if (
+      cls !== undefined && (!checkAccess(cx, cls, target.name, target.name, target.pos) ||
+        !checkWritable(cx, cls, target))
+    ) return undefined;
     const found = propertyOf(cx, obj, target, obj.ty);
     if (found === undefined) return undefined;
     if (!found.uniform) {
@@ -175,6 +202,7 @@ export function checkTarget(cx: Cx, target: Expr, env: Env, reads: boolean): Tar
     const ofThis = cx.ctor !== undefined && isThis(target.object);
     if (ofThis && reads) checkThisPropRead(cx, env, target.name, target.pos);
     return {
+      k: "lv",
       lv: { k: "prop", obj: obj.e, layout: found.layout, name: target.name, rep: found.rep },
       declared: found.type,
       current: ref === undefined ? found.type : refType(env, ref),
@@ -190,12 +218,55 @@ export function checkTarget(cx: Cx, target: Expr, env: Env, reads: boolean): Tar
     return undefined;
   }
   return {
+    k: "lv",
     lv: { k: "var", sym: sym },
     declared: sym.declared,
     current: varType(env, sym),
     sym: sym,
     ref: undefined,
     init: undefined,
+  };
+}
+
+function setterOf(
+  cx: Cx,
+  target: Expr & { kind: "Member" },
+  obj: Checked,
+  cls: ClassSym,
+  env: Env,
+): Setter | undefined {
+  const fn = findMethod(cls, "set " + target.name);
+  if (fn === undefined) {
+    report(cx, target.pos, "Cannot assign to '" + target.name + "' because it is a read-only property.");
+    return undefined;
+  }
+  if (!checkAccess(cx, cls, "set " + target.name, target.name, target.pos)) return undefined;
+  if (cx.ctor !== undefined && isThis(target.object)) checkThis(cx, env, target.pos);
+  recordCall(cx, fn, target.pos);
+  return { k: "setter", fn: fn, recv: obj.e, cls: cls.desc };
+}
+
+// A read of an accessor property calls its 'get' accessor, like a method call.
+function getterOf(cx: Cx, e: Expr & { kind: "Member" }, obj: Checked, cls: ClassSym, env: Env): Checked {
+  const fn = findMethod(cls, "get " + e.name);
+  if (fn === undefined) {
+    report(
+      cx,
+      e.pos,
+      "property '" + e.name + "' has a 'set' accessor but no 'get' accessor (reading it gives undefined; " +
+        "not supported)",
+    );
+    return errorResult();
+  }
+  if (!checkAccess(cx, cls, "get " + e.name, e.name, e.pos)) return errorResult();
+  if (cx.ctor !== undefined && isThis(e.object)) checkThis(cx, env, e.pos);
+  recordCall(cx, fn, e.pos);
+  invalidateCall(cx, env, fn);
+  const ty = fn.ret === undefined ? NEVER : fn.ret;
+  return {
+    e: { k: "method", fn: fn, args: [obj.e], cls: cls.desc, possibleCallees: [], direct: undefined },
+    ty: ty,
+    rep: repOfType(fn.ret),
   };
 }
 
@@ -225,6 +296,7 @@ function elementTarget(cx: Cx, target: Expr & { kind: "Index" }, env: Env): Targ
   }
   const ref = narrowRef(cx, target, env);
   return {
+    k: "lv",
     lv: { k: "elem", elem: elemRepOfType(elem), arr: obj.e, index: index.e },
     declared: elem,
     current: ref === undefined ? elem : refType(env, ref),
@@ -362,10 +434,12 @@ export function memberOf(cx: Cx, e: Expr & { kind: "Member" }, given: Checked, e
     return { e: node, ty: ty, rep: "f64" };
   }
   const cls = classOf(cx, obj.ty);
+  if (cls !== undefined && findAccessor(cls, e.name) !== undefined) return getterOf(cx, e, obj, cls, env);
   if (cls !== undefined && findMethod(cls, e.name) !== undefined) {
     report(cx, e.pos, "methods cannot be used as values (not supported yet); call the method instead");
     return errorResult();
   }
+  if (cls !== undefined && !checkAccess(cx, cls, e.name, e.name, e.pos)) return errorResult();
   const found = propertyOf(cx, obj, e, given.ty);
   if (found === undefined) return errorResult();
   if (cx.ctor !== undefined && isThis(e.object)) checkThisPropRead(cx, env, e.name, e.pos);

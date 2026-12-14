@@ -742,6 +742,7 @@ function exprUsesThis(e: Expr): boolean {
     case "Index":
       return exprUsesThis(e.object) || exprUsesThis(e.index);
     case "As":
+    case "NonNull":
       return exprUsesThis(e.expr);
     case "Cond":
       return exprUsesThis(e.cond) || exprUsesThis(e.then) || exprUsesThis(e.else);

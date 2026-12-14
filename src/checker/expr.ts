@@ -13,6 +13,7 @@ import {
   NUMBER,
   numLit,
   ObjType,
+  removeNullish,
   STRING,
   strLit,
   Type,
@@ -378,7 +379,34 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       const target = resolveType(cx, e.type);
       return checkCast(cx, checkValue(cx, e.expr, env, target), target, e.pos);
     }
+    case "NonNull":
+      return checkNonNull(cx, checkExpr(cx, e.expr, env, false), e.pos);
   }
+}
+
+// Every type tag but undefined, null and the hole of an array.
+const NON_NULLISH_TAGS = [1, 2, 3, 4, 5, 6, 9];
+
+// `e!` removes null and undefined from the type of e. JavaScript does not check the value; zelk checks it
+// as it checks 'as', because the representation of a type without null and undefined may have no room for
+// them.
+function checkNonNull(cx: Cx, r: Checked, pos: number): Checked {
+  const ty = removeNullish(r.ty);
+  if (failed(r) || ty.length === r.ty.length) return r;
+  if (ty.length === 0) {
+    report(cx, pos, neverMessage("the operand of '!' without null and undefined"));
+    return errorResult();
+  }
+  const cast: TExpr = {
+    k: "cast",
+    e: r.e,
+    tags: NON_NULLISH_TAGS,
+    arrType: undefined,
+    cls: undefined,
+    target: typeToString(ty),
+  };
+  const rep = repOfType(ty);
+  return { e: coerce({ e: cast, ty: ty, rep: r.rep }, rep), ty: ty, rep: rep };
 }
 
 function memberTag(m: Member): number {

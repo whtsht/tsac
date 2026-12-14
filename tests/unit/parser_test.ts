@@ -61,6 +61,8 @@ function ex(e: Expr): string {
       return "(idx " + ex(e.object) + " " + ex(e.index) + ")";
     case "As":
       return "(as " + ex(e.expr) + " " + ty(e.type) + ")";
+    case "NonNull":
+      return "(! " + ex(e.expr) + ")";
     case "Cond":
       return "(? " + ex(e.cond) + " " + ex(e.then) + " " + ex(e.else) + ")";
     case "New":
@@ -308,7 +310,6 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "a ?? b || c;",
       "a && b ?? c;",
       "x?.y;",
-      "x!;",
       "class A extends b.B {}",
       "class A { override x: number; }",
       "class A { override static m(): void {} }",

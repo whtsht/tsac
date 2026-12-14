@@ -91,6 +91,7 @@ function assignsTo(e: Expr, name: string): boolean {
     case "Index":
       return assignsTo(e.object, name) || assignsTo(e.index, name);
     case "As":
+    case "NonNull":
       return assignsTo(e.expr, name);
     case "Cond":
       return assignsTo(e.cond, name) || assignsTo(e.then, name) || assignsTo(e.else, name);
@@ -227,7 +228,7 @@ export function equalityExpr(op: CmpOp, l: Checked, r: Checked): TExpr {
 
 function nullishSyntaxError(e: Expr): string | undefined {
   let u = e;
-  while (u.kind === "Paren" || u.kind === "As") u = u.expr;
+  while (u.kind === "Paren" || u.kind === "As" || u.kind === "NonNull") u = u.expr;
   switch (u.kind) {
     case "Call":
     case "Member":

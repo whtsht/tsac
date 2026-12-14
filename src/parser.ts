@@ -709,8 +709,8 @@ function parseCallMember(st: ParseState): Expr {
       err(st, t.pos, "optional chaining ?. is not supported");
       break;
     } else if (t.text === "!" && !t.nlBefore) {
-      err(st, t.pos, "non-null assertion ! is not supported");
-      break;
+      st.i += 1;
+      e = { kind: "NonNull", expr: e, pos: t.pos };
     } else {
       break;
     }

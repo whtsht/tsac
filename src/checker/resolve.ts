@@ -611,6 +611,7 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
       const type = resolveTypeNode(cx, p.type);
       if (p.rest) checkRestType(cx, type, p.pos);
       rest = p.rest;
+      // Only the type of a nested function declaration (declareNestedFunctions) has default values.
       const optional = p.optional || p.init !== undefined;
       params.push({
         name: p.name,

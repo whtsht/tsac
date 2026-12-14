@@ -220,6 +220,7 @@ function parsePrimaryType(st: ParseState): TypeNode {
   const t = cur(st);
   if (t.kind === "punct" && t.text === "(" && isArrowAhead(st)) {
     const params = parseParams(st);
+    rejectInitializers(st, params);
     expectPunct(st, "=>");
     return { kind: "TFunc", params: params, ret: parseType(st), pos: t.pos };
   }
@@ -369,6 +370,7 @@ function parseObjectType(st: ParseState): TypeNode {
       }
       if (st.failed) break;
       const params = parseParams(st);
+      rejectInitializers(st, params);
       if (!st.failed && !isPunct(st, ":")) {
         err(
           st,
@@ -1083,6 +1085,19 @@ function parseParams(st: ParseState): Param[] {
   return params;
 }
 
+function rejectInitializers(st: ParseState, params: Param[]): void {
+  for (const p of params) {
+    const init = p.init;
+    if (init !== undefined) {
+      err(
+        st,
+        init.pos,
+        "A parameter initializer is only allowed in a function or constructor implementation.",
+      );
+    }
+  }
+}
+
 function parseRestMark(st: ParseState): boolean {
   if (!isPunct(st, "...")) return false;
   st.i += 1;
@@ -1236,7 +1251,8 @@ function parseClass(st: ParseState): ClassDecl {
       const sig: Signature = { typeParams: methodTypeParams, params: params, ret: ret, pos: m.pos };
       missingImplementation(st, overloads, overloadName === m.text && overloadStatic === isStatic);
       if (!st.failed && !isPunct(st, "{")) {
-          expectSemicolon(st);
+        rejectInitializers(st, params);
+        expectSemicolon(st);
         overloads.push(sig);
         overloadName = m.text;
         overloadStatic = isStatic;

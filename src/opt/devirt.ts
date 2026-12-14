@@ -81,6 +81,8 @@ interface Flow {
   // The variables whose values come only from their declaration, assignments and, for a parameter of a
   // C function, the arguments of calls
   tracked: Map<string, boolean>;
+  // The methods of each vtable slot, by the C name of the method that added the slot
+  slots: Map<string, FuncSym[]>;
   created: Map<string, ClassDesc>;
   changed: boolean;
 }
@@ -90,6 +92,7 @@ function classFlow(prog: TProgram, exprs: TExpr[], created: Map<string, ClassDes
     classes: new Map(),
     unknown: new Map(),
     tracked: new Map(),
+    slots: new Map(),
     created: created,
     changed: true,
   };
@@ -98,6 +101,12 @@ function classFlow(prog: TProgram, exprs: TExpr[], created: Map<string, ClassDes
     if (fn.intrinsic === undefined) {
       for (const p of fn.sym.params) f.tracked.set(p.cname, true);
       addDecls(f, decls, fn.body);
+    }
+    const slot = fn.sym.vslot;
+    if (slot !== undefined) {
+      const methods = f.slots.get(slot.root.cname) ?? [];
+      methods.push(fn.sym);
+      f.slots.set(slot.root.cname, methods);
     }
   }
   addDecls(f, decls, prog.main);
@@ -166,6 +175,11 @@ function flowStep(f: Flow, e: TExpr): void {
     const self = e.init.params[0];
     if (self !== undefined) flowInto(f, self.cname, classesOf(f, e));
   } else if (e.k === "method") {
+    const slot = e.fn.vslot;
+    const fns = e.direct !== undefined || slot === undefined ? undefined : f.slots.get(slot.root.cname);
+    if (fns !== undefined) flowArgs(f, fns, e.args, 0);
+    // The methods of the created classes include those of other instantiations, whose slots have other
+    // roots. The methods of the slot also run for objects of classes that the created classes miss.
     flowArgs(f, createdMethods(e.fn, e.cls, f.created), e.args, 0);
   }
 }

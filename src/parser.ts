@@ -956,6 +956,8 @@ function parseFunction(st: ParseState): FuncDecl {
   }
   expectPunct(st, ":");
   const ret = parseType(st);
+  let body: Stmt[] = [];
+  let intrinsic: string[] | undefined = undefined;
   if (markIndex >= 0) {
     st.usedMarks.set(markIndex, true);
     const end = skipBlock(st);
@@ -964,17 +966,9 @@ function parseFunction(st: ParseState): FuncDecl {
       const t = st.toks[i];
       if (t !== undefined) keys.push(tokenKey(t));
     }
-    return {
-      kind: "FuncDecl",
-      name: name,
-      typeParams: typeParams,
-      params: params,
-      ret: ret,
-      body: [],
-      intrinsic: keys,
-      exported: false,
-      pos: pos,
-    };
+    intrinsic = keys;
+  } else {
+    body = parseFunctionBody(st);
   }
   return {
     kind: "FuncDecl",
@@ -982,8 +976,8 @@ function parseFunction(st: ParseState): FuncDecl {
     typeParams: typeParams,
     params: params,
     ret: ret,
-    body: parseFunctionBody(st),
-    intrinsic: undefined,
+    body: body,
+    intrinsic: intrinsic,
     exported: false,
     pos: pos,
   };

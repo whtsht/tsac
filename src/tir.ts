@@ -171,7 +171,10 @@ export type StrFn =
   | "decodeURIComponent";
 
 // These can throw a URIError.
-const URI_FNS: Set<StrFn> = new Set(["encodeURI", "encodeURIComponent", "decodeURI", "decodeURIComponent"]);
+function isUriFn(fn: StrFn): boolean {
+  return fn === "encodeURI" || fn === "encodeURIComponent" || fn === "decodeURI" ||
+    fn === "decodeURIComponent";
+}
 
 export function strFnRep(fn: StrFn): Rep {
   if (fn === "charCodeAt" || fn === "indexOf" || fn === "parseInt") return "f64";
@@ -483,7 +486,7 @@ export function hasSideEffect(e: TExpr): boolean {
     case "prop":
       return hasSideEffect(e.obj);
     case "strfn":
-      return e.fn === "repeat" || e.fn === "join" || URI_FNS.has(e.fn) || anySideEffect(e.args);
+      return e.fn === "repeat" || e.fn === "join" || isUriFn(e.fn) || anySideEffect(e.args);
     case "mapfn":
       return e.fn === "set" || e.fn === "delete" || anySideEffect(e.args);
     case "arrfn":

@@ -124,7 +124,7 @@ export function checkArrow(
     if (!isVoidNode(annotation)) ret = resolveType(cx, annotation);
   } else if (context !== undefined) {
     ret = context.ret;
-  } else if (e.body !== undefined) {
+  } else if (e.body !== undefined && e.expr === undefined) {
     report(
       cx,
       e.pos,
@@ -173,9 +173,10 @@ export function checkArrow(
     predeclare(cx, scope, stmts, false);
     declareNestedFunctions(cx, stmts, body);
     for (const s of stmts) inner = checkStmt(cx, s, inner, body);
-    checkFunctionEnd(cx, inner, stmts, ret, e.pos, body);
+    if (value === undefined) checkFunctionEnd(cx, inner, stmts, ret, e.pos, body);
     if (untyped) cx.dry -= 1;
-  } else if (value !== undefined && ret !== undefined) {
+  }
+  if (value !== undefined && ret !== undefined) {
     const r = checkValue(cx, value, inner, ret);
     checkAssignable(cx, value.pos, r.ty, ret);
     body.push({ k: "return", e: coerceTo(r, ret) });

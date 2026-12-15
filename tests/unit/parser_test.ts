@@ -67,6 +67,12 @@ function ex(e: Expr): string {
       return "(! " + ex(e.expr) + ")";
     case "AsConst":
       return "(as-const " + ex(e.expr) + ")";
+    case "InstanceOf":
+      return "(instanceof " + ex(e.expr) + " " + e.cls + ")";
+    case "Spread":
+      return "(... " + ex(e.expr) + ")";
+    case "ArrayRest":
+      return "(rest " + ex(e.expr) + ")";
     case "OptChain":
       return "(?. " + ex(e.object) + " " + ex(e.rest) + ")";
     case "Cond":
@@ -367,8 +373,6 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "return 1;",
       "break;",
       "while (a) { l: x; }",
-      "f(...xs);",
-      "let {a} = b;",
       "f(x) => x;",
       "for (;;) { () => { break; }; }",
       "let undefined = 1;",
@@ -419,7 +423,6 @@ Deno.test("Map types, new expressions and destructuring of Map entries", () => {
       "for (const [k, v, w] of m) {}",
       "for (const [, v] of m) {}",
       "for (const [k, v] in m) {}",
-      "const [a, b] = c;",
     ]
   ) {
     assertEquals(rejects(src), true, src);
@@ -605,4 +608,37 @@ Deno.test("a module is given the prelude names that it mentions and does not dec
   assertEquals(names("let m: RegExpMatchArray | null = null;"), ["RegExpMatchArray"]);
   assertEquals(names("class RegExp {} const r = /a/;"), []);
   assertEquals(names('import { RegExp } from "./r.ts"; const r = /a/;'), []);
+});
+
+Deno.test("binding patterns are lowered to declarations of the parts of a constant", () => {
+  assertEquals(
+    p("const [a, , b = 1, ...c] = d;"),
+    [
+      "(const 01 d)",
+      "(const a (idx 01 0))",
+      "(const 02 (idx 01 2))",
+      "(const b (? (=== 02 undefined) 1 02))",
+      "(const c (rest (call (. 01 slice) 3)))",
+    ].join("\n"),
+  );
+  assertEquals(
+    p("let {a: [x], b} = d;"),
+    ["(const 01 d)", "(const 02 (. 01 a))", "(let x (idx 02 0))", "(let b (. 01 b))"].join("\n"),
+  );
+});
+
+Deno.test("instanceof takes a class name and binds like a relational operator", () => {
+  assertEquals(p("a instanceof B;"), "(instanceof a B)");
+  assertEquals(p("a + b instanceof C === d;"), "(=== (instanceof (+ a b) C) d)");
+  assertEquals(p("!(a instanceof B) && c;"), "(&& (! (paren (instanceof a B))) c)");
+  for (const src of ["a instanceof;", "a instanceof 1;", "a instanceof b.C;", "a instanceof (B);"]) {
+    assertEquals(rejects(src), true, src);
+  }
+});
+
+Deno.test("spread elements of array literals and arguments", () => {
+  assertEquals(p("f(a, ...b);"), "(call f a (... b))");
+  assertEquals(p("[...a, 1, ...b.c];"), "[(... a) 1 (... (. b c))]");
+  assertEquals(p("new C(...a);"), "(new C (... a))");
+  for (const src of ["f(...);", "[...];", "...a;"]) assertEquals(rejects(src), true, src);
 });

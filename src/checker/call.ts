@@ -48,6 +48,7 @@ import {
   report,
   reportReceiver,
   requireNumber,
+  SPREAD_ARGUMENT,
 } from "./context.ts";
 import {
   cloneEnv,
@@ -193,7 +194,7 @@ export function inferCall(
   required: number,
   rest: boolean,
 ): { args: TExpr[]; map: Map<number, Type> } | undefined {
-  const argExprs = rest ? packRest(cx, given, params.length, required, pos) : given;
+  const argExprs = rest ? packRest(cx, given, params.length, required, pos) : fixedArgs(cx, given);
   if (argExprs === undefined) return undefined;
   if (!arityOk(cx, pos, argExprs.length, required, params.length)) return undefined;
   const checked: (Checked | undefined)[] = [];
@@ -385,12 +386,27 @@ export function packRest(
   const out: Expr[] = [];
   for (let i = 0; i < fixed; i++) {
     const a = args[i];
+    if (a !== undefined && a.kind === "Spread") {
+      report(cx, a.pos, SPREAD_ARGUMENT);
+      return undefined;
+    }
     out.push(a === undefined ? { kind: "Ident", name: "undefined", pos: pos } : a);
   }
   const elems = args.slice(fixed);
   const first = elems[0];
   out.push({ kind: "ArrayLit", elems: elems, pos: first === undefined ? pos : first.pos });
   return out;
+}
+
+// The arguments of a call of a function without a rest parameter, which cannot take a spread argument.
+function fixedArgs(cx: Cx, args: Expr[]): Expr[] | undefined {
+  for (const a of args) {
+    if (a.kind === "Spread") {
+      report(cx, a.pos, SPREAD_ARGUMENT);
+      return undefined;
+    }
+  }
+  return args;
 }
 
 export function checkCallArgs(
@@ -402,7 +418,7 @@ export function checkCallArgs(
   required: number,
   rest: boolean,
 ): TExpr[] | undefined {
-  const argExprs = rest ? packRest(cx, given, params.length, required, pos) : given;
+  const argExprs = rest ? packRest(cx, given, params.length, required, pos) : fixedArgs(cx, given);
   if (argExprs === undefined) return undefined;
   if (!arityOk(cx, pos, argExprs.length, required, params.length)) return undefined;
   const args: TExpr[] = [];
@@ -553,7 +569,7 @@ function accepts(cx: Cx, sig: FuncSym, args: Expr[], env: Env): boolean {
   if (sig.typeParams.length > 0) {
     return inferCall(cx, sig.typeParams, args, 0, env, params, sig.required - 1, sig.rest) !== undefined;
   }
-  const exprs = sig.rest ? packRest(cx, args, params.length, sig.required - 1, 0) : args;
+  const exprs = sig.rest ? packRest(cx, args, params.length, sig.required - 1, 0) : fixedArgs(cx, args);
   if (exprs === undefined) return false;
   for (let i = 0; i < exprs.length; i++) {
     const a = exprs[i];

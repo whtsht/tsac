@@ -42,6 +42,7 @@ interface ParseState {
   inFunction: boolean;
   inClass: boolean;
   usedMarks: Map<number, boolean>;
+  temps: number;
 }
 
 const RESERVED: string[] = [
@@ -221,7 +222,7 @@ function parseArrayType(st: ParseState): TypeNode {
 function parsePrimaryType(st: ParseState): TypeNode {
   const t = cur(st);
   if (t.kind === "punct" && t.text === "(" && isArrowAhead(st)) {
-    const params = parseParams(st);
+    const params = parseParams(st, undefined);
     rejectInitializers(st, params);
     expectPunct(st, "=>");
     return { kind: "TFunc", params: params, ret: parseType(st), pos: t.pos };
@@ -371,7 +372,7 @@ function parseObjectType(st: ParseState): TypeNode {
         }
       }
       if (st.failed) break;
-      const params = parseParams(st);
+      const params = parseParams(st, undefined);
       rejectInitializers(st, params);
       if (!st.failed && !isPunct(st, ":")) {
         err(
@@ -403,13 +404,14 @@ function parseObjectType(st: ParseState): TypeNode {
 
 interface BinInfo {
   prec: number;
-  op: BinaryOp | "as" | undefined;
+  op: BinaryOp | "as" | "instanceof" | undefined;
 }
 
 function binaryInfo(t: Token): BinInfo | undefined {
   if (t.kind === "ident") {
     if (t.text === "as") return { prec: 8, op: "as" };
-    if (t.text === "instanceof" || t.text === "in") return { prec: 8, op: undefined };
+    if (t.text === "instanceof") return { prec: 8, op: "instanceof" };
+    if (t.text === "in") return { prec: 8, op: undefined };
     return undefined;
   }
   if (t.kind !== "punct") return undefined;
@@ -500,7 +502,8 @@ function parseAssign(st: ParseState): Expr {
     const aop = toAssignOp(op.text);
     if (aop !== undefined) {
       if (!isAssignTarget(left)) {
-        err(st, op.pos, "invalid assignment target");
+        const pattern = aop === "=" && (left.kind === "ArrayLit" || left.kind === "ObjectLit");
+        err(st, op.pos, pattern ? "destructuring assignment is not supported" : "invalid assignment target");
         return left;
       }
       st.i += 1;
@@ -524,6 +527,7 @@ function parseAssign(st: ParseState): Expr {
 function parseArrow(st: ParseState): Expr {
   const pos = cur(st).pos;
   const params: ArrowParam[] = [];
+  const prologue: Stmt[] = [];
   if (!isPunct(st, "(")) {
     params.push({
       name: bindingName(st),
@@ -539,7 +543,7 @@ function parseArrow(st: ParseState): Expr {
     while (!st.failed && !isPunct(st, ")")) {
       const ppos = cur(st).pos;
       const rest = parseRestMark(st);
-      const name = bindingName(st);
+      const name = parseParamName(st, prologue);
       const optional = parseOptionalMark(st, rest);
       let type: TypeNode | undefined = undefined;
       if (!st.failed && isPunct(st, ":")) {
@@ -566,9 +570,10 @@ function parseArrow(st: ParseState): Expr {
   if (st.failed) return { kind: "Num", value: 0, pos: pos };
   if (!isPunct(st, "{")) {
     const e = parseAssign(st);
-    return { kind: "Arrow", params: params, ret: ret, body: undefined, expr: e, pos: arrowPos };
+    const body = prologue.length === 0 ? undefined : prologue;
+    return { kind: "Arrow", params: params, ret: ret, body: body, expr: e, pos: arrowPos };
   }
-  const body = parseFunctionBody(st);
+  const body = parseFunctionBody(st, prologue);
   return { kind: "Arrow", params: params, ret: ret, body: body, expr: undefined, pos: arrowPos };
 }
 
@@ -663,6 +668,17 @@ function parseBinary(st: ParseState, minPrec: number): Expr {
       }
       const type = parseType(st);
       left = { kind: "As", expr: left, type: type, pos: t.pos };
+      continue;
+    }
+    if (op === "instanceof") {
+      st.i += 1;
+      const c = cur(st);
+      if (c.kind !== "ident" || RESERVED.includes(c.text)) {
+        err(st, c.pos, "the right side of 'instanceof' must be the name of a class");
+        break;
+      }
+      st.i += 1;
+      left = { kind: "InstanceOf", expr: left, cls: c.text, pos: t.pos };
       continue;
     }
     st.i += 1;
@@ -781,15 +797,19 @@ function parseAccesses(st: ParseState, object: Expr): Expr {
   return e;
 }
 
+// An argument of a call or an element of an array literal: an expression, or `...` and an expression.
+function parseSpreadOr(st: ParseState): Expr {
+  const pos = cur(st).pos;
+  if (!isPunct(st, "...")) return parseAssign(st);
+  st.i += 1;
+  return { kind: "Spread", expr: parseAssign(st), pos: pos };
+}
+
 function parseArgs(st: ParseState): Expr[] {
   st.i += 1;
   const args: Expr[] = [];
   while (!st.failed && !isPunct(st, ")")) {
-    if (isPunct(st, "...")) {
-      err(st, cur(st).pos, "spread syntax is not supported");
-      break;
-    }
-    args.push(parseAssign(st));
+    args.push(parseSpreadOr(st));
     if (!isPunct(st, ")")) expectPunct(st, ",");
   }
   expectPunct(st, ")");
@@ -888,11 +908,7 @@ function parsePrimary(st: ParseState): Expr {
           err(st, cur(st).pos, "array literals with elisions are rejected because they create holes");
           break;
         }
-        if (isPunct(st, "...")) {
-          err(st, cur(st).pos, "spread syntax is not supported");
-          break;
-        }
-        elems.push(parseAssign(st));
+        elems.push(parseSpreadOr(st));
         if (!isPunct(st, "]")) expectPunct(st, ",");
       }
       expectPunct(st, "]");
@@ -939,7 +955,7 @@ function parseObjectLit(st: ParseState): Expr {
   while (!st.failed && !isPunct(st, "}")) {
     const t = cur(st);
     if (t.kind === "punct" && t.text === "...") {
-      err(st, t.pos, "spread syntax is not supported");
+      err(st, t.pos, "spread syntax is not supported in an object literal");
       break;
     }
     if (t.kind !== "ident") {
@@ -970,19 +986,189 @@ function parseVarDecls(st: ParseState): VarDecl[] {
   const kw = cur(st);
   const decl = kw.text === "const" ? "const" : "let";
   st.i += 1;
-  const decls = [parseDeclarator(st, decl, kw.pos)];
+  const decls: VarDecl[] = [];
+  parseDeclarator(st, decl, kw.pos, decls);
   while (!st.failed && isPunct(st, ",")) {
     st.i += 1;
-    decls.push(parseDeclarator(st, decl, cur(st).pos));
+    parseDeclarator(st, decl, cur(st).pos, decls);
   }
   return decls;
 }
 
-function parseDeclarator(st: ParseState, decl: "let" | "const", pos: number): VarDecl {
-  if (isPunct(st, "{") || isPunct(st, "[")) {
-    err(st, cur(st).pos, "destructuring is not supported");
+// A binding pattern, as ECMA-262 14.3.3 defines it. Each position that declares a variable or holds a
+// nested pattern is the position of the variable's name or of the pattern's first token.
+type Pattern =
+  | { kind: "Name"; name: string; pos: number }
+  | { kind: "Array"; elems: (PatternElem | undefined)[]; rest: Pattern | undefined; pos: number }
+  | { kind: "Object"; props: PatternProp[]; pos: number };
+
+// init is the default value, which applies when the value is undefined, and eqPos is the position of its '='.
+interface PatternElem {
+  target: Pattern;
+  init: Expr | undefined;
+  eqPos: number;
+}
+
+interface PatternProp {
+  key: string;
+  elem: PatternElem;
+}
+
+function parsePattern(st: ParseState): Pattern {
+  const t = cur(st);
+  if (t.kind !== "punct" || (t.text !== "[" && t.text !== "{")) {
+    return { kind: "Name", name: bindingName(st), pos: t.pos };
   }
-  const name = bindingName(st);
+  st.i += 1;
+  const isArray = t.text === "[";
+  const close = isArray ? "]" : "}";
+  const elems: (PatternElem | undefined)[] = [];
+  const props: PatternProp[] = [];
+  let rest: Pattern | undefined = undefined;
+  while (!st.failed && !isPunct(st, close)) {
+    if (isArray && isPunct(st, ",")) {
+      st.i += 1;
+      elems.push(undefined);
+      continue;
+    }
+    if (isPunct(st, "...")) {
+      if (!isArray) {
+        err(st, cur(st).pos, "a rest element in an object destructuring pattern is not supported");
+        break;
+      }
+      st.i += 1;
+      rest = parsePattern(st);
+      if (!st.failed && !isPunct(st, close)) {
+        err(st, cur(st).pos, "A rest element must be last in a destructuring pattern.");
+      }
+      break;
+    }
+    if (isArray) {
+      elems.push(parsePatternElem(st, parsePattern(st)));
+    } else {
+      const key = cur(st);
+      if (key.kind !== "ident") {
+        err(st, key.pos, "property names other than identifiers are not supported");
+        break;
+      }
+      let target: Pattern;
+      if (next(st).kind === "punct" && next(st).text === ":") {
+        st.i += 2;
+        target = parsePattern(st);
+      } else {
+        target = { kind: "Name", name: bindingName(st), pos: key.pos };
+      }
+      props.push({ key: key.text, elem: parsePatternElem(st, target) });
+    }
+    if (!isPunct(st, close)) expectPunct(st, ",");
+  }
+  expectPunct(st, close);
+  if (isArray) return { kind: "Array", elems: elems, rest: rest, pos: t.pos };
+  return { kind: "Object", props: props, pos: t.pos };
+}
+
+function parsePatternElem(st: ParseState, target: Pattern): PatternElem {
+  const eqPos = cur(st).pos;
+  if (st.failed || !isPunct(st, "=")) return { target: target, init: undefined, eqPos: eqPos };
+  st.i += 1;
+  return { target: target, init: parseAssign(st), eqPos: eqPos };
+}
+
+// The name of a variable that the lowering of a pattern introduces. No identifier has this name.
+function tempName(st: ParseState): string {
+  st.temps += 1;
+  return "0" + st.temps;
+}
+
+function ident(name: string, pos: number): Expr {
+  return { kind: "Ident", name: name, pos: pos };
+}
+
+function namedDecl(decl: "let" | "const", name: string, init: Expr, pos: number): VarDecl {
+  return { kind: "VarDecl", decl: decl, name: name, type: undefined, init: init, exported: false, pos: pos };
+}
+
+function constDecl(name: string, init: Expr, pos: number): VarDecl {
+  return namedDecl("const", name, init, pos);
+}
+
+// Appends the declarations of the variables of pattern p, which destructures the value of the constant
+// named ref. TypeScript's ES5 transform lowers a destructuring declaration the same way:
+// `const [a, b = 1] = v` is `const t = v; const a = t[0]; const t2 = t[1]; const b = t2 === void 0 ? 1 : t2`,
+// and `const {a: x} = v` is `const t = v; const x = t.a`. Each element is read once, in order, and the rest
+// of an array pattern is a slice of the array whose holes the checker replaces with undefined.
+function lowerPattern(
+  st: ParseState,
+  p: Pattern,
+  ref: string,
+  decl: "let" | "const",
+  out: VarDecl[],
+): void {
+  if (p.kind === "Name") return;
+  const value = ident(ref, p.pos);
+  if (p.kind === "Object") {
+    for (const prop of p.props) {
+      const pos = prop.elem.target.pos;
+      lowerElem(st, prop.elem, { kind: "Member", object: value, name: prop.key, pos: pos }, decl, out);
+    }
+    return;
+  }
+  for (let i = 0; i < p.elems.length; i++) {
+    const elem = p.elems[i];
+    if (elem === undefined) continue;
+    const pos = elem.target.pos;
+    const index: Expr = { kind: "Num", value: i, pos: pos };
+    lowerElem(st, elem, { kind: "Index", object: value, index: index, pos: pos }, decl, out);
+  }
+  if (p.rest === undefined) return;
+  const pos = p.rest.pos;
+  const slice: Expr = { kind: "Member", object: value, name: "slice", pos: pos };
+  const call: Expr = {
+    kind: "Call",
+    callee: slice,
+    args: [{ kind: "Num", value: p.elems.length, pos: pos }],
+    pos: pos,
+  };
+  const rest: Expr = { kind: "ArrayRest", expr: call, pos: pos };
+  lowerElem(st, { target: p.rest, init: undefined, eqPos: pos }, rest, decl, out);
+}
+
+function lowerElem(
+  st: ParseState,
+  elem: PatternElem,
+  value: Expr,
+  decl: "let" | "const",
+  out: VarDecl[],
+): void {
+  let v = value;
+  const init = elem.init;
+  if (init !== undefined) {
+    const t = tempName(st);
+    out.push(constDecl(t, v, elem.eqPos));
+    const test: Expr = {
+      kind: "Binary",
+      op: "===",
+      left: ident(t, elem.eqPos),
+      right: ident("undefined", elem.eqPos),
+      pos: elem.eqPos,
+    };
+    v = { kind: "Cond", cond: test, then: init, else: ident(t, elem.eqPos), pos: elem.eqPos };
+  }
+  const target = elem.target;
+  if (target.kind === "Name") {
+    out.push(namedDecl(decl, target.name, v, target.pos));
+    return;
+  }
+  const t = tempName(st);
+  out.push(constDecl(t, v, target.pos));
+  lowerPattern(st, target, t, decl, out);
+}
+
+// Appends the declaration of one variable, or of the variables of a pattern: the first one is a constant
+// that holds the value, at pos.
+function parseDeclarator(st: ParseState, decl: "let" | "const", pos: number, out: VarDecl[]): void {
+  const pattern = isPunct(st, "{") || isPunct(st, "[") ? parsePattern(st) : undefined;
+  const name = pattern === undefined ? bindingName(st) : tempName(st);
   let type: TypeNode | undefined = undefined;
   if (!st.failed && isPunct(st, ":")) {
     st.i += 1;
@@ -993,6 +1179,14 @@ function parseDeclarator(st: ParseState, decl: "let" | "const", pos: number): Va
     if (isPunct(st, "=")) {
       st.i += 1;
       init = parseAssign(st);
+    } else if (pattern !== undefined) {
+      err(
+        st,
+        cur(st).pos,
+        isKeyword(st, "of")
+          ? "destructuring in for-of is only supported for the entries of a Map"
+          : "A destructuring declaration must have an initializer.",
+      );
     } else if (decl === "const") {
       err(st, cur(st).pos, "'const' declarations must be initialized.");
     } else if (type === undefined) {
@@ -1003,15 +1197,16 @@ function parseDeclarator(st: ParseState, decl: "let" | "const", pos: number): Va
       );
     }
   }
-  return {
+  out.push({
     kind: "VarDecl",
-    decl: decl,
+    decl: pattern === undefined ? decl : "const",
     name: name,
     type: type,
     init: init,
     exported: false,
     pos: pos,
-  };
+  });
+  if (pattern !== undefined && !st.failed) lowerPattern(st, pattern, name, decl, out);
 }
 
 function parseSubStatement(st: ParseState): Stmt {
@@ -1133,7 +1328,8 @@ function parseFunction(st: ParseState): FuncDecl {
   if (isPunct(st, "*")) err(st, cur(st).pos, "generator functions are not supported");
   const name = bindingName(st);
   const typeParams = parseTypeParams(st);
-  const params = parseParams(st);
+  const prologue: Stmt[] = [];
+  const params = parseParams(st, prologue);
   if (!st.failed && !isPunct(st, ":")) {
     err(st, cur(st).pos, "function '" + name + "' needs a return type annotation");
   }
@@ -1151,7 +1347,7 @@ function parseFunction(st: ParseState): FuncDecl {
     }
     intrinsic = keys;
   } else {
-    body = parseFunctionBody(st);
+    body = parseFunctionBody(st, prologue);
   }
   return {
     kind: "FuncDecl",
@@ -1166,14 +1362,17 @@ function parseFunction(st: ParseState): FuncDecl {
   };
 }
 
-function parseParams(st: ParseState): Param[] {
+// A parameter that is a binding pattern is a parameter with a name that no identifier has, and the
+// declarations of the pattern's variables are appended to prologue, which starts the function's body. There
+// is no body, and no prologue, in a function type.
+function parseParams(st: ParseState, prologue: Stmt[] | undefined): Param[] {
   expectPunct(st, "(");
   const params: Param[] = [];
   let sawOptional = false;
   while (!st.failed && !isPunct(st, ")")) {
     const ppos = cur(st).pos;
     const rest = parseRestMark(st);
-    const pname = bindingName(st);
+    const pname = parseParamName(st, prologue);
     const optional = parseOptionalMark(st, rest);
     if (!st.failed && !isPunct(st, ":")) {
       err(st, cur(st).pos, "parameter '" + pname + "' needs a type annotation");
@@ -1190,6 +1389,20 @@ function parseParams(st: ParseState): Param[] {
   }
   expectPunct(st, ")");
   return params;
+}
+
+function parseParamName(st: ParseState, prologue: Stmt[] | undefined): string {
+  if (!isPunct(st, "[") && !isPunct(st, "{")) return bindingName(st);
+  if (prologue === undefined) {
+    err(st, cur(st).pos, "destructuring parameters are only supported in a function implementation");
+    return "";
+  }
+  const pattern = parsePattern(st);
+  const name = tempName(st);
+  const decls: VarDecl[] = [];
+  lowerPattern(st, pattern, name, "let", decls);
+  for (const d of decls) prologue.push(d);
+  return name;
 }
 
 function rejectInitializers(st: ParseState, params: Param[]): void {
@@ -1240,7 +1453,7 @@ function parseDefault(st: ParseState, optional: boolean, rest: boolean): Expr | 
   return parseAssign(st);
 }
 
-function parseFunctionBody(st: ParseState): Stmt[] {
+function parseFunctionBody(st: ParseState, prologue: Stmt[]): Stmt[] {
   const savedLoop = st.loopDepth;
   const savedSwitch = st.switchDepth;
   const savedFunction = st.inFunction;
@@ -1251,7 +1464,7 @@ function parseFunctionBody(st: ParseState): Stmt[] {
   st.inFunction = savedFunction;
   st.loopDepth = savedLoop;
   st.switchDepth = savedSwitch;
-  return body;
+  return prologue.concat(body);
 }
 
 const MEMBER_MODIFIERS: string[] = ["abstract", "async", "accessor"];
@@ -1438,7 +1651,8 @@ function parseClassRest(st: ParseState, name: string, pos: number): ClassDecl {
     const methodTypeParams: TypeParam[] = isDeclare ? [] : parseTypeParams(st);
     if (!isDeclare && isPunct(st, "(")) {
       if (mods.isReadonly) err(st, t.pos, "'readonly' modifier can only appear on a property declaration.");
-      const params = parseParams(st);
+      const prologue: Stmt[] = [];
+      const params = parseParams(st, prologue);
       if (m.text === "constructor" && !isStatic && kind === "method") {
         if (isOverride) err(st, m.pos, "'override' modifier cannot appear on a constructor declaration.");
         if (mods.access !== undefined) {
@@ -1448,7 +1662,7 @@ function parseClassRest(st: ParseState, name: string, pos: number): ClassDecl {
         if (!st.failed && isPunct(st, ":")) {
           err(st, cur(st).pos, "Type annotation cannot appear on a constructor declaration.");
         }
-        ctor = { params: params, body: parseFunctionBody(st), synthesized: false, pos: m.pos };
+        ctor = { params: params, body: parseFunctionBody(st, prologue), synthesized: false, pos: m.pos };
         continue;
       }
       if (kind !== "method" && isStatic) err(st, t.pos, "static accessors are not supported yet");
@@ -1490,7 +1704,7 @@ function parseClassRest(st: ParseState, name: string, pos: number): ClassDecl {
         typeParams: methodTypeParams,
         params: params,
         ret: ret,
-        body: parseFunctionBody(st),
+        body: parseFunctionBody(st, prologue),
         overloads: overloads,
         override: isOverride,
         pos: m.pos,
@@ -1636,6 +1850,19 @@ function parseLoopBody(st: ParseState): Stmt {
   return body;
 }
 
+// Whether the head of a for statement is `const [key, value] of`, which iterates the entries of a Map.
+function isEntriesHead(st: ParseState): boolean {
+  if (!isKeyword(st, "const") && !isKeyword(st, "let")) return false;
+  const shape = ["[", "", ",", "", "]", "of"];
+  for (let k = 0; k < shape.length; k++) {
+    const t = st.toks[st.i + 1 + k];
+    if (t === undefined) return false;
+    const ok = shape[k] === "" ? t.kind === "ident" : t.text === shape[k];
+    if (!ok) return false;
+  }
+  return true;
+}
+
 function parseFor(st: ParseState): Stmt {
   const pos = cur(st).pos;
   st.i += 1;
@@ -1654,23 +1881,15 @@ function parseFor(st: ParseState): Stmt {
       return parseForOfRest(st, decl, { kind: "Name", name: name, pos: namePos }, pos);
     }
   }
-  if (
-    (isKeyword(st, "const") || isKeyword(st, "let")) && next(st).kind === "punct" && next(st).text === "["
-  ) {
+  if (isEntriesHead(st)) {
     const decl = cur(st).text === "const" ? "const" : "let";
     st.i += 2;
-    const pair = "destructuring is only supported in the form 'for (const [key, value] of map)'";
     const keyPos = cur(st).pos;
     const key = bindingName(st);
-    if (!st.failed && !isPunct(st, ",")) err(st, cur(st).pos, pair);
     st.i += 1;
     const valuePos = cur(st).pos;
     const value = bindingName(st);
-    if (!st.failed && !isPunct(st, "]")) err(st, cur(st).pos, pair);
-    st.i += 1;
-    if (!st.failed && !isKeyword(st, "of")) err(st, cur(st).pos, pair);
-    if (st.failed) return { kind: "Empty", pos: pos };
-    st.i += 1;
+    st.i += 2;
     const binding: ForOfBinding = {
       kind: "Pair",
       key: key,
@@ -2109,6 +2328,7 @@ export function parse(src: string, base: number, diags: Diag[]): Program {
     inFunction: false,
     inClass: false,
     usedMarks: new Map(),
+    temps: 0,
   };
   const imports: ImportDecl[] = [];
   const exports: ExportName[] = [];

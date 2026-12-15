@@ -107,6 +107,7 @@ export type TExpr =
   | { k: "coalesce"; l: TExpr; r: TExpr; rep: Rep }
   | { k: "typeof"; e: TExpr }
   | { k: "typeis"; e: TExpr; name: string }
+  | { k: "instanceof"; e: TExpr; cls: ClassDesc }
   | {
     k: "cast";
     e: TExpr;
@@ -153,6 +154,7 @@ export type MathFn = "floor" | "sqrt" | "abs" | "round" | "max" | "min" | "sin" 
 export type StrFn =
   | "charCodeAt"
   | "charAt"
+  | "element"
   | "slice"
   | "substring"
   | "startsWith"
@@ -166,10 +168,11 @@ export type StrFn =
 export function strFnRep(fn: StrFn): Rep {
   if (fn === "charCodeAt" || fn === "indexOf" || fn === "parseInt") return "f64";
   if (fn === "startsWith" || fn === "includes") return "bool";
+  if (fn === "element") return "nstr";
   return "str";
 }
 
-export type ArrFn = "includes" | "pop" | "concat" | "slice" | "fill";
+export type ArrFn = "includes" | "pop" | "concat" | "slice" | "fill" | "fillholes";
 
 export type MapFn = "new" | "copy" | "get" | "set" | "has" | "delete" | "size";
 
@@ -354,6 +357,7 @@ export function repOf(e: TExpr): Rep {
     case "isnull":
     case "truthy":
     case "typeis":
+    case "instanceof":
     case "and":
     case "or":
       return "bool";
@@ -444,6 +448,7 @@ export function hasSideEffect(e: TExpr): boolean {
     case "unbox":
     case "typeof":
     case "typeis":
+    case "instanceof":
       return hasSideEffect(e.e);
     case "coalesce":
     case "logical":

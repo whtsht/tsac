@@ -67,6 +67,8 @@ function ex(e: Expr): string {
       return "(as-const " + ex(e.expr) + ")";
     case "InstanceOf":
       return "(instanceof " + ex(e.expr) + " " + e.cls + ")";
+    case "Spread":
+      return "(... " + ex(e.expr) + ")";
     case "OptChain":
       return "(?. " + ex(e.object) + " " + ex(e.rest) + ")";
     case "Cond":
@@ -367,7 +369,6 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "return 1;",
       "break;",
       "while (a) { l: x; }",
-      "f(...xs);",
       "f(x) => x;",
       "for (;;) { () => { break; }; }",
       "let undefined = 1;",
@@ -612,4 +613,11 @@ Deno.test("instanceof takes a class name and binds like a relational operator", 
   for (const src of ["a instanceof;", "a instanceof 1;", "a instanceof b.C;", "a instanceof (B);"]) {
     assertEquals(rejects(src), true, src);
   }
+});
+
+Deno.test("spread elements of array literals and arguments", () => {
+  assertEquals(p("f(a, ...b);"), "(call f a (... b))");
+  assertEquals(p("[...a, 1, ...b.c];"), "[(... a) 1 (... (. b c))]");
+  assertEquals(p("new C(...a);"), "(new C (... a))");
+  for (const src of ["f(...);", "[...];", "...a;"]) assertEquals(rejects(src), true, src);
 });

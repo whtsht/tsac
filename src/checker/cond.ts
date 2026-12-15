@@ -110,6 +110,7 @@ function assignsTo(e: Expr, name: string): boolean {
     case "NonNull":
     case "AsConst":
     case "InstanceOf":
+    case "Spread":
       return assignsTo(e.expr, name);
     case "OptChain":
       return assignsTo(e.object, name) || assignsTo(e.rest, name);

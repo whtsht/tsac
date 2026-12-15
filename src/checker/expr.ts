@@ -46,6 +46,7 @@ import {
   neverMessage,
   report,
   requireNumber,
+  SPREAD_ARGUMENT,
   unparen,
 } from "./context.ts";
 import { invalidateCall, isDefinitelyAssigned, varType } from "./env.ts";
@@ -419,6 +420,9 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return checkOptChain(cx, e, env);
     case "InstanceOf":
       return condAsValue(cx, e, env);
+    case "Spread":
+      report(cx, e.pos, SPREAD_ARGUMENT);
+      return errorResult();
   }
 }
 

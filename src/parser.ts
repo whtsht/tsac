@@ -797,15 +797,19 @@ function parseAccesses(st: ParseState, object: Expr): Expr {
   return e;
 }
 
+// An argument of a call or an element of an array literal: an expression, or `...` and an expression.
+function parseSpreadOr(st: ParseState): Expr {
+  const pos = cur(st).pos;
+  if (!isPunct(st, "...")) return parseAssign(st);
+  st.i += 1;
+  return { kind: "Spread", expr: parseAssign(st), pos: pos };
+}
+
 function parseArgs(st: ParseState): Expr[] {
   st.i += 1;
   const args: Expr[] = [];
   while (!st.failed && !isPunct(st, ")")) {
-    if (isPunct(st, "...")) {
-      err(st, cur(st).pos, "spread syntax is not supported");
-      break;
-    }
-    args.push(parseAssign(st));
+    args.push(parseSpreadOr(st));
     if (!isPunct(st, ")")) expectPunct(st, ",");
   }
   expectPunct(st, ")");
@@ -900,11 +904,7 @@ function parsePrimary(st: ParseState): Expr {
           err(st, cur(st).pos, "array literals with elisions are rejected because they create holes");
           break;
         }
-        if (isPunct(st, "...")) {
-          err(st, cur(st).pos, "spread syntax is not supported");
-          break;
-        }
-        elems.push(parseAssign(st));
+        elems.push(parseSpreadOr(st));
         if (!isPunct(st, "]")) expectPunct(st, ",");
       }
       expectPunct(st, "]");
@@ -951,7 +951,7 @@ function parseObjectLit(st: ParseState): Expr {
   while (!st.failed && !isPunct(st, "}")) {
     const t = cur(st);
     if (t.kind === "punct" && t.text === "...") {
-      err(st, t.pos, "spread syntax is not supported");
+      err(st, t.pos, "spread syntax is not supported in an object literal");
       break;
     }
     if (t.kind !== "ident") {

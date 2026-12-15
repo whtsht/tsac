@@ -575,6 +575,7 @@ export function declareClass(cx: Cx, top: Scope, c: ClassDecl, cname: string): v
   };
   cx.classes.set(obj.id, cls);
   checkImplements(cx, cls);
+  checkAbstractImplemented(cx, cls);
   cx.typeParams = new Map();
   top.names.set(c.name, { k: "class", cls: cls });
 }
@@ -692,13 +693,51 @@ function checkOverrideModifier(
       "This member cannot have an 'override' modifier because it is not declared in the base class '" +
         base.name + "'.",
     );
-  } else if (!f.override && overrides && base !== undefined) {
+  } else if (!f.override && overrides && base !== undefined && (f.abstract || !overridesAbstract(base, f))) {
     report(
       cx,
       f.pos,
       "This member must have an 'override' modifier because it overrides a member in the base class '" +
         base.name + "'.",
     );
+  }
+}
+
+// Whether the method that f overrides in the base class is abstract: tsc does not require 'override' on
+// its implementation, even with noImplicitOverride.
+function overridesAbstract(base: ClassSym, f: Method): boolean {
+  const key = methodKey(f);
+  let c: ClassSym | undefined = base;
+  while (c !== undefined) {
+    for (const m of c.decl.methods) {
+      if (methodKey(m) === key) return m.abstract;
+    }
+    c = c.base;
+  }
+  return false;
+}
+
+function notImplemented(cls: ClassSym, member: string, owner: ClassSym): string {
+  return "Non-abstract class '" + cls.name + "' does not implement inherited abstract member '" + member +
+    "' from class '" + owner.name + "'.";
+}
+
+// Reports a class that is not abstract and inherits an abstract method that no class between it and the
+// declaring class implements.
+function checkAbstractImplemented(cx: Cx, cls: ClassSym): void {
+  if (cls.decl.abstract) return;
+  let a: ClassSym | undefined = cls.base;
+  while (a !== undefined) {
+    for (const m of a.decl.methods) {
+      if (m.abstract && findMethod(cls, methodKey(m)) === a.methods.get(methodKey(m))) {
+        report(cx, cls.decl.pos, notImplemented(cls, m.name, a));
+        return;
+      }
+    }
+    for (const f of a.decl.fields) {
+      if (f.abstract) report(cx, cls.decl.pos, notImplemented(cls, f.name, a));
+    }
+    a = a.base;
   }
 }
 
@@ -827,8 +866,13 @@ export function isThis(e: Expr): boolean {
   return u.kind === "Ident" && u.name === "this";
 }
 
-function isRequired(o: ObjType, name: string): boolean {
-  const p = findProp(o, name);
+// Whether the constructor of the class must assign the property: an abstract property is assigned by a
+// subclass.
+function isRequired(c: ClassSym, name: string): boolean {
+  for (const f of c.decl.fields) {
+    if (f.name === name && f.abstract) return false;
+  }
+  const p = findProp(c.obj, name);
   return p !== undefined && !acceptsUndefined(p.type);
 }
 
@@ -842,14 +886,14 @@ export function markAssigned(env: Env, name: string): void {
 
 function unassigned(cls: ClassSym, env: Env): string | undefined {
   for (const p of cls.obj.props) {
-    if (!acceptsUndefined(p.type) && !isAssigned(env, p.name)) return p.name;
+    if (isRequired(cls, p.name) && !isAssigned(env, p.name)) return p.name;
   }
   return undefined;
 }
 
 export function checkThisPropRead(cx: Cx, env: Env, name: string, pos: number): void {
   const c = cx.ctor;
-  if (c === undefined || !isRequired(c.obj, name) || isAssigned(env, name)) return;
+  if (c === undefined || !isRequired(c, name) || isAssigned(env, name)) return;
   report(cx, pos, "Property '" + name + "' is used before being assigned.");
 }
 
@@ -1036,7 +1080,7 @@ export function checkCtorEnd(cx: Cx, env: Env, returnPos: number | undefined): v
     return;
   }
   for (const f of c.decl.fields) {
-    if (!isRequired(c.obj, f.name) || isAssigned(env, f.name)) continue;
+    if (!isRequired(c, f.name) || isAssigned(env, f.name)) continue;
     if (returnPos === undefined) reportUnassigned(cx, f.name, f.pos);
     else {
       report(
@@ -1050,7 +1094,7 @@ export function checkCtorEnd(cx: Cx, env: Env, returnPos: number | undefined): v
 
 export function checkNoCtor(cx: Cx, cls: ClassSym): void {
   for (const f of cls.decl.fields) {
-    if (isRequired(cls.obj, f.name)) reportUnassigned(cx, f.name, f.pos);
+    if (isRequired(cls, f.name)) reportUnassigned(cx, f.name, f.pos);
   }
 }
 
@@ -1067,7 +1111,7 @@ export function checkBaseEscape(cx: Cx, cls: ClassSym): void {
   while (b !== undefined && (b.generic === undefined ? b : b.generic).escape === undefined) b = b.base;
   if (b === undefined) return;
   for (const f of cls.decl.fields) {
-    if (f.declare && !isRequired(cls.obj, f.name)) continue;
+    if (f.declare && !isRequired(cls, f.name)) continue;
     report(
       cx,
       f.pos,
@@ -1263,6 +1307,10 @@ export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, generic: ClassS
     cls = inst;
   }
   if (!checkClassRead(cx, generic, e.callee, isImported(cx, e.callee), e.pos)) return errorResult();
+  if (generic.decl.abstract) {
+    report(cx, e.pos, "Cannot create an instance of an abstract class.");
+    return errorResult();
+  }
   let args: TExpr[] = [];
   let inferred = false;
   const gi = generic.init;

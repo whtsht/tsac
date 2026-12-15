@@ -10,6 +10,7 @@ import {
   numLit,
   objToString,
   ObjType,
+  onlyMap,
   strLit,
   Type,
   typeToString,
@@ -80,7 +81,15 @@ export function checkArrayLit(
   let acc: Type = NEVER;
   for (const x of e.elems) {
     if (x.kind === "Spread") {
-      const r = checkValue(cx, x.expr, env, ctxElem === undefined ? undefined : arrayOf(ctxElem));
+      const given = checkValue(cx, x.expr, env, ctxElem === undefined ? undefined : arrayOf(ctxElem));
+      const set = failed(given) || given.ty.length !== 1 ? undefined : onlyMap(given.ty);
+      const r: Checked = set !== undefined && set.set
+        ? {
+          e: { k: "mapfn", fn: "toarr", args: [given.e], stringKeys: false },
+          ty: arrayOf(set.key),
+          rep: "arr",
+        }
+        : given;
       const elem = failed(r) ? NEVER : arrayElem(r.ty);
       if (!failed(r) && elem === undefined) {
         report(

@@ -65,8 +65,8 @@ function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
       report(cx, pos, "'" + name + "' is not supported yet");
     } else if (name === "console" || name === "Math" || name === "String") {
       report(cx, pos, "'" + name + "' can only be used to call its supported methods");
-    } else if (name === "Map") {
-      report(cx, pos, "'Map' can only be used in 'new Map(...)'");
+    } else if (name === "Map" || name === "Set") {
+      report(cx, pos, "'" + name + "' can only be used in 'new " + name + "(...)'");
     } else if (name === "this") {
       report(
         cx,

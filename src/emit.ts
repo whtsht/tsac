@@ -587,6 +587,12 @@ function mapFnName(fn: MapFn): string {
       return "zelk_map_copy";
     case "get":
       return "zelk_map_get";
+    case "fromarr":
+      return "zelk_set_from_arr";
+    case "fromstr":
+      return "zelk_set_from_str";
+    case "toarr":
+      return "zelk_set_to_arr";
     case "set":
       return "zelk_map_set";
     case "has":
@@ -915,6 +921,12 @@ function expr(st: EmitState, e: TExpr): string {
     case "mapfn": {
       if (e.fn === "new") return mapFnName(e.fn) + "(" + (e.stringKeys ? "true" : "false") + ")";
       const s = sequence(st, e.args);
+      if (e.fn === "fromarr") {
+        return withDecls(
+          s.decls,
+          mapFnName(e.fn) + "(" + s.vals[0] + ", " + (e.stringKeys ? "true" : "false") + ")",
+        );
+      }
       const args: string[] = [];
       let i = 0;
       for (const v of s.vals) {

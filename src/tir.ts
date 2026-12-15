@@ -185,12 +185,23 @@ export function strFnRep(fn: StrFn): Rep {
 
 export type ArrFn = "includes" | "pop" | "concat" | "slice" | "fill" | "fillholes";
 
-export type MapFn = "new" | "copy" | "get" | "set" | "has" | "delete" | "size";
+export type MapFn =
+  | "new"
+  | "copy"
+  | "get"
+  | "set"
+  | "has"
+  | "delete"
+  | "size"
+  | "fromarr"
+  | "fromstr"
+  | "toarr";
 
 export function mapFnRep(fn: MapFn): Rep {
   if (fn === "get") return "val";
   if (fn === "has" || fn === "delete") return "bool";
   if (fn === "size") return "f64";
+  if (fn === "toarr") return "arr";
   return "map";
 }
 

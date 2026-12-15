@@ -1,6 +1,7 @@
 import { Expr } from "../ast.ts";
-import { elemRepOfType, elemValueRep, TExpr } from "../tir.ts";
+import { elemRepOfType, elemValueRep, Rep, TExpr } from "../tir.ts";
 import {
+  arrayElem,
   arrayOf,
   assignable,
   boolLit,
@@ -17,6 +18,7 @@ import {
   widen,
 } from "../types.ts";
 import {
+  acceptsUndefined,
   Checked,
   coerce,
   coerceTo,
@@ -43,6 +45,29 @@ export function checkConst(cx: Cx, e: Expr, env: Env): Checked {
   return checkValue(cx, e, env, undefined);
 }
 
+// An element of an array literal; spread is the element type of the array that `...r` spreads.
+interface ArrayItem {
+  r: Checked;
+  spread: Type | undefined;
+  pos: number;
+}
+
+// A spread and the rest of an array pattern read the elements with the array iterator (ECMA-262
+// %ArrayIteratorPrototype%.next), which reads a hole as undefined. r is a new array that holds elements copied
+// from an array whose element type includes undefined; an array of any other element type has no holes.
+function fillHoles(r: Checked, elem: Rep): Checked {
+  return { e: { k: "arrfn", fn: "fillholes", elem: elem, args: [r.e] }, ty: r.ty, rep: r.rep };
+}
+
+export function checkArrayRest(cx: Cx, e: Expr & { kind: "ArrayRest" }, env: Env): Checked {
+  const r = checkValue(cx, e.expr, env, undefined);
+  const elem = failed(r) ? undefined : arrayElem(r.ty);
+  return elem !== undefined && acceptsUndefined(elem) ? fillHoles(r, elemRepOfType(elem)) : r;
+}
+
+// An array literal with spread elements, `[a, ...b, c]`, is the concatenation of its segments, as
+// TypeScript's ES5 transform lowers it (`__spreadArray`): `[a].concat(b, [c])`. A segment is a spread
+// array, or the elements between spreads, and the result is a new array even for `[...b]`.
 export function checkArrayLit(
   cx: Cx,
   e: Expr & { kind: "ArrayLit" },
@@ -51,13 +76,28 @@ export function checkArrayLit(
   constant: boolean,
 ): Checked {
   const ctxElem = expected === undefined ? undefined : onlyArrayElem(expected);
-  const elems: Checked[] = [];
+  const items: ArrayItem[] = [];
   let acc: Type = NEVER;
   for (const x of e.elems) {
-    const r = constant ? checkConst(cx, x, env) : checkValue(cx, x, env, ctxElem);
-    if (ctxElem !== undefined) checkAssignable(cx, x.pos, r.ty, ctxElem);
-    acc = union(acc, r.ty);
-    elems.push(r);
+    if (x.kind === "Spread") {
+      const r = checkValue(cx, x.expr, env, ctxElem === undefined ? undefined : arrayOf(ctxElem));
+      const elem = failed(r) ? NEVER : arrayElem(r.ty);
+      if (!failed(r) && elem === undefined) {
+        report(
+          cx,
+          x.pos,
+          "Spread syntax is only supported on arrays, but the type is '" + typeToString(widen(r.ty)) + "'.",
+        );
+      }
+      if (ctxElem !== undefined && elem !== undefined) checkAssignable(cx, x.pos, elem, ctxElem);
+      if (elem !== undefined) acc = union(acc, elem);
+      items.push({ r: r, spread: elem, pos: x.pos });
+    } else {
+      const r = constant ? checkConst(cx, x, env) : checkValue(cx, x, env, ctxElem);
+      if (ctxElem !== undefined) checkAssignable(cx, x.pos, r.ty, ctxElem);
+      acc = union(acc, r.ty);
+      items.push({ r: r, spread: undefined, pos: x.pos });
+    }
   }
   if (ctxElem === undefined && e.elems.length === 0) {
     report(
@@ -70,14 +110,48 @@ export function checkArrayLit(
   }
   if (ctxElem === undefined && acc.length === 0) return errorResult();
   const elem: Type = ctxElem !== undefined ? ctxElem : constant ? acc : widen(acc);
-  const out: TExpr[] = [];
   const rep = elemRepOfType(elem);
-  for (const x of elems) out.push(coerce(x, elemValueRep(rep)));
-  return {
-    e: { k: "arrlit", elem: rep, elemType: typeToString(elem), elems: out },
-    ty: arrayOf(elem),
-    rep: "arr",
-  };
+  const literal = (elems: TExpr[]): TExpr => ({
+    k: "arrlit",
+    elem: rep,
+    elemType: typeToString(elem),
+    elems: elems,
+  });
+  const segments: TExpr[] = [];
+  let run: TExpr[] = [];
+  let holey = false;
+  for (const item of items) {
+    if (item.spread === undefined) {
+      run.push(coerce(item.r, elemValueRep(rep)));
+      continue;
+    }
+    if (failed(item.r) || !assignable(item.spread, elem)) return errorResult();
+    if (elemRepOfType(item.spread) !== rep) {
+      report(
+        cx,
+        item.pos,
+        "Spreading an array of '" + typeToString(item.spread) + "' into an array of '" + typeToString(elem) +
+          "' is not supported (the elements have different representations).",
+      );
+      return errorResult();
+    }
+    if (acceptsUndefined(item.spread)) holey = true;
+    if (run.length > 0) segments.push(literal(run));
+    run = [];
+    segments.push(item.r.e);
+  }
+  if (run.length > 0) segments.push(literal(run));
+  let out: TExpr = segments[0] ?? literal([]);
+  const only = items[0];
+  if (segments.length === 1 && only !== undefined && only.spread !== undefined) {
+    out = { k: "arrfn", fn: "slice", elem: rep, args: [out, { k: "num", v: 0 }, { k: "num", v: Infinity }] };
+  }
+  for (let i = 1; i < segments.length; i++) {
+    const next = segments[i];
+    if (next !== undefined) out = { k: "arrfn", fn: "concat", elem: rep, args: [out, next] };
+  }
+  const arr: Checked = { e: out, ty: arrayOf(elem), rep: "arr" };
+  return holey ? fillHoles(arr, rep) : arr;
 }
 
 export function checkObjectLit(

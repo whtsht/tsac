@@ -605,6 +605,7 @@ function arrFnName(fn: ArrFn, elem: Rep): string {
   if (fn === "concat") return "zelk_arr_concat";
   if (fn === "slice") return "zelk_arr_slice";
   if (fn === "fill") return "zelk_arr_fill_" + arrStoreSuffix(elem);
+  if (fn === "fillholes") return "zelk_arr_fill_holes";
   return "zelk_arr_pop";
 }
 
@@ -842,6 +843,13 @@ function expr(st: EmitState, e: TExpr): string {
       for (const tag of tags) tests.push(t + ".tag == " + tag);
       return "({ TsValue " + t + " = " + convert(expr(st, e.e), rep, "val") + "; " + tests.join(" || ") +
         "; })";
+    }
+    case "instanceof": {
+      const rep = repOf(e.e);
+      const desc = "&zelk_class_" + classNumber(st, e.cls);
+      if (rep === "obj" || rep === "nobj") return "zelk_instance_of(" + expr(st, e.e) + ", " + desc + ")";
+      if (rep === "val") return "zelk_val_instance_of(" + expr(st, e.e) + ", " + desc + ")";
+      return after(st, e.e, "false");
     }
     case "cast": {
       let mask = 0;

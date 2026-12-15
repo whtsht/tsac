@@ -188,6 +188,9 @@ export const NO_NARROWING: Narrowing = { k: "none" };
 
 export const ALIAS_LEVELS = 5;
 
+export const SPREAD_ARGUMENT =
+  "A spread argument is only supported for the rest parameter of a function declared in the program.";
+
 export function report(cx: Cx, pos: number, message: string): void {
   if (cx.dry !== 0) return;
   const inst = cx.instance;

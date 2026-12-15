@@ -989,6 +989,9 @@ function exprUsesThis(e: Expr): boolean {
     case "As":
     case "NonNull":
     case "AsConst":
+    case "InstanceOf":
+    case "Spread":
+    case "ArrayRest":
       return exprUsesThis(e.expr);
     case "OptChain":
       return exprUsesThis(e.object) || exprUsesThis(e.rest);

@@ -46,10 +46,11 @@ import {
   neverMessage,
   report,
   requireNumber,
+  SPREAD_ARGUMENT,
   unparen,
 } from "./context.ts";
 import { invalidateCall, isDefinitelyAssigned, varType } from "./env.ts";
-import { checkArrayLit, checkConst, checkObjectLit } from "./literal.ts";
+import { checkArrayLit, checkArrayRest, checkConst, checkObjectLit } from "./literal.ts";
 import { checkNew } from "./map.ts";
 import { closuresCrossed, isImported, lookup } from "./names.ts";
 import { checkArrow, uncapturedMessage } from "./closure.ts";
@@ -417,6 +418,13 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return checkConst(cx, e.expr, env);
     case "OptChain":
       return checkOptChain(cx, e, env);
+    case "InstanceOf":
+      return condAsValue(cx, e, env);
+    case "Spread":
+      report(cx, e.pos, SPREAD_ARGUMENT);
+      return errorResult();
+    case "ArrayRest":
+      return checkArrayRest(cx, e, env);
   }
 }
 

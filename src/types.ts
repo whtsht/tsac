@@ -141,6 +141,7 @@ export type Narrowing =
 export type Narrow =
   | { k: "eq"; value: Type; isEq: boolean }
   | { k: "typeof"; name: string; isEq: boolean }
+  | { k: "instanceof"; cls: ObjType; isEq: boolean }
   | { k: "truthy"; truthy: boolean }
   | { k: "clause"; types: Type[]; start: number; end: number }
   | { k: "disc"; prop: string; how: Narrow };
@@ -151,6 +152,8 @@ export function negateNarrow(n: Narrow): Narrow {
       return { k: "eq", value: n.value, isEq: !n.isEq };
     case "typeof":
       return { k: "typeof", name: n.name, isEq: !n.isEq };
+    case "instanceof":
+      return { k: "instanceof", cls: n.cls, isEq: !n.isEq };
     case "truthy":
       return { k: "truthy", truthy: !n.truthy };
     case "clause":
@@ -166,6 +169,8 @@ export function applyNarrow(t: Type, n: Narrow): Type {
       return narrowByEquality(t, n.value, n.isEq);
     case "typeof":
       return narrowByTypeof(t, n.name, n.isEq);
+    case "instanceof":
+      return narrowByInstanceof(t, n.cls, n.isEq);
     case "truthy":
       return narrowByTruthiness(t, n.truthy);
     case "clause":
@@ -637,6 +642,25 @@ function narrowByTypeof(t: Type, name: string, assumeTrue: boolean): Type {
       }
     } else if ((typeofName(m) === name) === assumeTrue) {
       out.push(m);
+    }
+  }
+  return normalize(out);
+}
+
+// As in TypeScript, `x instanceof C` narrows each object member m of the type of x: to m when m is a
+// subtype of C, to C when C is a subtype of m, and otherwise m is removed. A member that is not an object
+// is removed, and unknown becomes C. When the test fails, the members that are subtypes of C are removed.
+function narrowByInstanceof(t: Type, cls: ObjType, assumeTrue: boolean): Type {
+  const c: Member = { k: "obj", obj: cls };
+  const out: Member[] = [];
+  for (const m of t) {
+    if (m.k === "unknown") {
+      out.push(assumeTrue ? c : m);
+    } else if (!assumeTrue) {
+      if (!(m.k === "obj" && assignable([m], [c]))) out.push(m);
+    } else if (m.k === "obj") {
+      if (assignable([m], [c])) out.push(m);
+      else if (assignable([c], [m])) out.push(c);
     }
   }
   return normalize(out);

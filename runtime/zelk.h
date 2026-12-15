@@ -218,6 +218,8 @@ static inline void *zelk_check_nptr(void *p, uint32_t tag, uint32_t tags, const 
 TsValue zelk_check_instance(TsValue v, uint32_t tags, const char *arr_type, const TsClass *cls,
                             const char *target);
 TsObject *zelk_check_obj(TsObject *o, const TsClass *cls, const char *target);
+bool zelk_instance_of(const TsObject *o, const TsClass *cls);
+bool zelk_val_instance_of(TsValue v, const TsClass *cls);
 
 TsArray *zelk_arr_new(uint32_t len, size_t elem_size, bool has_pointers, const char *elem_type);
 TsString *zelk_arr_join(TsArray *a, TsString *sep);
@@ -302,6 +304,7 @@ static inline void zelk_arr_set_ptr(TsArray *a, double i, void *p, uint32_t tag)
   zelk_arr_set_ptr_slow(a, i, p, tag);
 }
 TsArray *zelk_arr_new_holes(double len, size_t elem_size, bool has_pointers, const char *elem_type);
+TsArray *zelk_arr_fill_holes(TsArray *a);
 void zelk_arr_set_length(TsArray *a, double len);
 
 typedef union TsMapKey {

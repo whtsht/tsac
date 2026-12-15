@@ -35,6 +35,7 @@ import { rejectUnknown } from "./call.ts";
 import {
   Binding,
   Checked,
+  ClassSym,
   coerce,
   coerceTo,
   CondResult,
@@ -62,7 +63,7 @@ import {
   setVar,
 } from "./env.ts";
 import { checkExpr, checkValue } from "./expr.ts";
-import { newVarSym } from "./names.ts";
+import { lookup, newVarSym } from "./names.ts";
 
 function anyAssignsTo(es: Expr[], name: string): boolean {
   for (const e of es) {
@@ -108,6 +109,9 @@ function assignsTo(e: Expr, name: string): boolean {
     case "As":
     case "NonNull":
     case "AsConst":
+    case "InstanceOf":
+    case "Spread":
+    case "ArrayRest":
       return assignsTo(e.expr, name);
     case "OptChain":
       return assignsTo(e.object, name) || assignsTo(e.rest, name);
@@ -222,6 +226,55 @@ function checkTypeofEquality(
   const target = l.e.k === "typeof" ? l.e.e : r.e.k === "typeof" ? r.e.e : l.e;
   const test: TExpr = { k: "typeis", e: target, name: name };
   return { e: isEq ? test : { k: "not", e: test }, ty: BOOLEAN, rep: "bool", t: t, f: f, n: n };
+}
+
+// `x instanceof C` is OrdinaryHasInstance (ECMA-262 7.3.21): whether C.prototype is on the prototype chain
+// of x, which is whether the class of x is C or derives from C. It narrows x as TypeScript does.
+export function checkInstanceOf(cx: Cx, e: Expr & { kind: "InstanceOf" }, env: Env): CondResult {
+  const l = checkExpr(cx, e.expr, env, false);
+  const b = lookup(cx, e.cls);
+  let cls: ClassSym | undefined = undefined;
+  if (b === undefined) {
+    report(cx, e.pos, "Cannot find name '" + e.cls + "'.");
+  } else if (b.k !== "class") {
+    report(cx, e.pos, "The right-hand side of an 'instanceof' expression must be a class.");
+  } else if (b.cls.typeParams.length > 0) {
+    report(cx, e.pos, "instanceof with the generic class '" + e.cls + "' is not supported yet");
+  } else {
+    cls = b.cls;
+  }
+  if (!failed(l) && !hasObjectLike(l.ty)) {
+    report(
+      cx,
+      e.expr.pos,
+      "The left-hand side of an 'instanceof' expression must be of type 'any', an object type or a type " +
+        "parameter.",
+    );
+  }
+  const t = cloneEnv(env);
+  const f = cloneEnv(env);
+  let n = NO_NARROWING;
+  const ref = narrowRef(cx, e.expr, env);
+  if (cls !== undefined && ref !== undefined) {
+    if (hasMember(ref.declared, "param")) {
+      report(cx, e.pos, "narrowing a value of a type parameter by instanceof is not supported yet");
+    } else {
+      narrowIn(t, ref, { k: "instanceof", cls: cls.obj, isEq: true }, true);
+      narrowIn(f, ref, { k: "instanceof", cls: cls.obj, isEq: false }, true);
+      n = refNarrowing(ref, { k: "instanceof", cls: cls.obj, isEq: true });
+    }
+  }
+  if (cls === undefined || failed(l)) {
+    return { e: { k: "bool", v: false }, ty: BOOLEAN, rep: "bool", t: t, f: f, n: n };
+  }
+  return { e: { k: "instanceof", e: l.e, cls: cls.desc }, ty: BOOLEAN, rep: "bool", t: t, f: f, n: n };
+}
+
+function hasObjectLike(t: Type): boolean {
+  for (const m of t) {
+    if (m.k === "obj" || m.k === "unknown" || m.k === "param") return true;
+  }
+  return false;
 }
 
 function nullishConstant(r: Checked): string | undefined {
@@ -570,6 +623,7 @@ export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
   }
   if (e.kind === "Binary" && (e.op === "===" || e.op === "!==")) return checkEquality(cx, e, env);
   if (e.kind === "Binary" && e.op === "??") return checkCoalesceCond(cx, e, env);
+  if (e.kind === "InstanceOf") return checkInstanceOf(cx, e, env);
   if (
     e.kind === "Assign" && e.op === "=" && e.target.kind === "Ident" && unparen(e.value).kind !== "ArrayLit"
   ) {

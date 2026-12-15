@@ -548,6 +548,8 @@ function strFnName(fn: StrFn): string {
       return "zelk_parse_int";
     case "charAt":
       return "zelk_str_char_at";
+    case "element":
+      return "zelk_str_element";
     case "slice":
       return "zelk_str_slice";
     case "substring":

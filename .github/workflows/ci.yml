@@ -1,0 +1,35 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 0
+      - run: sudo apt-get update && sudo apt-get install -y libgc-dev clang-format
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.9
+      - run: deno task gate
+      - name: Changes that need the owner's approval
+        if: github.event_name == 'pull_request'
+        run: |
+          out="$(deno task protected)"
+          {
+            echo "## Changes that need the owner's approval"
+            if [ -n "$out" ]; then echo "$out"; else echo "none"; fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"

@@ -546,6 +546,16 @@ function strFnName(fn: StrFn): string {
       return "zelk_str_char_code_at";
     case "parseInt":
       return "zelk_parse_int";
+    case "isNaN":
+      return "zelk_is_nan";
+    case "encodeURI":
+      return "zelk_encode_uri";
+    case "encodeURIComponent":
+      return "zelk_encode_uri_component";
+    case "decodeURI":
+      return "zelk_decode_uri";
+    case "decodeURIComponent":
+      return "zelk_decode_uri_component";
     case "charAt":
       return "zelk_str_char_at";
     case "element":

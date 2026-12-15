@@ -137,6 +137,13 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     if (args === undefined) return errorResult();
     return strFnResult("parseInt", args);
   }
+  const global = callee.kind === "Ident" ? globalFunction(callee.name) : undefined;
+  if (callee.kind === "Ident" && global !== undefined && lookup(cx, callee.name) === undefined) {
+    if (onlyArg(cx, e, callee.name) === undefined) return errorResult();
+    const args = checkArgs(cx, e, env, undefined, [global === "isNaN" ? NUMBER : STRING], 1, []);
+    if (args === undefined) return errorResult();
+    return strFnResult(global, args);
+  }
   let b: Binding | undefined = undefined;
   if (callee.kind === "Member") {
     const owner = classNamed(cx, callee.object);
@@ -586,6 +593,12 @@ function isPrimitiveType(t: Type): boolean {
     if (m.k === "arr" || m.k === "map" || m.k === "obj" || m.k === "fn" || m.k === "unknown") return false;
   }
   return true;
+}
+
+function globalFunction(name: string): StrFn | undefined {
+  if (name === "isNaN" || name === "encodeURI" || name === "encodeURIComponent") return name;
+  if (name === "decodeURI" || name === "decodeURIComponent") return name;
+  return undefined;
 }
 
 function mathFunction(name: string): MathFn | undefined {

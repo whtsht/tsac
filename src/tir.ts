@@ -163,11 +163,22 @@ export type StrFn =
   | "repeat"
   | "fromCharCode"
   | "join"
-  | "parseInt";
+  | "parseInt"
+  | "isNaN"
+  | "encodeURI"
+  | "encodeURIComponent"
+  | "decodeURI"
+  | "decodeURIComponent";
+
+// These can throw a URIError.
+function isUriFn(fn: StrFn): boolean {
+  return fn === "encodeURI" || fn === "encodeURIComponent" || fn === "decodeURI" ||
+    fn === "decodeURIComponent";
+}
 
 export function strFnRep(fn: StrFn): Rep {
   if (fn === "charCodeAt" || fn === "indexOf" || fn === "parseInt") return "f64";
-  if (fn === "startsWith" || fn === "includes") return "bool";
+  if (fn === "startsWith" || fn === "includes" || fn === "isNaN") return "bool";
   if (fn === "element") return "nstr";
   return "str";
 }
@@ -475,7 +486,7 @@ export function hasSideEffect(e: TExpr): boolean {
     case "prop":
       return hasSideEffect(e.obj);
     case "strfn":
-      return e.fn === "repeat" || e.fn === "join" || anySideEffect(e.args);
+      return e.fn === "repeat" || e.fn === "join" || isUriFn(e.fn) || anySideEffect(e.args);
     case "mapfn":
       return e.fn === "set" || e.fn === "delete" || anySideEffect(e.args);
     case "arrfn":

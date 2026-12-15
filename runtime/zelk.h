@@ -168,6 +168,11 @@ static inline TsValue zelk_nf64_to_val(double d) {
 }
 
 double zelk_parse_int(TsString *s, double radix);
+bool zelk_is_nan(double x);
+TsString *zelk_encode_uri(TsString *s);
+TsString *zelk_encode_uri_component(TsString *s);
+TsString *zelk_decode_uri(TsString *s);
+TsString *zelk_decode_uri_component(TsString *s);
 
 double zelk_math_round(double x);
 double zelk_math_max(double a, double b);

@@ -60,6 +60,7 @@ import {
   narrowRef,
   noteWrite,
   refNarrowing,
+  replaceChainBase,
   setVar,
 } from "./env.ts";
 import { checkExpr, checkValue } from "./expr.ts";
@@ -463,14 +464,24 @@ export function checkLogicalAssign(cx: Cx, e: Expr & { kind: "Assign" }, env: En
   return { e: out, ty: r.ty, rep: r.rep };
 }
 
-// A chain whose value is not undefined has an object that is neither null nor undefined.
+// A chain whose value is not undefined has an object that is neither null nor undefined, and so does
+// each chain nested in it, as in `a?.b?.c`.
 function narrowChainObject(cx: Cx, e: Expr, env: Env, into: Env, settled: boolean): void {
-  const u = unparen(e);
-  if (u.kind !== "OptChain") return;
-  const ref = narrowRef(cx, u.object, env);
-  if (ref === undefined) return;
-  narrowIn(into, ref, { k: "eq", value: UNDEFINED, isEq: false }, settled);
-  narrowIn(into, ref, { k: "eq", value: NULL, isEq: false }, settled);
+  let cur = unparen(e);
+  while (cur.kind === "OptChain" || cur.kind === "Member" || cur.kind === "Index") {
+    if (cur.kind === "OptChain") {
+      const ref = narrowRef(cx, cur.object, env);
+      if (ref !== undefined) {
+        narrowIn(into, ref, { k: "eq", value: UNDEFINED, isEq: false }, settled);
+        narrowIn(into, ref, { k: "eq", value: NULL, isEq: false }, settled);
+      }
+      const plain = replaceChainBase(cur.rest, cur.object);
+      if (plain === undefined) return;
+      cur = plain;
+    } else {
+      cur = cur.object;
+    }
+  }
 }
 
 // `chain === other` shows that the chain is not undefined when other cannot be undefined, and

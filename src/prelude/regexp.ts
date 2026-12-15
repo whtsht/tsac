@@ -80,6 +80,17 @@ export class Error {
   }
 }
 
+// Makes the errors that the runtime throws, such as a RangeError, instances of Error (ECMA-262 20.5.6,
+// NativeError). Their name is the kind of the error.
+// @zelk-intrinsic
+function registerNativeError(_make: (name: string, message: string) => Error): void {}
+
+registerNativeError((name: string, message: string): Error => {
+  const e = new Error(message);
+  e.name = name;
+  return e;
+});
+
 export class RegExp {
   readonly source: string;
   readonly flags: string;

@@ -90,8 +90,21 @@ _Noreturn void zelk_throw_value(TsValue v) {
   longjmp(h->buf, 1);
 }
 
+// The function that src/prelude/regexp.ts registers. It makes an instance of the program's Error class with a
+// name and a message, as QuickJS's JS_ThrowError makes an object whose prototype inherits from
+// Error.prototype. It is NULL in a program that does not use Error, which cannot tell its errors from
+// instances of Error.
+static TsFunc *native_error;
+
+void zelk_register_native_error(TsFunc *make) { native_error = make; }
+
 static _Noreturn void throw(const char *kind, const char *message) {
-  zelk_throw_value(error_value(kind, utf8_decode((const unsigned char *)message, strlen(message), false)));
+  TsString *text = utf8_decode((const unsigned char *)message, strlen(message), false);
+  if (native_error == NULL) zelk_throw_value(error_value(kind, text));
+  TsString *name = utf8_decode((const unsigned char *)kind, strlen(kind), false);
+  TsObject *e =
+      ((TsObject * (*)(TsFunc *, TsString *, TsString *)) native_error->fn)(native_error, name, text);
+  zelk_throw_value(zelk_box_obj(e));
 }
 
 static _Noreturn void internal_error(const char *what) {

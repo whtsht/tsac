@@ -154,6 +154,7 @@ export type MathFn = "floor" | "sqrt" | "abs" | "round" | "max" | "min" | "sin" 
 export type StrFn =
   | "charCodeAt"
   | "charAt"
+  | "element"
   | "slice"
   | "substring"
   | "startsWith"
@@ -167,6 +168,7 @@ export type StrFn =
 export function strFnRep(fn: StrFn): Rep {
   if (fn === "charCodeAt" || fn === "indexOf" || fn === "parseInt") return "f64";
   if (fn === "startsWith" || fn === "includes") return "bool";
+  if (fn === "element") return "nstr";
   return "str";
 }
 

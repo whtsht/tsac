@@ -67,6 +67,12 @@ TsString *zelk_str_char_at(TsString *s, double pos) {
   return substring(s, (uint32_t)p, (uint32_t)p + 1);
 }
 
+// s[pos]: the one-unit string at an integer position in range, NULL (undefined) otherwise.
+TsString *zelk_str_element(TsString *s, double pos) {
+  if (!(pos >= 0 && pos < (double)s->len) || pos != floor(pos)) return NULL;
+  return substring(s, (uint32_t)pos, (uint32_t)pos + 1);
+}
+
 TsString *zelk_str_substring(TsString *s, double start, double end) {
   uint32_t a = clamp_pos(start, s->len);
   uint32_t b = clamp_pos(end, s->len);

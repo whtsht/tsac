@@ -27,6 +27,7 @@ static inline bool zelk_str_eq(TsString *a, TsString *b) {
 int zelk_str_compare(TsString *a, TsString *b);
 double zelk_str_char_code_at(TsString *s, double pos);
 TsString *zelk_str_char_at(TsString *s, double pos);
+TsString *zelk_str_element(TsString *s, double pos);
 TsString *zelk_str_substring(TsString *s, double start, double end);
 TsString *zelk_str_slice(TsString *s, double start, double end);
 bool zelk_str_starts_with(TsString *s, TsString *search, double pos);

@@ -186,6 +186,40 @@ static void store_holes(TsArray *a, uint32_t from, uint32_t to) {
   }
 }
 
+// Replaces the holes of a, a new array, with undefined. A spread and the rest of an array pattern read the
+// elements with the array iterator, which reads a hole as undefined (ECMA-262 %ArrayIteratorPrototype%.next);
+// V8 copies a holey array for a spread the same way, with CloneFastJSArrayFillingHoles.
+TsArray *zelk_arr_fill_holes(TsArray *a) {
+  switch (holey_kind(a)) {
+  case HOLEY_VAL: {
+    TsValue *d = ZELK_ARR_DATA(a, TsValue);
+    for (uint32_t k = 0; k < a->len; k++) d[k] = zelk_unhole(d[k]);
+    break;
+  }
+  case HOLEY_PTR: {
+    void **d = ZELK_ARR_DATA(a, void *);
+    for (uint32_t k = 0; k < a->len; k++) d[k] = zelk_unhole_ptr(d[k]);
+    break;
+  }
+  case HOLEY_NBOOL: {
+    uint8_t *d = ZELK_ARR_DATA(a, uint8_t);
+    for (uint32_t k = 0; k < a->len; k++) {
+      if (d[k] == ZELK_NBOOL_HOLE) d[k] = ZELK_NBOOL_UNDEFINED;
+    }
+    break;
+  }
+  case HOLEY_NF64: {
+    double *d = ZELK_ARR_DATA(a, double);
+    uint64_t undefined = ZELK_NF64_UNDEFINED_BITS;
+    for (uint32_t k = 0; k < a->len; k++) {
+      if (zelk_nf64_is_hole(d[k])) memcpy(d + k, &undefined, sizeof undefined);
+    }
+    break;
+  }
+  }
+  return a;
+}
+
 static void grow_with_holes(TsArray *a, uint64_t len) {
   if (len > ZELK_ARR_MAX_LEN) unsupported_length();
   if (len > a->cap) {

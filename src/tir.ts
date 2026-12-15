@@ -170,7 +170,7 @@ export function strFnRep(fn: StrFn): Rep {
   return "str";
 }
 
-export type ArrFn = "includes" | "pop" | "concat" | "slice" | "fill";
+export type ArrFn = "includes" | "pop" | "concat" | "slice" | "fill" | "fillholes";
 
 export type MapFn = "new" | "copy" | "get" | "set" | "has" | "delete" | "size";
 

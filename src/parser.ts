@@ -1092,7 +1092,7 @@ function constDecl(name: string, init: Expr, pos: number): VarDecl {
 // named ref. TypeScript's ES5 transform lowers a destructuring declaration the same way:
 // `const [a, b = 1] = v` is `const t = v; const a = t[0]; const t2 = t[1]; const b = t2 === void 0 ? 1 : t2`,
 // and `const {a: x} = v` is `const t = v; const x = t.a`. Each element is read once, in order, and the rest
-// of an array pattern is a slice of the array.
+// of an array pattern is a slice of the array whose holes the checker replaces with undefined.
 function lowerPattern(
   st: ParseState,
   p: Pattern,
@@ -1125,7 +1125,8 @@ function lowerPattern(
     args: [{ kind: "Num", value: p.elems.length, pos: pos }],
     pos: pos,
   };
-  lowerElem(st, { target: p.rest, init: undefined, eqPos: pos }, call, decl, out);
+  const rest: Expr = { kind: "ArrayRest", expr: call, pos: pos };
+  lowerElem(st, { target: p.rest, init: undefined, eqPos: pos }, rest, decl, out);
 }
 
 function lowerElem(

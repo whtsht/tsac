@@ -96,6 +96,8 @@ export type Expr =
   | { kind: "InstanceOf"; expr: Expr; cls: string; pos: number }
   // `...expr` as an element of an array literal or an argument of a call.
   | { kind: "Spread"; expr: Expr; pos: number }
+  // The rest of an array pattern; expr is the slice of the array that holds its elements.
+  | { kind: "ArrayRest"; expr: Expr; pos: number }
   | { kind: "OptChain"; object: Expr; rest: Expr; pos: number }
   | { kind: "Cond"; cond: Expr; then: Expr; else: Expr; pos: number }
   // A block body is body. An expression body is expr; its body holds the declarations that the lowering of

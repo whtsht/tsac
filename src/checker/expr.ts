@@ -50,7 +50,7 @@ import {
   unparen,
 } from "./context.ts";
 import { invalidateCall, isDefinitelyAssigned, varType } from "./env.ts";
-import { checkArrayLit, checkConst, checkObjectLit } from "./literal.ts";
+import { checkArrayLit, checkArrayRest, checkConst, checkObjectLit } from "./literal.ts";
 import { checkNew } from "./map.ts";
 import { closuresCrossed, isImported, lookup } from "./names.ts";
 import { checkArrow, uncapturedMessage } from "./closure.ts";
@@ -423,6 +423,8 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
     case "Spread":
       report(cx, e.pos, SPREAD_ARGUMENT);
       return errorResult();
+    case "ArrayRest":
+      return checkArrayRest(cx, e, env);
   }
 }
 

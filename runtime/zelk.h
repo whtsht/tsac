@@ -303,6 +303,7 @@ static inline void zelk_arr_set_ptr(TsArray *a, double i, void *p, uint32_t tag)
   zelk_arr_set_ptr_slow(a, i, p, tag);
 }
 TsArray *zelk_arr_new_holes(double len, size_t elem_size, bool has_pointers, const char *elem_type);
+TsArray *zelk_arr_fill_holes(TsArray *a);
 void zelk_arr_set_length(TsArray *a, double len);
 
 typedef union TsMapKey {

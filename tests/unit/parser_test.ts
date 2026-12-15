@@ -69,6 +69,8 @@ function ex(e: Expr): string {
       return "(instanceof " + ex(e.expr) + " " + e.cls + ")";
     case "Spread":
       return "(... " + ex(e.expr) + ")";
+    case "ArrayRest":
+      return "(rest " + ex(e.expr) + ")";
     case "OptChain":
       return "(?. " + ex(e.object) + " " + ex(e.rest) + ")";
     case "Cond":
@@ -597,7 +599,7 @@ Deno.test("binding patterns are lowered to declarations of the parts of a consta
       "(const a (idx 01 0))",
       "(const 02 (idx 01 2))",
       "(const b (? (=== 02 undefined) 1 02))",
-      "(const c (call (. 01 slice) 3))",
+      "(const c (rest (call (. 01 slice) 3)))",
     ].join("\n"),
   );
   assertEquals(

@@ -1,5 +1,5 @@
 import { Expr } from "../ast.ts";
-import { elemRepOfType, elemValueRep, TExpr } from "../tir.ts";
+import { elemRepOfType, elemValueRep, Rep, TExpr } from "../tir.ts";
 import {
   arrayElem,
   arrayOf,
@@ -18,6 +18,7 @@ import {
   widen,
 } from "../types.ts";
 import {
+  acceptsUndefined,
   Checked,
   coerce,
   coerceTo,
@@ -49,6 +50,19 @@ interface ArrayItem {
   r: Checked;
   spread: Type | undefined;
   pos: number;
+}
+
+// A spread and the rest of an array pattern read the elements with the array iterator (ECMA-262
+// %ArrayIteratorPrototype%.next), which reads a hole as undefined. r is a new array that holds elements copied
+// from an array whose element type includes undefined; an array of any other element type has no holes.
+function fillHoles(r: Checked, elem: Rep): Checked {
+  return { e: { k: "arrfn", fn: "fillholes", elem: elem, args: [r.e] }, ty: r.ty, rep: r.rep };
+}
+
+export function checkArrayRest(cx: Cx, e: Expr & { kind: "ArrayRest" }, env: Env): Checked {
+  const r = checkValue(cx, e.expr, env, undefined);
+  const elem = failed(r) ? undefined : arrayElem(r.ty);
+  return elem !== undefined && acceptsUndefined(elem) ? fillHoles(r, elemRepOfType(elem)) : r;
 }
 
 // An array literal with spread elements, `[a, ...b, c]`, is the concatenation of its segments, as
@@ -105,6 +119,7 @@ export function checkArrayLit(
   });
   const segments: TExpr[] = [];
   let run: TExpr[] = [];
+  let holey = false;
   for (const item of items) {
     if (item.spread === undefined) {
       run.push(coerce(item.r, elemValueRep(rep)));
@@ -120,6 +135,7 @@ export function checkArrayLit(
       );
       return errorResult();
     }
+    if (acceptsUndefined(item.spread)) holey = true;
     if (run.length > 0) segments.push(literal(run));
     run = [];
     segments.push(item.r.e);
@@ -134,7 +150,8 @@ export function checkArrayLit(
     const next = segments[i];
     if (next !== undefined) out = { k: "arrfn", fn: "concat", elem: rep, args: [out, next] };
   }
-  return { e: out, ty: arrayOf(elem), rep: "arr" };
+  const arr: Checked = { e: out, ty: arrayOf(elem), rep: "arr" };
+  return holey ? fillHoles(arr, rep) : arr;
 }
 
 export function checkObjectLit(

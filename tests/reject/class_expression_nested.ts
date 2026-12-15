@@ -1,8 +1,8 @@
-// error: class expressions are only supported as the initializer of a top-level
-function make(): number {
+// error: A class expression in a function cannot use 'k', a name of the function
+function make(k: number): number {
   const C = class {
-    n: number = 1;
+    n: number = k;
   };
   return new C().n;
 }
-console.log(make());
+console.log(make(1));

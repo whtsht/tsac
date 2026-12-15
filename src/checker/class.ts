@@ -941,6 +941,7 @@ function stmtUsesThis(s: Stmt): boolean {
     case "ClassDecl":
       return true;
     case "TypeDecl":
+    case "ClassAlias":
     case "Break":
     case "Continue":
     case "Empty":
@@ -1297,7 +1298,7 @@ export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, generic: ClassS
     }
     const ref: TypeNode = {
       kind: "TRef",
-      name: e.callee,
+      name: generic.mod === cx.mod ? generic.name : e.callee,
       qualifier: undefined,
       args: e.typeArgs,
       pos: e.pos,

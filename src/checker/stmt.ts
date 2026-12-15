@@ -308,6 +308,7 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
     case "FuncDecl":
       return checkNestedFunction(cx, s, env, out);
     case "TypeDecl":
+    case "ClassAlias":
       return env;
     case "ClassDecl": {
       const b = cx.scope.names.get(s.name);

@@ -249,6 +249,7 @@ export type Stmt =
   | FuncDecl
   | TypeDecl
   | ClassDecl
+  | { kind: "ClassAlias"; name: string; target: string; pos: number }
   | { kind: "ExprStmt"; expr: Expr; pos: number }
   | { kind: "If"; cond: Expr; then: Stmt; else: Stmt | undefined; pos: number }
   | { kind: "While"; cond: Expr; body: Stmt; pos: number }

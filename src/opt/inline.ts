@@ -275,6 +275,8 @@ function mapExpr(c: Copy, e: TExpr): TExpr {
       return { k: "typeis", e: mapExpr(c, e.e), name: e.name };
     case "instanceof":
       return { k: "instanceof", e: mapExpr(c, e.e), cls: e.cls };
+    case "isarray":
+      return { k: "isarray", e: mapExpr(c, e.e) };
     case "cast":
       return {
         k: "cast",

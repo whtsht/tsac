@@ -1,4 +1,4 @@
-import { Expr } from "../ast.ts";
+import { CHAIN_BASE, Expr } from "../ast.ts";
 import { numberToString } from "../sys.ts";
 import { FuncSym, repOfType, VarSym } from "../tir.ts";
 import {
@@ -373,8 +373,36 @@ export interface Ref {
   prop: string | undefined;
 }
 
+// The reference that an optional chain `a?.b.c` shares with `a.b.c`, as TypeScript's isMatchingReference
+// treats a property access with `?.` as the access without it. The chain's rest reads its object through
+// CHAIN_BASE; a rest that is not a property or element access chain has no such reference.
+export function replaceChainBase(e: Expr, object: Expr): Expr | undefined {
+  switch (e.kind) {
+    case "Ident":
+      return e.name === CHAIN_BASE ? object : undefined;
+    case "Member": {
+      const inner = replaceChainBase(e.object, object);
+      return inner === undefined ? undefined : { kind: "Member", object: inner, name: e.name, pos: e.pos };
+    }
+    case "Index": {
+      const inner = replaceChainBase(e.object, object);
+      return inner === undefined ? undefined : { kind: "Index", object: inner, index: e.index, pos: e.pos };
+    }
+    case "OptChain": {
+      const inner = replaceChainBase(e.object, object);
+      return inner === undefined ? undefined : { kind: "OptChain", object: inner, rest: e.rest, pos: e.pos };
+    }
+    default:
+      return undefined;
+  }
+}
+
 export function narrowRef(cx: Cx, e: Expr, env: Env): Ref | undefined {
   const u = refTarget(e);
+  if (u.kind === "OptChain") {
+    const plain = replaceChainBase(u.rest, u.object);
+    return plain === undefined ? undefined : narrowRef(cx, plain, env);
+  }
   if (u.kind === "Member") return memberRef(cx, u, env);
   if (u.kind === "Index") return elementRef(cx, u, env);
   const sym = refSym(cx, u);

@@ -1,6 +1,6 @@
 import { compileFile } from "./compile.ts";
 import { formatDiag } from "./diag.ts";
-import { args, dirOfModule, exit, printErr, runCommand, writeTextFile } from "./sys.ts";
+import { args, dirOfModule, exit, printErr, readTextFile, runCommand, writeTextFile } from "./sys.ts";
 
 const CFLAGS: string[] = [
   "-std=gnu11",
@@ -68,6 +68,11 @@ function main(): void {
   const defines: string[] = [];
   const sources = [cPath, runtime + "/zelk.c"];
   if (c.includes("zelk_regexp_")) {
+    if (readTextFile(runtime + "/quickjs/libregexp.c") === undefined) {
+      printErr("zelk: runtime/quickjs is missing; run `git submodule update --init`");
+      exit(2);
+      return;
+    }
     defines.push("-DZELK_REGEXP");
     for (const f of REGEXP_SOURCES) sources.push(runtime + "/quickjs/" + f);
   }

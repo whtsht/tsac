@@ -2,14 +2,17 @@
 
 A compiler from a subset of TypeScript to C, written in TypeScript and run by Deno. It compiles itself.
 Pipeline: `src/lexer.ts` → `src/parser.ts` → `src/checker/` → `src/tir.ts` → `src/opt/` → `src/emit.ts`; the C
-runtime is in `runtime/` and links with Boehm GC (`-lgc`). `runtime/quickjs/` holds QuickJS's `libregexp` and
-`libunicode` as upstream has them; `runtime/regexp.c` wraps them, and `src/prelude/regexp.ts` implements
-`RegExp`.
+runtime is in `runtime/` and links with Boehm GC (`-lgc`). `runtime/quickjs/` is the QuickJS git submodule,
+from which `libregexp` and `libunicode` are linked; `runtime/regexp.c` wraps them, and `src/prelude/regexp.ts`
+implements `RegExp`.
 
 ## Setup
 
 Deno 2, a C compiler (`cc`), `libgc-dev`, `clang-format`, `lld` for `deno task bench`, and `valgrind` for
 profiling.
+
+QuickJS is a git submodule: clone with `--recurse-submodules` or run `git submodule update --init`. To update
+it, check out the new commit in `runtime/quickjs`, commit the changed gitlink and run `deno task gate`.
 
 ## Commands
 

@@ -183,6 +183,7 @@ export interface ClassField {
   type: TypeNode;
   declare: boolean;
   readonly: boolean;
+  abstract: boolean;
   access: Access;
   init: Expr | undefined;
   pos: number;
@@ -199,6 +200,8 @@ export interface Method {
   body: Stmt[];
   overloads: Signature[];
   override: boolean;
+  // A method without a body in an abstract class; body is a statement that throws.
+  abstract: boolean;
   pos: number;
 }
 
@@ -229,6 +232,7 @@ export interface ClassDecl {
   methods: Method[];
   statics: Method[];
   staticProps: StaticProp[];
+  abstract: boolean;
   exported: boolean;
   pos: number;
 }

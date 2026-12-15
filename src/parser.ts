@@ -1467,7 +1467,7 @@ function parseFunctionBody(st: ParseState, prologue: Stmt[]): Stmt[] {
   return prologue.concat(body);
 }
 
-const MEMBER_MODIFIERS: string[] = ["abstract", "async", "accessor"];
+const MEMBER_MODIFIERS: string[] = ["async", "accessor"];
 
 function memberNameFollows(st: ParseState): boolean {
   const n = next(st);
@@ -1481,6 +1481,7 @@ interface MemberModifiers {
   isOverride: boolean;
   isReadonly: boolean;
   isDeclare: boolean;
+  isAbstract: boolean;
 }
 
 // The modifiers before a class member, in the order that TypeScript requires: an accessibility
@@ -1492,10 +1493,19 @@ function parseMemberModifiers(st: ParseState): MemberModifiers {
     isOverride: false,
     isReadonly: false,
     isDeclare: false,
+    isAbstract: false,
   };
   while (!st.failed && cur(st).kind === "ident" && memberNameFollows(st)) {
     const t = cur(st);
-    const later = mods.isReadonly ? "readonly" : mods.isOverride ? "override" : mods.isStatic ? "static" : "";
+    const later = mods.isReadonly
+      ? "readonly"
+      : mods.isOverride
+      ? "override"
+      : mods.isStatic
+      ? "static"
+      : mods.isAbstract
+      ? "abstract"
+      : "";
     if (t.text === "public" || t.text === "private" || t.text === "protected") {
       if (mods.access !== undefined) err(st, t.pos, "Accessibility modifier already seen.");
       else if (later !== "") {
@@ -1503,8 +1513,17 @@ function parseMemberModifiers(st: ParseState): MemberModifiers {
       }
       mods.access = t.text;
     } else if (t.text === "static") {
-      if (later !== "") err(st, t.pos, "'static' modifier must precede '" + later + "' modifier.");
+      if (later !== "" && later !== "abstract") {
+        err(st, t.pos, "'static' modifier must precede '" + later + "' modifier.");
+      }
+      if (mods.isAbstract) err(st, t.pos, "'static' modifier cannot be used with 'abstract' modifier.");
       mods.isStatic = true;
+    } else if (t.text === "abstract") {
+      if (mods.isStatic) err(st, t.pos, "'static' modifier cannot be used with 'abstract' modifier.");
+      else if (mods.access === "private") {
+        err(st, t.pos, "'private' modifier cannot be used with 'abstract' modifier.");
+      } else if (mods.isOverride) err(st, t.pos, "'abstract' modifier must precede 'override' modifier.");
+      mods.isAbstract = true;
     } else if (t.text === "override") {
       if (mods.isReadonly) err(st, t.pos, "'override' modifier must precede 'readonly' modifier.");
       mods.isOverride = true;
@@ -1546,8 +1565,14 @@ function memberName(st: ParseState): Token | undefined {
 
 function parseClass(st: ParseState): ClassDecl {
   const pos = cur(st).pos;
-  st.i += 1;
-  return parseClassRest(st, bindingName(st), pos);
+  const isAbstract = isKeyword(st, "abstract");
+  st.i += isAbstract ? 2 : 1;
+  return parseClassRest(st, bindingName(st), pos, isAbstract);
+}
+
+function isAbstractClass(st: ParseState): boolean {
+  const n = next(st);
+  return isKeyword(st, "abstract") && n.kind === "ident" && n.text === "class" && !n.nlBefore;
 }
 
 // `const X = class ... {}` at the top level declares class X: the anonymous class takes the name of
@@ -1563,7 +1588,7 @@ function parseClassExpressionDecl(st: ParseState): ClassDecl {
   if (n.kind === "ident" && n.text !== "extends" && n.text !== "implements") {
     err(st, n.pos, "named class expressions are not supported yet");
   }
-  const c = parseClassRest(st, name, pos);
+  const c = parseClassRest(st, name, pos, false);
   expectSemicolon(st);
   return c;
 }
@@ -1575,7 +1600,7 @@ function isClassExpressionDecl(st: ParseState): boolean {
     eq.text === "=" && t !== undefined && t.kind === "ident" && t.text === "class";
 }
 
-function parseClassRest(st: ParseState, name: string, pos: number): ClassDecl {
+function parseClassRest(st: ParseState, name: string, pos: number, isAbstractClass: boolean): ClassDecl {
   const typeParams = parseTypeParams(st);
   let base: { name: string; args: TypeNode[] | undefined; pos: number } | undefined = undefined;
   if (!st.failed && isKeyword(st, "extends")) {
@@ -1654,6 +1679,9 @@ function parseClassRest(st: ParseState, name: string, pos: number): ClassDecl {
       const prologue: Stmt[] = [];
       const params = parseParams(st, prologue);
       if (m.text === "constructor" && !isStatic && kind === "method") {
+        if (mods.isAbstract) {
+          err(st, t.pos, "'abstract' modifier can only appear on a class, method, or property declaration.");
+        }
         if (isOverride) err(st, m.pos, "'override' modifier cannot appear on a constructor declaration.");
         if (mods.access !== undefined) {
           err(st, t.pos, "'" + mods.access + "' constructors are not supported yet");
@@ -1688,6 +1716,45 @@ function parseClassRest(st: ParseState, name: string, pos: number): ClassDecl {
       }
       const sig: Signature = { typeParams: methodTypeParams, params: params, ret: ret, pos: m.pos };
       missingImplementation(st, overloads, overloadName === m.text && overloadStatic === isStatic);
+      if (mods.isAbstract) {
+        if (!isAbstractClass) err(st, t.pos, "Abstract methods can only appear within an abstract class.");
+        if (kind !== "method") err(st, t.pos, "abstract accessors are not supported yet");
+        if (!st.failed && isPunct(st, "{")) {
+          err(
+            st,
+            cur(st).pos,
+            "Method '" + m.text + "' cannot have an implementation because it is marked abstract.",
+          );
+        }
+        for (const o of methods) {
+          if (o.name === m.text && o.kind === "method") {
+            err(st, m.pos, "overload signatures of abstract methods are not supported yet");
+          }
+        }
+        rejectInitializers(st, params);
+        expectSemicolon(st);
+        const unreachable: Expr = {
+          kind: "New",
+          callee: "Error",
+          typeArgs: undefined,
+          args: [{ kind: "Str", value: "abstract method '" + m.text + "' called", pos: m.pos }],
+          pos: m.pos,
+        };
+        methods.push({
+          kind: kind,
+          name: m.text,
+          access: access,
+          typeParams: methodTypeParams,
+          params: params,
+          ret: ret,
+          body: [{ kind: "Throw", value: unreachable, pos: m.pos }],
+          overloads: [],
+          override: isOverride,
+          abstract: true,
+          pos: m.pos,
+        });
+        continue;
+      }
       if (kind === "method" && !st.failed && !isPunct(st, "{")) {
         rejectInitializers(st, params);
         expectSemicolon(st);
@@ -1707,6 +1774,7 @@ function parseClassRest(st: ParseState, name: string, pos: number): ClassDecl {
         body: parseFunctionBody(st, prologue),
         overloads: overloads,
         override: isOverride,
+        abstract: false,
         pos: m.pos,
       };
       overloads = [];
@@ -1717,6 +1785,9 @@ function parseClassRest(st: ParseState, name: string, pos: number): ClassDecl {
     if (kind !== "method") {
       err(st, cur(st).pos, "expected '(' but found " + describe(cur(st)));
       break;
+    }
+    if (mods.isAbstract && !isAbstractClass) {
+      err(st, t.pos, "Abstract properties can only appear within an abstract class.");
     }
     if (isStatic && !isOverride) {
       if (isDeclare) err(st, t.pos, "'declare' static properties are not supported");
@@ -1755,6 +1826,13 @@ function parseClassRest(st: ParseState, name: string, pos: number): ClassDecl {
     let init: Expr | undefined = undefined;
     if (!st.failed && isPunct(st, "=")) {
       if (isDeclare) err(st, cur(st).pos, "Initializers are not allowed in ambient contexts.");
+      if (mods.isAbstract) {
+        err(
+          st,
+          cur(st).pos,
+          "Property '" + m.text + "' cannot have an initializer because it is marked abstract.",
+        );
+      }
       st.i += 1;
       init = parseAssign(st);
     }
@@ -1781,6 +1859,7 @@ function parseClassRest(st: ParseState, name: string, pos: number): ClassDecl {
       type: type,
       declare: isDeclare,
       readonly: mods.isReadonly,
+      abstract: mods.isAbstract,
       access: access,
       init: init,
       pos: m.pos,
@@ -1805,6 +1884,7 @@ function parseClassRest(st: ParseState, name: string, pos: number): ClassDecl {
     methods: methods,
     statics: statics,
     staticProps: staticProps,
+    abstract: isAbstractClass,
     exported: false,
     pos: pos,
   };
@@ -2060,7 +2140,7 @@ function parseStatement(st: ParseState, topLevel: boolean): Stmt {
       if (!topLevel) return rejectStmt(st, t.pos, "type declarations are only allowed at the top level");
       return parseTypeDecl(st);
     }
-    if (k === "class") {
+    if (k === "class" || isAbstractClass(st)) {
       if (!topLevel) return rejectStmt(st, t.pos, "class declarations are only allowed at the top level");
       return parseClass(st);
     }
@@ -2281,7 +2361,7 @@ function parseExport(st: ParseState, body: Stmt[]): void {
   st.i += 1;
   const t = cur(st);
   const isDecl = t.kind === "ident" &&
-    (t.text === "function" || t.text === "const" || t.text === "class" ||
+    (t.text === "function" || t.text === "const" || t.text === "class" || isAbstractClass(st) ||
       ((t.text === "interface" || t.text === "type") && next(st).kind === "ident"));
   if (!isDecl) {
     if (isKeyword(st, "let")) {

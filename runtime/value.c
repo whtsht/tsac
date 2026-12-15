@@ -87,6 +87,18 @@ TsArray *zelk_check_arr(TsArray *a, const char *arr_type, const char *target) {
   return a;
 }
 
+bool zelk_instance_of(const TsObject *o, const TsClass *cls) {
+  if (o == NULL) return false;
+  for (const TsClass *c = o->shape->cls; c != NULL; c = c->base) {
+    if (c == cls) return true;
+  }
+  return false;
+}
+
+bool zelk_val_instance_of(TsValue v, const TsClass *cls) {
+  return v.tag == ZELK_TAG_OBJECT && zelk_instance_of(v.u.obj, cls);
+}
+
 TsObject *zelk_check_obj(TsObject *o, const TsClass *cls, const char *target) {
   const TsClass *own = o->shape->cls;
   for (const TsClass *c = own; c != NULL; c = c->base) {

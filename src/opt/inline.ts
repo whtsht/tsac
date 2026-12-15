@@ -273,6 +273,8 @@ function mapExpr(c: Copy, e: TExpr): TExpr {
       return { k: "typeof", e: mapExpr(c, e.e) };
     case "typeis":
       return { k: "typeis", e: mapExpr(c, e.e), name: e.name };
+    case "instanceof":
+      return { k: "instanceof", e: mapExpr(c, e.e), cls: e.cls };
     case "cast":
       return {
         k: "cast",

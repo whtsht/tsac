@@ -404,13 +404,14 @@ function parseObjectType(st: ParseState): TypeNode {
 
 interface BinInfo {
   prec: number;
-  op: BinaryOp | "as" | undefined;
+  op: BinaryOp | "as" | "instanceof" | undefined;
 }
 
 function binaryInfo(t: Token): BinInfo | undefined {
   if (t.kind === "ident") {
     if (t.text === "as") return { prec: 8, op: "as" };
-    if (t.text === "instanceof" || t.text === "in") return { prec: 8, op: undefined };
+    if (t.text === "instanceof") return { prec: 8, op: "instanceof" };
+    if (t.text === "in") return { prec: 8, op: undefined };
     return undefined;
   }
   if (t.kind !== "punct") return undefined;
@@ -667,6 +668,17 @@ function parseBinary(st: ParseState, minPrec: number): Expr {
       }
       const type = parseType(st);
       left = { kind: "As", expr: left, type: type, pos: t.pos };
+      continue;
+    }
+    if (op === "instanceof") {
+      st.i += 1;
+      const c = cur(st);
+      if (c.kind !== "ident" || RESERVED.includes(c.text)) {
+        err(st, c.pos, "the right side of 'instanceof' must be the name of a class");
+        break;
+      }
+      st.i += 1;
+      left = { kind: "InstanceOf", expr: left, cls: c.text, pos: t.pos };
       continue;
     }
     st.i += 1;

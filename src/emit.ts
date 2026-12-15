@@ -841,6 +841,13 @@ function expr(st: EmitState, e: TExpr): string {
       return "({ TsValue " + t + " = " + convert(expr(st, e.e), rep, "val") + "; " + tests.join(" || ") +
         "; })";
     }
+    case "instanceof": {
+      const rep = repOf(e.e);
+      const desc = "&zelk_class_" + classNumber(st, e.cls);
+      if (rep === "obj" || rep === "nobj") return "zelk_instance_of(" + expr(st, e.e) + ", " + desc + ")";
+      if (rep === "val") return "zelk_val_instance_of(" + expr(st, e.e) + ", " + desc + ")";
+      return after(st, e.e, "false");
+    }
     case "cast": {
       let mask = 0;
       for (const t of e.tags) {

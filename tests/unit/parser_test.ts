@@ -65,6 +65,8 @@ function ex(e: Expr): string {
       return "(! " + ex(e.expr) + ")";
     case "AsConst":
       return "(as-const " + ex(e.expr) + ")";
+    case "InstanceOf":
+      return "(instanceof " + ex(e.expr) + " " + e.cls + ")";
     case "OptChain":
       return "(?. " + ex(e.object) + " " + ex(e.rest) + ")";
     case "Cond":
@@ -601,4 +603,13 @@ Deno.test("binding patterns are lowered to declarations of the parts of a consta
     p("let {a: [x], b} = d;"),
     ["(const 01 d)", "(const 02 (. 01 a))", "(let x (idx 02 0))", "(let b (. 01 b))"].join("\n"),
   );
+});
+
+Deno.test("instanceof takes a class name and binds like a relational operator", () => {
+  assertEquals(p("a instanceof B;"), "(instanceof a B)");
+  assertEquals(p("a + b instanceof C === d;"), "(=== (instanceof (+ a b) C) d)");
+  assertEquals(p("!(a instanceof B) && c;"), "(&& (! (paren (instanceof a B))) c)");
+  for (const src of ["a instanceof;", "a instanceof 1;", "a instanceof b.C;", "a instanceof (B);"]) {
+    assertEquals(rejects(src), true, src);
+  }
 });

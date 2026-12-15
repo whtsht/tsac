@@ -144,6 +144,7 @@ export function childExprs(e: TExpr): TExpr[] {
     case "unbox":
     case "typeof":
     case "typeis":
+    case "instanceof":
     case "cast":
     case "tostr":
     case "strlen":

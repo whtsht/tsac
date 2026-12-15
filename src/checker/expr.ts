@@ -417,6 +417,8 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return checkConst(cx, e.expr, env);
     case "OptChain":
       return checkOptChain(cx, e, env);
+    case "InstanceOf":
+      return condAsValue(cx, e, env);
   }
 }
 

@@ -2,7 +2,9 @@
 
 A compiler from a subset of TypeScript to C, written in TypeScript and run by Deno. It compiles itself.
 Pipeline: `src/lexer.ts` → `src/parser.ts` → `src/checker/` → `src/tir.ts` → `src/opt/` → `src/emit.ts`; the C
-runtime is in `runtime/` and links with Boehm GC (`-lgc`).
+runtime is in `runtime/` and links with Boehm GC (`-lgc`). `runtime/quickjs/` holds QuickJS's `libregexp` and
+`libunicode` as upstream has them; `runtime/regexp.c` wraps them, and `src/prelude/regexp.ts` implements
+`RegExp`.
 
 ## Setup
 

@@ -819,6 +819,10 @@ function parsePrimary(st: ParseState): Expr {
     st.i += 1;
     return { kind: "Str", value: t.value, pos: t.pos };
   }
+  if (t.kind === "regex") {
+    st.i += 1;
+    return { kind: "Regex", pattern: t.value, flags: t.text.slice(t.value.length + 2), pos: t.pos };
+  }
   if (t.kind === "template" && t.text.startsWith("`")) return parseTemplate(st);
   if (t.kind === "ident") {
     if (t.text === "true" || t.text === "false") {
@@ -2124,5 +2128,38 @@ export function parse(src: string, base: number, diags: Diag[]): Program {
       err(st, t.pos, "'" + INTRINSIC_MARK + "' must be followed by a function declaration");
     }
   }
-  return { imports: imports, exports: exports, body: body };
+  return { imports: imports, exports: exports, body: body, prelude: preludeNames(toks, imports, body) };
+}
+
+// The names of src/prelude/regexp.ts that the tokens may refer to: RegExp for a regular expression literal,
+// and ZelkString, which holds the code of the methods replace, match and split of strings.
+function preludeNames(toks: Token[], imports: ImportDecl[], body: Stmt[]): string[] {
+  const names: string[] = [];
+  for (const t of toks) {
+    let name = "";
+    if (t.kind === "regex") name = "RegExp";
+    else if (t.kind === "ident" && (t.text === "RegExp" || t.text === "RegExpExecArray")) name = t.text;
+    else if (t.kind === "ident" && t.text === "RegExpMatchArray") name = t.text;
+    else if (t.kind === "ident" && (t.text === "replace" || t.text === "match" || t.text === "split")) {
+      name = "ZelkString";
+    }
+    if (name !== "" && !names.includes(name) && !isDeclared(imports, body, name)) names.push(name);
+  }
+  return names;
+}
+
+function isDeclared(imports: ImportDecl[], body: Stmt[], name: string): boolean {
+  for (const d of imports) {
+    for (const n of d.names) {
+      if (n.name === name) return true;
+    }
+    if (d.namespace !== undefined && d.namespace.name === name) return true;
+  }
+  for (const s of body) {
+    if (
+      (s.kind === "TypeDecl" || s.kind === "FuncDecl" || s.kind === "VarDecl" || s.kind === "ClassDecl") &&
+      s.name === name
+    ) return true;
+  }
+  return false;
 }

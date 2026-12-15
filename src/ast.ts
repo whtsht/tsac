@@ -77,6 +77,7 @@ export type Expr =
   | { kind: "Num"; value: number; pos: number }
   | { kind: "Null"; pos: number }
   | { kind: "Str"; value: string; pos: number }
+  | { kind: "Regex"; pattern: string; flags: string; pos: number }
   | { kind: "Bool"; value: boolean; pos: number }
   | { kind: "Ident"; name: string; pos: number }
   | { kind: "Paren"; expr: Expr; pos: number }
@@ -303,4 +304,6 @@ export interface Program {
   imports: ImportDecl[];
   exports: ExportName[];
   body: Stmt[];
+  // The names of src/prelude/regexp.ts that the module may use and does not declare or import itself.
+  prelude: string[];
 }

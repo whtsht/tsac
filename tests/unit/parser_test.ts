@@ -35,6 +35,8 @@ function ex(e: Expr): string {
       return "null";
     case "Str":
       return JSON.stringify(e.value);
+    case "Regex":
+      return "/" + e.pattern + "/" + e.flags;
     case "Bool":
       return String(e.value);
     case "Ident":
@@ -586,4 +588,21 @@ Deno.test("the intrinsic mark must precede a top-level function declaration", ()
     assertEquals(rejects(src), true, src);
   }
   assertEquals(rejects("// @zelk-intrinsic extra\nconst x = 1;"), false);
+});
+
+Deno.test("regular expression literals", () => {
+  assertEquals(p("a = /x+/gi;"), "(= a /x+/gi)");
+  assertEquals(p("a = b / c / d;"), "(= a (/ (/ b c) d))");
+  assertEquals(p("f(/=\\//, a /= 2);"), "(call f /=\\// (/= a 2))");
+  assertEquals(rejects("a = /x\n/;"), true);
+});
+
+Deno.test("a module is given the prelude names that it mentions and does not declare", () => {
+  const names = (src: string): string[] => parse(src, 0, []).prelude;
+  assertEquals(names("const a = 1;"), []);
+  assertEquals(names("const r = /a/; const s: RegExp = r;"), ["RegExp"]);
+  assertEquals(names("x.replace(a, b); y.split(c); z.match(d);"), ["ZelkString"]);
+  assertEquals(names("let m: RegExpMatchArray | null = null;"), ["RegExpMatchArray"]);
+  assertEquals(names("class RegExp {} const r = /a/;"), []);
+  assertEquals(names('import { RegExp } from "./r.ts"; const r = /a/;'), []);
 });

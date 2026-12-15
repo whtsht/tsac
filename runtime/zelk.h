@@ -369,6 +369,9 @@ typedef struct TsCommandOutput {
 
 TsCommandOutput zelk_sys_run_command(TsString *cmd, TsArray *args);
 
+TsString *zelk_regexp_compile(TsString *source, TsString *flags);
+TsArray *zelk_regexp_exec(TsString *code, TsString *input, double index);
+
 void zelk_main(void);
 
 #endif

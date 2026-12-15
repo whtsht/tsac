@@ -237,6 +237,21 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return { e: { k: "null" }, ty: NULL, rep: "val" };
     case "Str":
       return { e: { k: "str", v: e.value }, ty: strLit(e.value), rep: "str" };
+    case "Regex": {
+      try {
+        new RegExp(e.pattern, e.flags);
+      } catch {
+        report(cx, e.pos, "Invalid regular expression: /" + e.pattern + "/" + e.flags);
+        return errorResult();
+      }
+      const args: Expr[] = [{ kind: "Str", value: e.pattern, pos: e.pos }, {
+        kind: "Str",
+        value: e.flags,
+        pos: e.pos,
+      }];
+      const call: Expr = { kind: "New", callee: "RegExp", typeArgs: undefined, args: args, pos: e.pos };
+      return checkNew(cx, call, env, undefined);
+    }
     case "Ident":
       return checkIdent(cx, e.name, e.pos, env);
     case "Paren":

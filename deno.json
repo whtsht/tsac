@@ -7,7 +7,7 @@
     "@std/assert": "jsr:@std/assert@1"
   },
   "lint": {
-    "exclude": ["tests/run/", "tests/throw/", "tests/cast/", "tests/reject/"]
+    "exclude": ["runtime/quickjs/", "tests/run/", "tests/throw/", "tests/cast/", "tests/reject/"]
   },
   "fmt": {
     "lineWidth": 110
@@ -25,5 +25,5 @@
     "fmt:runtime": "clang-format -i runtime/*.c runtime/*.h",
     "check:runtime-fmt": "clang-format --dry-run --Werror runtime/*.c runtime/*.h"
   },
-  "exclude": ["out/"]
+  "exclude": ["out/", "runtime/quickjs/"]
 }

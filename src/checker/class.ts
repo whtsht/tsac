@@ -954,6 +954,7 @@ function exprUsesThis(e: Expr): boolean {
     case "Num":
     case "Null":
     case "Str":
+    case "Regex":
     case "Bool":
       return false;
     case "Ident":

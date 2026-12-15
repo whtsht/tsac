@@ -64,6 +64,26 @@ const INTRINSICS: IntrinsicDef[] = [
     fn: "",
   },
   {
+    name: "regexpCompile",
+    source: "function regexpCompile(source: string, flags: string): string {" +
+      ' new RegExp(source, flags); return flags + "/" + source; }',
+    fn: "zelk_regexp_compile",
+  },
+  {
+    name: "regexpExec",
+    source: "function regexpExec(code: string, input: string, index: number): number[] {" +
+      ' const slash = code.indexOf("/"); const flags = code.slice(0, slash);' +
+      ' const extra = (flags.includes("d") ? "" : "d") +' +
+      ' (flags.includes("g") || flags.includes("y") ? "" : "g");' +
+      " const re = new RegExp(code.slice(slash + 1), flags + extra); re.lastIndex = index;" +
+      " const m = re.exec(input); const out: number[] = [];" +
+      " if (m === null || m.indices === undefined) return out;" +
+      " for (const group of m.indices) {" +
+      " out.push(group === undefined ? -1 : group[0], group === undefined ? -1 : group[1]); }" +
+      " return out; }",
+    fn: "zelk_regexp_exec",
+  },
+  {
     name: "currentDirectory",
     source: "function currentDirectory(): string { return Deno.cwd(); }",
     fn: "zelk_sys_current_directory",

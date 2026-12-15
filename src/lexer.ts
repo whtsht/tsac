@@ -4,7 +4,9 @@ import { numberFromString, stringFromCharCodes } from "./sys.ts";
 // A template literal is lexed as TypeScript's scanner does: a "template" token is a whole template without
 // substitutions, or the part that starts at '`' or at the '}' of a substitution and ends at '`' or '${'. Its
 // text is the source of the part and its value the string it denotes.
-type TokenKind = "num" | "str" | "template" | "ident" | "punct" | "eof";
+// A "regex" token is a regular expression literal: its text is the whole literal, '/body/flags', and its value
+// is the body.
+type TokenKind = "num" | "str" | "template" | "regex" | "ident" | "punct" | "eof";
 
 export interface Token {
   kind: TokenKind;
@@ -110,6 +112,30 @@ function isIdentStart(c: number): boolean {
 function isIdentPart(c: number): boolean {
   return isIdentStart(c) || isDigit(c);
 }
+
+// The keywords after which a '/' starts a regular expression, because an expression follows them.
+const BEFORE_EXPRESSION: string[] = [
+  "return",
+  "typeof",
+  "instanceof",
+  "in",
+  "of",
+  "new",
+  "delete",
+  "void",
+  "throw",
+  "case",
+  "do",
+  "else",
+  "yield",
+  "await",
+];
+
+// The keywords whose parenthesized head is followed by a statement.
+const STATEMENT_HEAD: string[] = ["if", "while", "for", "with"];
+
+// The keywords after which a '{' opens a block, not an object literal.
+const BEFORE_BLOCK: string[] = ["else", "try", "finally", "do"];
 
 function isLineTerminator(c: number): boolean {
   return c === 10 || c === 13 || c === 0x2028 || c === 0x2029;
@@ -409,6 +435,82 @@ function readEscape(st: LexState, out: number[], start: number, what: string): b
   return true;
 }
 
+// Reads the regular expression literal that starts at st.pos, which is at '/' (ECMA-262 12.9.5): a body in which
+// a '/' ends the literal unless a backslash precedes it or it is inside a class, then flags.
+function readRegex(st: LexState): string {
+  const start = st.pos;
+  st.pos += 1;
+  let inClass = false;
+  while (true) {
+    const c = peek(st, 0);
+    if (c < 0 || isLineTerminator(c)) {
+      fail(st, start, "unterminated regular expression literal");
+      return "";
+    }
+    st.pos += 1;
+    if (c === 92) {
+      const d = peek(st, 0);
+      if (d < 0 || isLineTerminator(d)) {
+        fail(st, start, "unterminated regular expression literal");
+        return "";
+      }
+      st.pos += 1;
+    } else if (c === 91) {
+      inClass = true;
+    } else if (c === 93) {
+      inClass = false;
+    } else if (c === 47 && !inClass) {
+      break;
+    }
+  }
+  const body = st.src.slice(start + 1, st.pos - 1);
+  while (isIdentPart(peek(st, 0))) st.pos += 1;
+  return body;
+}
+
+// Whether the token t can end an expression, so that a '/' after it is a division.
+function endsOperand(t: Token): boolean {
+  switch (t.kind) {
+    case "num":
+    case "str":
+    case "regex":
+      return true;
+    case "template":
+      return !opensSubstitution(t);
+    case "ident":
+      return !BEFORE_EXPRESSION.includes(t.text);
+    default:
+      return t.text === ")" || t.text === "]" || t.text === "++" || t.text === "--";
+  }
+}
+
+// Whether a '/' after the token that ends toks starts a regular expression rather than a division, that is,
+// whether ECMA-262 12 uses the InputElementRegExp goal symbol there. afterGroup is true when that token is
+// the ')' or '}' that closes a group which a statement follows: the head of 'if', 'while', 'for' or 'with',
+// or a block.
+function regexAllowed(toks: Token[], afterGroup: boolean): boolean {
+  const prev = toks[toks.length - 1];
+  if (prev === undefined) return true;
+  if (prev.kind === "punct" && prev.text === "!") {
+    // A '!' that follows an expression is the non-null assertion.
+    const before = toks[toks.length - 2];
+    return before === undefined || !endsOperand(before);
+  }
+  if (prev.kind === "punct" && (prev.text === ")" || prev.text === "}")) return afterGroup;
+  return !endsOperand(prev);
+}
+
+// Whether a '{' after the token prev opens a block rather than an object literal.
+function opensBlock(prev: Token | undefined): boolean {
+  if (prev === undefined) return true;
+  if (prev.kind === "ident") {
+    return BEFORE_BLOCK.includes(prev.text) || !BEFORE_EXPRESSION.includes(prev.text);
+  }
+  if (prev.kind !== "punct") return false;
+  return prev.text === ")" || prev.text === ";" || prev.text === "{" || prev.text === "}" ||
+    prev.text === "=>";
+}
+
 function token(
   kind: TokenKind,
   text: string,
@@ -427,6 +529,10 @@ export function tokenize(src: string, diags: Diag[]): Token[] {
   // The brace depth at the '${' of each open substitution, innermost last.
   const substitutions: number[] = [];
   let depth = 0;
+  // For each open '(' and '{', whether what follows its closing bracket begins a statement.
+  const statementAfter: boolean[] = [];
+  // The entry that the latest ')' or '}' removed from statementAfter.
+  let closedStatement = false;
   const errorsBefore = diags.length;
   while (diags.length === errorsBefore) {
     st.marked = false;
@@ -461,6 +567,9 @@ export function tokenize(src: string, diags: Diag[]): Token[] {
       const t = token("template", src.slice(start, st.pos), v, 0, start, nl, marked);
       if (opensSubstitution(t)) substitutions.push(depth);
       toks.push(t);
+    } else if (c === 47 && regexAllowed(toks, closedStatement)) {
+      const body = readRegex(st);
+      toks.push(token("regex", src.slice(start, st.pos), body, 0, start, nl, marked));
     } else {
       let matched = "";
       for (const p of PUNCTS) {
@@ -476,8 +585,18 @@ export function tokenize(src: string, diags: Diag[]): Token[] {
         break;
       }
       st.pos += matched.length;
-      if (matched === "{") depth += 1;
-      if (matched === "}") depth -= 1;
+      const prev = toks[toks.length - 1];
+      if (matched === "(") {
+        statementAfter.push(
+          prev !== undefined && prev.kind === "ident" && STATEMENT_HEAD.includes(prev.text),
+        );
+      } else if (matched === "{") {
+        statementAfter.push(opensBlock(prev));
+        depth += 1;
+      } else if (matched === ")" || matched === "}") {
+        closedStatement = statementAfter.pop() === true;
+        if (matched === "}") depth -= 1;
+      }
       toks.push(token("punct", matched, matched, 0, start, nl, marked));
     }
   }

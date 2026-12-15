@@ -113,3 +113,56 @@ Deno.test("non-ASCII identifiers are rejected", () => {
   assertEquals(lex("let \u3042 = 1;").diags.length, 1);
   assertEquals(lex("'\u3042' // \u3042").diags.length, 0);
 });
+
+// The kinds of the tokens, with a regular expression literal as 're' and a division as '/'.
+function slashes(src: string): string {
+  const diags: Diag[] = [];
+  const toks = tokenize(src, diags);
+  return toks.filter((t) => t.kind === "regex" || t.text === "/" || t.text === "/=")
+    .map((t) => t.kind === "regex" ? "re" : t.text).join(" ");
+}
+
+Deno.test("a regular expression literal is a token with its body and flags", () => {
+  const diags: Diag[] = [];
+  const [t] = tokenize('/a[/\\]]\\/b/gi + "/"', diags);
+  assertEquals(diags, []);
+  assertEquals([t?.kind, t?.value, t?.text], ["regex", "a[/\\]]\\/b", "/a[/\\]]\\/b/gi"]);
+});
+
+Deno.test("a slash starts a regular expression where an expression may start", () => {
+  assertEquals(slashes("/a/"), "re");
+  assertEquals(
+    slashes("x = /a/; f(/b/, [/c/]); y = !/d/.test(s) && /e/.test(s) ? /f/ : /g/;"),
+    "re re re re re re re",
+  );
+  assertEquals(
+    slashes("return /a/; typeof /b/; throw /c/; a in /d/; a instanceof /e/; new /f/;"),
+    "re re re re re re",
+  );
+  assertEquals(slashes("`${/a/}` + `${b}` / 2"), "re /");
+  assertEquals(slashes("if (a) /b/.test(c); while (a) /d/.exec(e); for (;;) /f/;"), "re re re");
+  assertEquals(slashes("{ a; }\n/b/.test(c);"), "re");
+  assertEquals(slashes("function f() {}\n/a/.test(b);"), "re");
+  assertEquals(slashes("x = /=/;"), "re");
+});
+
+Deno.test("a slash is a division after an expression", () => {
+  assertEquals(slashes("a / b / c"), "/ /");
+  assertEquals(slashes("a /= 2; b = c /d/ e"), "/= / /");
+  assertEquals(
+    slashes("f(a) / 2; a[0] / 2; 1 / 2; 'a' / 2; a++ / 2; a-- / 2; this / 2; null / 2"),
+    "/ / / / / / / /",
+  );
+  assertEquals(slashes("a! / b!/c; (a) / 2; `x` / 2; /a/ / 2"), "/ / / / re /");
+  assertEquals(slashes("x = { a: 1 } / 2; y = {} / 2"), "/ /");
+  assertEquals(slashes("a /* / */ / b // / c"), "/");
+});
+
+Deno.test("an unterminated regular expression literal is an error", () => {
+  const diags: Diag[] = [];
+  tokenize("x = /a\n/;", diags);
+  assertEquals(diags.map((d) => d.message), ["unterminated regular expression literal"]);
+  const open: Diag[] = [];
+  tokenize("x = /[/", open);
+  assertEquals(open.map((d) => d.message), ["unterminated regular expression literal"]);
+});

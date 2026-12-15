@@ -1,7 +1,10 @@
-import { Program } from "./ast.ts";
+import { ImportName, Program } from "./ast.ts";
 import { Diag, SourceFile } from "./diag.ts";
 import { parse } from "./parser.ts";
-import { currentDirectory, readTextFile } from "./sys.ts";
+import { currentDirectory, dirOfModule, readTextFile } from "./sys.ts";
+
+// The specifier of the import that the loader adds for the names of src/prelude/regexp.ts that a module uses.
+const PRELUDE_FROM = "zelk:prelude";
 
 export interface Module {
   file: SourceFile;
@@ -68,6 +71,27 @@ export function urlPath(path: string): string {
   return out;
 }
 
+function preludePath(): string {
+  return resolveModulePath(dirOfModule(), "prelude/regexp.ts");
+}
+
+// Parses a module, and adds the import of the names of the prelude that it uses.
+function parseModule(src: string, base: number, path: string, diags: Diag[]): Program {
+  const prog = parse(src, base, diags);
+  if (prog.prelude.length === 0 || path === preludePath()) return prog;
+  const names: ImportName[] = [];
+  for (const n of prog.prelude) names.push({ name: n, pos: base });
+  prog.imports.push({
+    names: names,
+    namespace: undefined,
+    from: PRELUDE_FROM,
+    fromPos: base,
+    typeOnly: false,
+    reexport: false,
+  });
+  return prog;
+}
+
 export function loadModules(entry: string, diags: Diag[]): Module[] {
   const text = readTextFile(entry);
   if (text === undefined) return [];
@@ -77,7 +101,7 @@ export function loadModules(entry: string, diags: Diag[]): Module[] {
   const root = entryPath.startsWith("/") ? "" : currentDirectory() + "/";
   modules.push({
     file: { path: entryPath, text: text, base: 0 },
-    prog: parse(text, 0, diags),
+    prog: parseModule(text, 0, entryPath, diags),
     deps: [],
     dir: urlPath(dirName(resolveModulePath(root, entryPath))),
   });
@@ -87,7 +111,8 @@ export function loadModules(entry: string, diags: Diag[]): Module[] {
     const m = modules[i];
     if (m === undefined) break;
     for (const d of m.prog.imports) {
-      if (!d.from.startsWith("./") && !d.from.startsWith("../")) {
+      const fromPrelude = d.from === PRELUDE_FROM;
+      if (!fromPrelude && !d.from.startsWith("./") && !d.from.startsWith("../")) {
         diags.push({
           pos: d.fromPos,
           message: "module specifiers must start with './' or '../' (got '" + d.from + "')",
@@ -96,8 +121,8 @@ export function loadModules(entry: string, diags: Diag[]): Module[] {
         continue;
       }
       // TypeScript's "bundler" module resolution: ./x is ./x.ts, else ./x/index.ts.
-      const base = resolveModulePath(m.file.path, d.from);
-      const candidates = d.from.slice(d.from.length - 3) === ".ts"
+      const base = fromPrelude ? preludePath() : resolveModulePath(m.file.path, d.from);
+      const candidates = fromPrelude || d.from.slice(d.from.length - 3) === ".ts"
         ? [base]
         : [base + ".ts", base + "/index.ts"];
       let found = -1;
@@ -110,7 +135,7 @@ export function loadModules(entry: string, diags: Diag[]): Module[] {
         index.set(path, found);
         modules.push({
           file: { path: path, text: src, base: nextBase },
-          prog: parse(src, nextBase, diags),
+          prog: parseModule(src, nextBase, path, diags),
           deps: [],
           dir: urlPath(dirName(resolveModulePath(root, path))),
         });

@@ -1,6 +1,6 @@
 import { compileFile } from "./compile.ts";
 import { formatDiag } from "./diag.ts";
-import { args, dirOfModule, exit, printErr, runCommand, writeTextFile } from "./sys.ts";
+import { args, dirOfModule, exit, printErr, readTextFile, runCommand, writeTextFile } from "./sys.ts";
 
 const CFLAGS: string[] = [
   "-std=gnu11",
@@ -10,6 +10,9 @@ const CFLAGS: string[] = [
   "-fno-optimize-sibling-calls",
   "-Werror=sequence-point",
 ];
+
+// The sources of QuickJS's regular expression engine, linked into programs that use RegExp.
+const REGEXP_SOURCES: string[] = ["cutils.c", "libregexp.c", "libunicode.c"];
 
 function usage(): void {
   printErr("usage: zelk <input.ts> -o <output> [--emit-c]");
@@ -62,7 +65,23 @@ function main(): void {
   }
   if (emitOnly) return;
   const runtime = dirOfModule() + "../runtime";
-  const ccArgs = CFLAGS.concat(["-I", runtime, cPath, runtime + "/zelk.c", "-lgc", "-lm", "-o", output]);
+  const defines: string[] = [];
+  const sources = [cPath, runtime + "/zelk.c"];
+  if (c.includes("zelk_regexp_")) {
+    if (readTextFile(runtime + "/quickjs/libregexp.c") === undefined) {
+      printErr("zelk: runtime/quickjs is missing; run `git submodule update --init`");
+      exit(2);
+      return;
+    }
+    defines.push("-DZELK_REGEXP");
+    for (const f of REGEXP_SOURCES) sources.push(runtime + "/quickjs/" + f);
+  }
+  const ccArgs = CFLAGS.concat(defines).concat(["-I", runtime]).concat(sources).concat([
+    "-lgc",
+    "-lm",
+    "-o",
+    output,
+  ]);
   const cc = runCommand("cc", ccArgs);
   if (cc.code !== 0) {
     printErr(cc.stderr);

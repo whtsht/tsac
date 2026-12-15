@@ -77,6 +77,7 @@ function assignsTo(e: Expr, name: string): boolean {
     case "Num":
     case "Null":
     case "Str":
+    case "Regex":
     case "Bool":
     case "Ident":
       return false;

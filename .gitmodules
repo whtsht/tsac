@@ -1,0 +1,3 @@
+[submodule "runtime/quickjs"]
+	path = runtime/quickjs
+	url = https://github.com/bellard/quickjs

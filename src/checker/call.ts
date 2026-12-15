@@ -647,6 +647,51 @@ function stringMethod(name: string): StringMethod | undefined {
   return undefined;
 }
 
+// Checks s.replace(...), s.match(...) and s.split(...) as calls of the static methods of ZelkString in
+// src/prelude/regexp.ts, which take the string as their first argument. The module loader imports
+// ZelkString into every module that mentions one of the methods.
+function checkPatternMethod(
+  cx: Cx,
+  e: Expr & { kind: "Call" },
+  callee: Expr & { kind: "Member" },
+  obj: Checked,
+  env: Env,
+): Checked | undefined {
+  const name = callee.name;
+  if (name !== "replace" && name !== "match" && name !== "split") return undefined;
+  const owner = lookup(cx, "ZelkString");
+  if (owner === undefined || owner.k !== "class") return undefined;
+  const head: TExpr[] = [obj.e];
+  let method = name;
+  let given = e.args;
+  const first = e.args[0];
+  if (name === "split") {
+    if (first === undefined) {
+      arityOk(cx, e.pos, 0, 1, 2);
+      return errorResult();
+    }
+    const sep = checkExpr(cx, first, env, false);
+    if (failed(sep)) return errorResult();
+    if (sep.rep !== "str") method = "splitRegExp";
+    const sepParam = owner.cls.statics.get(method)?.params[1];
+    if (sepParam === undefined) return undefined;
+    head.push(argTo(cx, first.pos, sep, sepParam.declared));
+    given = e.args.slice(1);
+  }
+  const fn = owner.cls.statics.get(method);
+  if (fn === undefined) return undefined;
+  recordCall(cx, fn, e.pos);
+  const skip = head.length;
+  const args = checkCallArgs(cx, given, e.pos, env, fn.params.slice(skip), fn.required - skip, fn.rest);
+  if (args === undefined) return errorResult();
+  invalidateCall(cx, env, fn);
+  return {
+    e: { k: "call", fn: fn, args: head.concat(args) },
+    ty: fn.ret === undefined ? NEVER : fn.ret,
+    rep: repOfType(fn.ret),
+  };
+}
+
 function checkArgs(
   cx: Cx,
   e: Expr & { kind: "Call" },
@@ -897,6 +942,8 @@ function checkMethodCall(
   if (cls !== undefined) return checkClassMethodCall(cx, e, callee, obj, cls, env);
   if (obj.rep === "obj") return checkPropCall(cx, e, callee, obj, env);
   if (obj.rep === "str") {
+    const r = checkPatternMethod(cx, e, callee, obj, env);
+    if (r !== undefined) return r;
     const m = stringMethod(callee.name);
     if (m !== undefined) {
       const args = checkArgs(cx, e, env, obj.e, m.params, m.required, m.defaults);

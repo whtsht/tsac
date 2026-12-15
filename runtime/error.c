@@ -38,10 +38,22 @@ static TsValue error_value(const char *kind, TsString *message) {
   return zelk_box_obj(&e->base);
 }
 
+// Whether cls is the class Error of src/prelude/regexp.ts or derives from it.
+static bool is_error_class(const TsClass *cls) {
+  for (; cls != NULL; cls = cls->base) {
+    if (cls->base == NULL)
+      return strcmp(cls->name, "Error") == 0 && cls->to_string != NULL && cls->to_string != error_to_string;
+  }
+  return false;
+}
+
 static void print_uncaught(TsValue v) {
   if (v.tag == ZELK_TAG_OBJECT && v.u.obj->shape->cls != NULL) {
     const TsClass *cls = v.u.obj->shape->cls;
-    if (cls->to_string == error_to_string && has_message((TsError *)v.u.obj)) {
+    if (is_error_class(cls)) {
+      size_t len;
+      fprintf(stderr, "error: Uncaught %s\n", utf8_encode(cls->to_string(v.u.obj), &len));
+    } else if (cls->to_string == error_to_string && has_message((TsError *)v.u.obj)) {
       size_t len;
       char *text = utf8_encode(((TsError *)v.u.obj)->message, &len);
       fprintf(stderr, "error: Uncaught %s: %s\n", cls->name, text);
@@ -81,8 +93,6 @@ _Noreturn void zelk_throw_value(TsValue v) {
 static _Noreturn void throw(const char *kind, const char *message) {
   zelk_throw_value(error_value(kind, utf8_decode((const unsigned char *)message, strlen(message), false)));
 }
-
-_Noreturn void zelk_throw_error(TsString *message) { zelk_throw_value(error_value("Error", message)); }
 
 static _Noreturn void internal_error(const char *what) {
   out_flush();

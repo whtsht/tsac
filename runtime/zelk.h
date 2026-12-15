@@ -350,7 +350,6 @@ typedef struct TsHandler {
 extern TsHandler *zelk_handler;
 
 _Noreturn void zelk_throw_value(TsValue v);
-_Noreturn void zelk_throw_error(TsString *message);
 _Noreturn void zelk_unreachable(void);
 
 void zelk_log_sep(void);

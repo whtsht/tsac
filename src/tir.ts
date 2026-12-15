@@ -203,7 +203,6 @@ export type TStmt =
   | { k: "for"; init: TStmt[]; cond: TExpr | undefined; update: TExpr | undefined; body: TStmt[] }
   | { k: "forof"; sym: VarSym; iter: TExpr; body: TStmt[] }
   | { k: "mapforof"; key: VarSym | undefined; value: VarSym | undefined; iter: TExpr; body: TStmt[] }
-  | { k: "throw"; message: TExpr | undefined }
   | { k: "throwval"; e: TExpr }
   | { k: "return"; e: TExpr | undefined }
   | { k: "break" }

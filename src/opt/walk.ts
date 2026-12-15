@@ -54,9 +54,6 @@ function addStmt(out: TExpr[], s: TStmt): void {
       addExpr(out, s.iter);
       addStmts(out, s.body);
       return;
-    case "throw":
-      addOptional(out, s.message);
-      return;
     case "throwval":
       addExpr(out, s.e);
       return;

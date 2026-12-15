@@ -233,6 +233,8 @@ double zelk_parse_int(TsString *s, double radix_arg) {
   return sign * value;
 }
 
+bool zelk_is_nan(double x) { return isnan(x); }
+
 double zelk_math_round(double x) {
   if (!isfinite(x) || x == 0) return x;
   if (x > 0 && x < 0.5) return 0.0;

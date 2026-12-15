@@ -11,5 +11,6 @@
 #include "regexp.c"
 #endif
 #include "string.c"
+#include "uri.c"
 #include "utf8.c"
 #include "value.c"

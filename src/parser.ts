@@ -49,6 +49,16 @@ interface ParseState {
   bound: string[];
   nest: number;
   lifted: ClassDecl[];
+  // The lifted classes of the statement, checked when it ends: a name bound after the class counts too.
+  liftChecks: LiftCheck[];
+}
+
+interface LiftCheck {
+  name: string;
+  from: number;
+  to: number;
+  boundFrom: number;
+  boundTo: number;
 }
 
 const RESERVED: string[] = [
@@ -1627,23 +1637,38 @@ function parseLiftedClass(st: ParseState): Stmt {
   if (c.staticProps.length > 0) {
     err(st, c.pos, "static properties of a class expression in a function are not supported yet");
   }
-  const outer = st.bound.slice(0, bound);
-  outer.push(c.name);
-  const own = st.bound.slice(bound + 1);
-  for (let k = start + 4; k < st.i; k++) {
-    const t = st.toks[k];
-    if (t === undefined || t.kind !== "ident" || own.includes(t.text) || !outer.includes(t.text)) continue;
-    const before = st.toks[k - 1];
-    if (before !== undefined && before.kind === "punct" && (before.text === "." || before.text === "?.")) {
-      continue;
-    }
-    err(st, t.pos, "A class expression in a function cannot use '" + t.text + "', a name of the function");
-    break;
-  }
+  st.liftChecks.push({
+    name: c.name,
+    from: start + 4,
+    to: st.i,
+    boundFrom: bound + 1,
+    boundTo: st.bound.length,
+  });
   const alias: Stmt = { kind: "ClassAlias", name: c.name, target: c.name + "$" + c.pos, pos: c.pos };
   c.name = alias.target;
   st.lifted.push(c);
   return alias;
+}
+
+// A lifted class must use no name that an enclosing function binds, wherever in the function the binding is.
+function checkLifted(st: ParseState): void {
+  for (const lc of st.liftChecks) {
+    const outer = st.bound.slice(0, lc.boundFrom - 1);
+    outer.push(lc.name);
+    for (const n of st.bound.slice(lc.boundTo)) outer.push(n);
+    const own = st.bound.slice(lc.boundFrom, lc.boundTo);
+    for (let k = lc.from; k < lc.to; k++) {
+      const t = st.toks[k];
+      if (t === undefined || t.kind !== "ident" || own.includes(t.text) || !outer.includes(t.text)) continue;
+      const before = st.toks[k - 1];
+      if (before !== undefined && before.kind === "punct" && (before.text === "." || before.text === "?.")) {
+        continue;
+      }
+      err(st, t.pos, "A class expression in a function cannot use '" + t.text + "', a name of the function");
+      break;
+    }
+  }
+  st.liftChecks = [];
 }
 
 function isClassExpressionDecl(st: ParseState): boolean {
@@ -2469,6 +2494,7 @@ export function parse(src: string, base: number, diags: Diag[]): Program {
     bound: [],
     nest: 0,
     lifted: [],
+    liftChecks: [],
   };
   const imports: ImportDecl[] = [];
   const exports: ExportName[] = [];
@@ -2490,6 +2516,7 @@ export function parse(src: string, base: number, diags: Diag[]): Program {
       for (const c of st.lifted) body.push(c);
       for (const s of stmts) body.push(s);
       st.lifted = [];
+      checkLifted(st);
     }
   }
   for (let i = 0; i < toks.length && !st.failed; i++) {

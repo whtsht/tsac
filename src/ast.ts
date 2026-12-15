@@ -95,6 +95,8 @@ export type Expr =
   | { kind: "AsConst"; expr: Expr; pos: number }
   | { kind: "OptChain"; object: Expr; rest: Expr; pos: number }
   | { kind: "Cond"; cond: Expr; then: Expr; else: Expr; pos: number }
+  // A block body is body. An expression body is expr; its body holds the declarations that the lowering of
+  // destructured parameters adds, which run before expr is evaluated.
   | {
     kind: "Arrow";
     params: ArrowParam[];

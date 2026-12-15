@@ -366,7 +366,6 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "break;",
       "while (a) { l: x; }",
       "f(...xs);",
-      "let {a} = b;",
       "f(x) => x;",
       "for (;;) { () => { break; }; }",
       "let undefined = 1;",
@@ -417,7 +416,6 @@ Deno.test("Map types, new expressions and destructuring of Map entries", () => {
       "for (const [k, v, w] of m) {}",
       "for (const [, v] of m) {}",
       "for (const [k, v] in m) {}",
-      "const [a, b] = c;",
     ]
   ) {
     assertEquals(rejects(src), true, src);
@@ -586,4 +584,21 @@ Deno.test("the intrinsic mark must precede a top-level function declaration", ()
     assertEquals(rejects(src), true, src);
   }
   assertEquals(rejects("// @zelk-intrinsic extra\nconst x = 1;"), false);
+});
+
+Deno.test("binding patterns are lowered to declarations of the parts of a constant", () => {
+  assertEquals(
+    p("const [a, , b = 1, ...c] = d;"),
+    [
+      "(const 01 d)",
+      "(const a (idx 01 0))",
+      "(const 02 (idx 01 2))",
+      "(const b (? (=== 02 undefined) 1 02))",
+      "(const c (call (. 01 slice) 3))",
+    ].join("\n"),
+  );
+  assertEquals(
+    p("let {a: [x], b} = d;"),
+    ["(const 01 d)", "(const 02 (. 01 a))", "(let x (idx 02 0))", "(let b (. 01 b))"].join("\n"),
+  );
 });

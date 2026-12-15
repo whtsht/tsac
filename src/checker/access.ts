@@ -20,6 +20,7 @@ import {
   NUMBER,
   objToString,
   ObjType,
+  STRING,
   Type,
   typeEquals,
   typeToString,
@@ -455,15 +456,23 @@ export function memberOf(cx: Cx, e: Expr & { kind: "Member" }, given: Checked, e
   return { e: coerce({ e: read, ty: ty, rep: declRep }, rep), ty: ty, rep: rep };
 }
 
+// ECMA-262 StringGetOwnProperty, typed as tsc does under noUncheckedIndexedAccess.
+function checkStringElement(cx: Cx, e: Expr & { kind: "Index" }, obj: Checked, index: Checked): Checked {
+  if (!isNumberType(index.ty)) {
+    report(cx, e.index.pos, "an index must be of type 'number' (got '" + typeToString(index.ty) + "')");
+    return errorResult();
+  }
+  const ty = union(STRING, UNDEFINED);
+  const read: TExpr = { k: "strfn", fn: "element", args: [obj.e, index.e] };
+  return { e: read, ty: ty, rep: repOfType(ty) };
+}
+
 export function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env): Checked {
   const obj = checkExpr(cx, e.object, env, false);
   const index = checkExpr(cx, e.index, env, false);
   if (failed(obj) || failed(index)) return errorResult();
   if (reportReceiver(cx, obj, e.pos)) return errorResult();
-  if (obj.rep === "str") {
-    report(cx, e.pos, "element access on strings is not supported yet");
-    return errorResult();
-  }
+  if (obj.rep === "str") return checkStringElement(cx, e, obj, index);
   const elem = onlyArrayElem(obj.ty);
   if (obj.rep !== "arr" || elem === undefined) {
     const what = obj.rep === "arr" ? "a union of array types" : "type '" + typeToString(widen(obj.ty)) + "'";

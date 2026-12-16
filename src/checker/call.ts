@@ -1,4 +1,5 @@
 import { Expr } from "../ast.ts";
+import { NATIVE_ERRORS } from "../parser.ts";
 import {
   elemRepOfType,
   elemValueRep,
@@ -172,11 +173,14 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     if (failed(f)) return errorResult();
     return checkFnCall(cx, f, e.args, e.pos, env);
   }
-  if (b.k === "class" && callee.kind === "Ident" && callee.name === "Error") {
-    // ECMA-262 20.5.1.1: Error(message) creates an error as new Error(message) does.
+  if (
+    b.k === "class" && callee.kind === "Ident" &&
+    (callee.name === "Error" || NATIVE_ERRORS.includes(callee.name))
+  ) {
+    // ECMA-262 20.5.1.1 and 20.5.6.1.1: Error(message) creates an error as new Error(message) does.
     const made: Expr & { kind: "New" } = {
       kind: "New",
-      callee: "Error",
+      callee: callee.name,
       typeArgs: undefined,
       args: e.args,
       pos: e.pos,

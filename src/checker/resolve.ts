@@ -92,8 +92,21 @@ export function registerTypes(cx: Cx, stmts: Stmt[]): void {
 }
 
 export function declareTypeParams(cx: Cx, ps: TypeParam[], outer: Map<string, Type>): TypeParamInfo[] {
+  const own = newTypeParams(cx, ps, outer);
+  resolveTypeParamBounds(cx, own, outer);
   const out: TypeParamInfo[] = [];
-  const nodes: TypeParam[] = [];
+  for (const p of own) out.push(p.info);
+  return out;
+}
+
+// The type parameters without their constraints and defaults, which resolveTypeParamBounds
+// resolves. A type declaration resolves them after its own type, so that they can refer to it.
+function newTypeParams(
+  cx: Cx,
+  ps: TypeParam[],
+  outer: Map<string, Type>,
+): { info: TypeParamInfo; node: TypeParam }[] {
+  const out: { info: TypeParamInfo; node: TypeParam }[] = [];
   const own = new Map<string, boolean>();
   const scope = new Map<string, Type>();
   for (const [name, t] of outer) scope.set(name, t);
@@ -105,23 +118,31 @@ export function declareTypeParams(cx: Cx, ps: TypeParam[], outer: Map<string, Ty
     own.set(p.name, true);
     const info: TypeParamInfo = { name: p.name, id: cx.nextId, constraint: undefined, default: undefined };
     cx.nextId += 1;
-    out.push(info);
-    nodes.push(p);
+    out.push({ info: info, node: p });
     scope.set(p.name, [{ k: "param", param: info }]);
   }
   cx.typeParams = scope;
-  for (let i = 0; i < out.length; i++) {
-    const info = out[i];
-    const node = nodes[i];
-    if (info === undefined || node === undefined) continue;
-    const c = node.constraint;
-    if (c !== undefined) info.constraint = resolveType(cx, c);
+  return out;
+}
+
+function resolveTypeParamBounds(
+  cx: Cx,
+  own: { info: TypeParamInfo; node: TypeParam }[],
+  outer: Map<string, Type>,
+): void {
+  const scope = new Map<string, Type>(outer);
+  for (const p of own) scope.set(p.info.name, [{ k: "param", param: p.info }]);
+  cx.typeParams = scope;
+  for (const p of own) {
+    const c = p.node.constraint;
+    if (c !== undefined) p.info.constraint = resolveType(cx, c);
   }
   let optional = false;
-  for (let i = 0; i < out.length; i++) {
-    const info = out[i];
-    const node = nodes[i];
-    if (info === undefined || node === undefined) continue;
+  for (let i = 0; i < own.length; i++) {
+    const p = own[i];
+    if (p === undefined) continue;
+    const info = p.info;
+    const node = p.node;
     const d = node.default;
     if (d === undefined) {
       if (optional) report(cx, node.pos, "Required type parameters may not follow optional type parameters.");
@@ -131,8 +152,8 @@ export function declareTypeParams(cx: Cx, ps: TypeParam[], outer: Map<string, Ty
     // A default can refer to the type parameters declared before it only.
     const visible = new Map<string, Type>(outer);
     for (let j = 0; j < i; j++) {
-      const q = out[j];
-      if (q !== undefined) visible.set(q.name, [{ k: "param", param: q }]);
+      const q = own[j];
+      if (q !== undefined) visible.set(q.info.name, [{ k: "param", param: q.info }]);
     }
     cx.typeParams = visible;
     info.default = resolveType(cx, d);
@@ -141,7 +162,6 @@ export function declareTypeParams(cx: Cx, ps: TypeParam[], outer: Map<string, Ty
     }
   }
   cx.typeParams = scope;
-  return out;
 }
 
 export function typeParamScope(ps: TypeParamInfo[]): Map<string, Type> {
@@ -177,11 +197,12 @@ function resolveEntry(cx: Cx, entry: TypeEntry): void {
   const savedParams = cx.typeParams;
   cx.mod = entry.mod;
   cx.typeParams = new Map();
+  const own = newTypeParams(cx, entry.decl.typeParams, new Map());
+  for (const p of own) entry.params.push(p.info);
   const node = entry.decl.type;
   if (node.kind === "TObject") {
     let name = entry.decl.name;
-    if (entry.decl.typeParams.length > 0) {
-      entry.params = declareTypeParams(cx, entry.decl.typeParams, new Map());
+    if (entry.params.length > 0) {
       const names: string[] = [];
       for (const p of entry.params) names.push(p.name);
       name += "<" + names.join(", ") + ">";
@@ -193,12 +214,10 @@ function resolveEntry(cx: Cx, entry: TypeEntry): void {
       for (const p of entry.params) obj.typeArgs.push([{ k: "param", param: p }]);
     }
     if (entry.base !== undefined) obj.base = resolveBase(cx, obj, entry.base);
+    resolveTypeParamBounds(cx, own, new Map());
     cx.mod = saved;
     cx.typeParams = savedParams;
     return;
-  }
-  if (entry.decl.typeParams.length > 0) {
-    entry.params = declareTypeParams(cx, entry.decl.typeParams, new Map());
   }
   entry.resolving = true;
   entry.depth = cx.arrayDepth;
@@ -213,6 +232,7 @@ function resolveEntry(cx: Cx, entry: TypeEntry): void {
       if (m.k === "obj" && m.obj.name === undefined) m.obj.aliases.push(alias);
     }
   }
+  resolveTypeParamBounds(cx, own, new Map());
   cx.mod = saved;
   cx.typeParams = savedParams;
 }

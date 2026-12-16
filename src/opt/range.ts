@@ -284,7 +284,7 @@ function jumps(body: TStmt[]): boolean {
   const last = body[body.length - 1];
   if (last === undefined) return false;
   const k = last.k;
-  return k === "return" || k === "throw" || k === "throwval" || k === "break" || k === "continue";
+  return k === "return" || k === "throwval" || k === "break" || k === "continue";
 }
 
 function stmts(a: Analysis, body: TStmt[]): void {
@@ -364,9 +364,6 @@ function stmt(a: Analysis, s: TStmt): void {
     case "mapforof":
       expr(a, s.iter);
       stmts(a, s.body);
-      return;
-    case "throw":
-      if (s.message !== undefined) expr(a, s.message);
       return;
     case "throwval":
       expr(a, s.e);

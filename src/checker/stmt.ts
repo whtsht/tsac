@@ -23,7 +23,6 @@ import { checkBaseReady, checkCtorEnd, classOf } from "./class.ts";
 import { checkCond, condValue, equalityExpr } from "./cond.ts";
 import {
   acceptsUndefined,
-  arityOk,
   Checked,
   coerce,
   coerceTo,
@@ -51,7 +50,7 @@ import {
   setVar,
 } from "./env.ts";
 import { checkExpr, checkValue } from "./expr.ts";
-import { lookup, newVarSym, predeclare } from "./names.ts";
+import { newVarSym, predeclare } from "./names.ts";
 import { checkAssignable, resolveType } from "./resolve.ts";
 
 function withScope(cx: Cx): Scope {
@@ -442,32 +441,17 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
 }
 
 function checkThrow(cx: Cx, s: Stmt & { kind: "Throw" }, env: Env, out: TStmt[]): Env {
-  const v = unparen(s.value);
-  if (
-    v.kind !== "New" || v.callee !== "Error" || lookup(cx, "Error") !== undefined || v.typeArgs !== undefined
-  ) {
-    const r = checkExpr(cx, s.value, env, false);
-    if (failed(r)) return deadEnv();
-    if (classOf(cx, r.ty) === undefined && !hasMember(r.ty, "unknown")) {
-      report(
-        cx,
-        s.value.pos,
-        "only 'throw new Error(message)' and throwing an instance of a class are supported",
-      );
-      return deadEnv();
-    }
-    out.push({ k: "throwval", e: coerce(r, "val") });
+  const r = checkExpr(cx, s.value, env, false);
+  if (failed(r)) return deadEnv();
+  if (classOf(cx, r.ty) === undefined && !hasMember(r.ty, "unknown")) {
+    report(
+      cx,
+      s.value.pos,
+      "only 'throw new Error(message)' and throwing an instance of a class are supported",
+    );
     return deadEnv();
   }
-  if (!arityOk(cx, v.pos, v.args.length, 0, 1)) return deadEnv();
-  const a = v.args[0];
-  let message: TExpr | undefined = undefined;
-  if (a !== undefined) {
-    const r = checkExpr(cx, a, env, false);
-    if (r.rep !== "str" && !failed(r)) report(cx, a.pos, "the message of an Error must be a string");
-    message = r.e;
-  }
-  out.push({ k: "throw", message: message });
+  out.push({ k: "throwval", e: coerce(r, "val") });
   return deadEnv();
 }
 

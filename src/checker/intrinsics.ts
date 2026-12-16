@@ -84,6 +84,11 @@ const INTRINSICS: IntrinsicDef[] = [
     fn: "zelk_regexp_exec",
   },
   {
+    name: "registerNativeError",
+    source: "function registerNativeError(_make: (name: string, message: string) => Error): void {}",
+    fn: "zelk_register_native_error",
+  },
+  {
     name: "currentDirectory",
     source: "function currentDirectory(): string { return Deno.cwd(); }",
     fn: "zelk_sys_current_directory",

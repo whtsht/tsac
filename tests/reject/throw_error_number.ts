@@ -1,2 +1,2 @@
-// error: the message of an Error must be a string
+// error: is not assignable to parameter of type 'string | undefined'
 throw new Error(42);

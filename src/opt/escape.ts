@@ -209,9 +209,6 @@ function stmt(f: Frame, s: TStmt): void {
       f.loop = outer;
       return;
     }
-    case "throw":
-      if (s.message !== undefined) flow(f, s.message, ESCAPE);
-      return;
     case "throwval":
       flow(f, s.e, ESCAPE);
       return;

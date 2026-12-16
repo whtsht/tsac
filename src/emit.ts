@@ -1419,9 +1419,6 @@ function stmt(st: EmitState, s: TStmt): void {
       }
       return;
     }
-    case "throw":
-      line(st, "zelk_throw_error(" + (s.message === undefined ? "NULL" : expr(st, s.message)) + ");");
-      return;
     case "throwval":
       line(st, "zelk_throw_value(" + expr(st, s.e) + ");");
       return;

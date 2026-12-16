@@ -66,6 +66,7 @@ import {
   addCall,
   callableBeforeInit,
   checkAccess,
+  checkNewClass,
   checkStaticCall,
   classNamed,
   classOf,
@@ -170,6 +171,17 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     const f = checkExpr(cx, callee, env, false);
     if (failed(f)) return errorResult();
     return checkFnCall(cx, f, e.args, e.pos, env);
+  }
+  if (b.k === "class" && callee.kind === "Ident" && callee.name === "Error") {
+    // ECMA-262 20.5.1.1: Error(message) creates an error as new Error(message) does.
+    const made: Expr & { kind: "New" } = {
+      kind: "New",
+      callee: "Error",
+      typeArgs: undefined,
+      args: e.args,
+      pos: e.pos,
+    };
+    return checkNewClass(cx, made, b.cls, env);
   }
   if (b.k !== "func") {
     report(cx, callee.pos, "This expression is not callable.");

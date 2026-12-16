@@ -2,6 +2,8 @@
 // uses one of them. The matching is done by libregexp of QuickJS (runtime/quickjs); the rest follows
 // ECMA-262 22.2 (RegExp objects) and 22.1.3 (the methods of String.prototype).
 //
+// It also holds Error (ECMA-262 20.5), which a module uses with the name Error or with an abstract method.
+//
 // Unlike the types of lib.d.ts, an array that holds the groups of a match has the element type
 // 'string | undefined', because a group that took no part in the match is undefined.
 
@@ -59,6 +61,35 @@ function escapePattern(pattern: string): string {
   }
   return out;
 }
+
+export class Error {
+  name: string;
+  message: string;
+  cause: unknown;
+
+  constructor(message?: string, options?: { cause: unknown }) {
+    this.name = "Error";
+    this.message = message === undefined ? "" : message;
+    this.cause = options === undefined ? undefined : options.cause;
+  }
+
+  // ECMA-262 20.5.3.4: the name, then the message after ": " unless one of them is empty.
+  toString(): string {
+    if (this.name === "") return this.message;
+    return this.message === "" ? this.name : this.name + ": " + this.message;
+  }
+}
+
+// Makes the errors that the runtime throws, such as a RangeError, instances of Error (ECMA-262 20.5.6,
+// NativeError). Their name is the kind of the error.
+// @zelk-intrinsic
+function registerNativeError(_make: (name: string, message: string) => Error): void {}
+
+registerNativeError((name: string, message: string): Error => {
+  const e = new Error(message);
+  e.name = name;
+  return e;
+});
 
 export class RegExp {
   readonly source: string;

@@ -2550,13 +2550,15 @@ export function parse(src: string, base: number, diags: Diag[]): Program {
 }
 
 // The names of src/prelude/regexp.ts that the tokens may refer to: RegExp for a regular expression literal,
-// and ZelkString, which holds the code of the methods replace, match and split of strings.
+// ZelkString, which holds the code of the methods replace, match and split of strings, and Error, which an
+// abstract method throws.
 function preludeNames(toks: Token[], imports: ImportDecl[], body: Stmt[]): string[] {
   const names: string[] = [];
   for (const t of toks) {
     let name = "";
     if (t.kind === "regex") name = "RegExp";
     else if (t.kind === "ident" && (t.text === "RegExp" || t.text === "RegExpExecArray")) name = t.text;
+    else if (t.kind === "ident" && (t.text === "Error" || t.text === "abstract")) name = "Error";
     else if (t.kind === "ident" && t.text === "RegExpMatchArray") name = t.text;
     else if (t.kind === "ident" && (t.text === "replace" || t.text === "match" || t.text === "split")) {
       name = "ZelkString";

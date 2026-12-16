@@ -157,8 +157,6 @@ function mapStmt(c: Copy, s: TStmt): TStmt {
       const value = s.value === undefined ? undefined : fresh(c, s.value);
       return { k: "mapforof", key: key, value: value, iter: iter, body: mapStmts(c, s.body) };
     }
-    case "throw":
-      return { k: "throw", message: mapOptional(c, s.message) };
     case "throwval":
       return { k: "throwval", e: mapExpr(c, s.e) };
     case "return": {

@@ -40,8 +40,8 @@ import { lookup } from "./names.ts";
 import { checkAssignable, layoutOf } from "./resolve.ts";
 
 // The operand of `as const` keeps the literal types of the literals in it, as in TypeScript's const
-// assertion. zelk has no readonly types, and `as const` does not give an array literal a tuple type, so the
-// literal gets the array type of the union of its elements' types.
+// assertion. An array literal without spread gets the readonly tuple type of its elements' types. With spread
+// the literal gets the array type of the union of its elements' types.
 export function checkConst(cx: Cx, e: Expr, env: Env): Checked {
   const u = unparen(e);
   if (u.kind === "ArrayLit") return checkArrayLit(cx, u, env, undefined, true);
@@ -115,6 +115,7 @@ export function checkArrayLit(
   const items: ArrayItem[] = [];
   let acc: Type = NEVER;
   let spreadAcc: Type = NEVER;
+  const elemTypes: Type[] = [];
   for (const x of e.elems) {
     if (x.kind === "Spread") {
       const given = checkValue(cx, x.expr, env, ctxElem === undefined ? undefined : arrayOf(ctxElem));
@@ -142,6 +143,7 @@ export function checkArrayLit(
       const r = constant ? checkConst(cx, x, env) : checkValue(cx, x, env, ctx);
       if (ctx !== undefined) checkAssignable(cx, x.pos, r.ty, ctx);
       acc = union(acc, r.ty);
+      elemTypes.push(r.ty);
       items.push({ r: r, spread: undefined, pos: x.pos });
     }
   }
@@ -158,15 +160,20 @@ export function checkArrayLit(
   // The element types of a spread array are declared types, which widening a literal does not change.
   const elem: Type = ctxElem !== undefined ? ctxElem : union(constant ? acc : widen(acc), spreadAcc);
   const rep = elemRepOfType(elem);
-  // A tuple that is not assignable to the array of its elem is marked at run time, so that the check of 'as'
-  // to an array type rejects it as the checker does. Its copies (spread, slice, concat) are arrays.
-  const heterogeneous = tuple !== undefined && !arrayAssignable(tuple, tuple.elem);
+  // A tuple that is not assignable to the array of its elem (its element types differ, or it is readonly) is
+  // marked at run time, so that the check of 'as' to an array type rejects it as the checker does. Its copies
+  // (spread, slice, concat) are arrays.
+  const constTuple: (Member & { k: "arr" }) | undefined = constant && !spreads
+    ? { k: "arr", elem: elem, tuple: elemTypes, readonly: true }
+    : undefined;
+  const tupleMember = tuple ?? constTuple;
+  const marked = tupleMember !== undefined && !arrayAssignable(tupleMember, tupleMember.elem);
   const elemType = typeToString(elem);
   const literal = (elems: TExpr[]): TExpr => ({
     k: "arrlit",
     elem: rep,
     elemType: elemType,
-    tuple: heterogeneous,
+    tuple: marked,
     elems: elems,
   });
   const segments: TExpr[] = [];
@@ -207,7 +214,7 @@ export function checkArrayLit(
     const next = segments[i];
     if (next !== undefined) out = { k: "arrcopy", fn: "concat", elemType: elemType, args: [out, next] };
   }
-  const arr: Checked = { e: out, ty: tuple !== undefined ? [tuple] : arrayOf(elem), rep: "arr" };
+  const arr: Checked = { e: out, ty: tupleMember !== undefined ? [tupleMember] : arrayOf(elem), rep: "arr" };
   return holey ? fillHoles(arr, rep) : arr;
 }
 

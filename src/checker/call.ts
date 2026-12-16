@@ -814,7 +814,17 @@ function checkPushSpread(
     );
     return errorResult();
   }
-  checkArgType(cx, a.pos, r, arrTy);
+  // The elements of `b` are the arguments, so each is checked against the element type, as tsc checks a spread
+  // against a rest parameter; the array itself is not, so a subtype array is accepted.
+  if (!assignable(from, elem)) {
+    report(
+      cx,
+      a.pos,
+      "Argument of type '" + typeToString(from) + "' is not assignable to parameter of type '" +
+        typeToString(elem) + "'." + invarianceNote(from, elem),
+    );
+    return errorResult();
+  }
   const rep = elemRepOfType(elem);
   if (elemRepOfType(from) !== rep) {
     report(

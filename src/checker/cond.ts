@@ -419,7 +419,7 @@ export function checkCoalesce(
 }
 
 // Binds name in a new scope to a new constant variable that holds the value of r, with type ty in env.
-function bindTemp(cx: Cx, name: string, r: Checked, ty: Type, env: Env, pos: number): VarSym {
+export function bindTemp(cx: Cx, name: string, r: Checked, ty: Type, env: Env, pos: number): VarSym {
   const sym = newVarSym(cx, name, true, false, pos);
   sym.cname = "v_tmp_" + sym.id;
   sym.declared = r.ty;
@@ -468,7 +468,7 @@ export function checkOptChain(cx: Cx, e: Expr & { kind: "OptChain" }, env: Env):
 }
 
 // Whether evaluating e twice is the same as evaluating it once: TypeScript's isSimpleCopiableExpression.
-function isSimpleCopiable(e: Expr): boolean {
+export function isSimpleCopiable(e: Expr): boolean {
   return e.kind === "Ident" || e.kind === "Num" || e.kind === "Str" || e.kind === "Bool" || e.kind === "Null";
 }
 

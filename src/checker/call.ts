@@ -54,6 +54,7 @@ import {
   reportReceiver,
   requireNumber,
   SPREAD_ARGUMENT,
+  unparen,
 } from "./context.ts";
 import {
   cloneEnv,
@@ -84,12 +85,67 @@ import {
 } from "./class.ts";
 import { lookup, namespaceMember } from "./names.ts";
 import { checkFnCall, onlyFn } from "./closure.ts";
+import { bindTemp, isSimpleCopiable } from "./cond.ts";
 
 function isBuiltinObject(cx: Cx, e: Expr, name: string): boolean {
   return e.kind === "Ident" && e.name === name && lookup(cx, name) === undefined;
 }
 
+// A call with a spread argument of a tuple type passes the elements of the tuple as separate arguments, as
+// tsc does (a spread argument of an array type is only allowed for a rest parameter). The tuple is held in a
+// variable, which the call is wrapped in, so it is evaluated once; that moves its evaluation before the
+// arguments in front of it, which is not observable when those are simple (variables and literals).
+function expandTupleSpreads(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked | undefined {
+  const outer = cx.scope;
+  const temps: { sym: VarSym; init: TExpr }[] = [];
+  const args: Expr[] = [];
+  let simple = true;
+  for (const a of e.args) {
+    if (a.kind !== "Spread" || unparen(a.expr).kind === "ArrayLit") {
+      simple = simple && isSimpleCopiable(a);
+      args.push(a);
+      continue;
+    }
+    const r = checkExpr(cx, a.expr, env, false);
+    if (failed(r)) {
+      cx.scope = outer;
+      return errorResult();
+    }
+    const m = r.ty.length === 1 ? r.ty[0] : undefined;
+    const tuple = m !== undefined && m.k === "arr" ? m.tuple : undefined;
+    if (tuple === undefined || !simple) {
+      simple = false;
+      args.push(a);
+      continue;
+    }
+    const name = "?.spread" + temps.length;
+    temps.push({ sym: bindTemp(cx, name, r, r.ty, env, a.pos), init: coerceTo(r, r.ty) });
+    for (let k = 0; k < tuple.length; k++) {
+      const object: Expr = { kind: "Ident", name: name, pos: a.pos };
+      args.push({ kind: "Index", object: object, index: { kind: "Num", value: k, pos: a.pos }, pos: a.pos });
+    }
+  }
+  if (temps.length === 0) return undefined;
+  const r = checkCall(
+    cx,
+    { kind: "Call", callee: e.callee, typeArgs: e.typeArgs, args: args, pos: e.pos },
+    env,
+  );
+  cx.scope = outer;
+  if (failed(r)) return r;
+  let body = r.e;
+  for (let i = temps.length - 1; i >= 0; i--) {
+    const t = temps[i];
+    if (t !== undefined) body = { k: "let", sym: t.sym, init: t.init, body: body };
+  }
+  return { e: body, ty: r.ty, rep: r.rep };
+}
+
 export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
+  if (e.args.some((a) => a.kind === "Spread")) {
+    const r = expandTupleSpreads(cx, e, env);
+    if (r !== undefined) return r;
+  }
   const callee = e.callee.kind === "Index" ? symbolElement(cx, e.callee) ?? e.callee : e.callee;
   if (callee !== e.callee) {
     return checkCall(
@@ -1214,7 +1270,10 @@ function checkMethodCall(
     return strFnResult("join", args);
   }
   if (elem !== undefined && callee.name === "push") {
-    const a = onlyArg(cx, e, "push");
+    // `a.push(x, ...b)` is `a.push(...[x, ...b])`: every argument is evaluated before an element is appended.
+    const a: Expr | undefined = e.args.length > 1
+      ? { kind: "Spread", expr: { kind: "ArrayLit", elems: e.args, pos: e.pos }, pos: e.pos }
+      : onlyArg(cx, e, "push");
     if (a === undefined) return errorResult();
     if (a.kind === "Spread") return checkPushSpread(cx, a, obj, elem, env);
     const value = elemArgTo(cx, a.pos, checkValue(cx, a, env, elem), elem);

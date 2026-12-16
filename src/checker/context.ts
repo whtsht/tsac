@@ -117,6 +117,11 @@ export interface Cx {
   ctor: ClassSym | undefined;
   genericClasses: Map<number, TypeEntry>;
   typeParams: Map<string, Type>;
+  // The alias body being resolved, whose params typeParams is. Each function that sets typeParams while
+  // types are resolved sets alias as well.
+  alias: AliasScope | undefined;
+  // The type literals of generic type alias bodies, by object id.
+  aliasLiterals: Map<number, AliasLiteral>;
   closures: ClosureCtx[];
   arrows: number;
   generics: Map<string, GenericSrc>;
@@ -158,8 +163,10 @@ export interface TypeEntry {
   type: Type | undefined;
   params: TypeParamInfo[];
   instances: Map<string, ObjType>;
-  // The instances of a generic type alias whose body is not an object type, by the keys of its arguments.
+  // The instances of a generic type alias whose body is not an object type, by the keys of its arguments,
+  // and the instances of the type literals in its body (see literalInstance in resolve.ts).
   aliasInstances: Map<string, Type>;
+  literals: Map<string, ObjType>;
   resolving: boolean;
   depth: number;
 }
@@ -175,6 +182,21 @@ export interface PendingObj {
   // Created in a pass that reports no errors, such as an instance of a generic type alias: resolving
   // the properties later reports none either.
   dry: boolean;
+  alias: AliasScope | undefined;
+}
+
+// The body of a generic type alias resolved with the arguments args, which params binds to the type
+// parameters of the alias by name.
+export interface AliasScope {
+  entry: TypeEntry;
+  args: Type[];
+  params: Map<string, Type>;
+}
+
+// A type literal in the body of a generic type alias, with the instance of the alias that it belongs to.
+export interface AliasLiteral {
+  scope: AliasScope;
+  node: TypeNode & { kind: "TObject" };
 }
 
 export interface TopCall {

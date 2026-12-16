@@ -1,3 +1,6 @@
+import { Rep, TExpr } from "./tir.ts";
+import { Type } from "./types.ts";
+
 export type TypeNode =
   | {
     kind: "TPrim";
@@ -102,6 +105,9 @@ export type Expr =
   // The rest of an array pattern; expr is the slice of the array that holds its elements.
   | { kind: "ArrayRest"; expr: Expr; pos: number }
   | { kind: "OptChain"; object: Expr; rest: Expr; pos: number }
+  // An argument that the checker has already checked, as tsc's SyntheticExpression: see spreadTuples in
+  // checker/call.ts. The parser does not make it.
+  | { kind: "Checked"; e: TExpr; ty: Type; rep: Rep; pos: number }
   | { kind: "Cond"; cond: Expr; then: Expr; else: Expr; pos: number }
   // A block body is body. An expression body is expr; its body holds the declarations that the lowering of
   // destructured parameters adds, which run before expr is evaluated.

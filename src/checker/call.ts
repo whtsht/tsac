@@ -82,7 +82,7 @@ import {
   reportMisplacedSuper,
   toStringsOf,
 } from "./class.ts";
-import { lookup, namespaceMember } from "./names.ts";
+import { lookup, namespaceMember, newVarSym } from "./names.ts";
 import { checkFnCall, onlyFn } from "./closure.ts";
 
 function isBuiltinObject(cx: Cx, e: Expr, name: string): boolean {
@@ -90,6 +90,87 @@ function isBuiltinObject(cx: Cx, e: Expr, name: string): boolean {
 }
 
 export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
+  const outer = cx.spreadCall;
+  const call: { args: Expr[]; temps: VarSym[] } = { args: e.args, temps: [] };
+  cx.spreadCall = call;
+  const r = dispatchCall(cx, e, env);
+  cx.spreadCall = outer;
+  if (failed(r)) return r;
+  let out = r.e;
+  for (const sym of call.temps) {
+    const init = coerceTo({ e: { k: "undef" }, ty: UNDEFINED, rep: "val" }, sym.declared);
+    out = { k: "let", sym: sym, init: init, body: out };
+  }
+  return { e: out, ty: r.ty, rep: r.rep };
+}
+
+// As tsc's getEffectiveCallArguments, a spread argument of a tuple type that reaches a parameter other than a rest
+// parameter stands for one argument per element. The argument list assigns the tuple, where the spread is, to a
+// variable that checkCall declares around the call, so the callee, the receiver and the arguments are evaluated
+// in source order (ECMA-262 ArgumentListEvaluation). The arguments in front of the spread are checked before it
+// and passed on as Checked, so every argument is checked once (once per pass of inferCall) and in source order.
+// A contextSensitive one, an arrow function or an empty array, is left to be checked against its parameter: its
+// evaluation has no effect.
+// fixed is the number of parameters that are not a rest parameter, and expected gives their types.
+export function spreadTuples(
+  cx: Cx,
+  given: Expr[],
+  env: Env,
+  expected: (i: number) => Type | undefined,
+  fixed: number,
+): Expr[] | undefined {
+  const call = cx.spreadCall;
+  if (call === undefined || call.args !== given) return given;
+  let out: Expr[] = [];
+  for (const a of given) {
+    if (a.kind !== "Spread" || out.length >= fixed) {
+      out.push(a);
+      continue;
+    }
+    const front: Expr[] = [];
+    for (const b of out) {
+      if (b.kind === "Checked" || contextSensitive(b)) {
+        front.push(b);
+        continue;
+      }
+      const r = checkValue(cx, b, env, expected(front.length));
+      front.push({ kind: "Checked", e: r.e, ty: r.ty, rep: r.rep, pos: b.pos });
+    }
+    out = front;
+    const r = checkExpr(cx, a.expr, env, false);
+    if (failed(r)) return undefined;
+    const m = r.ty.length === 1 ? r.ty[0] : undefined;
+    const tuple = m !== undefined && m.k === "arr" ? m.tuple : undefined;
+    if (tuple === undefined || tuple.length === 0) {
+      report(cx, a.pos, SPREAD_ARGUMENT);
+      return undefined;
+    }
+    const sym = newVarSym(cx, "spread", false, false, a.pos);
+    sym.cname = "v_tmp_" + sym.id;
+    sym.declared = union(r.ty, UNDEFINED);
+    sym.ready = true;
+    call.temps.push(sym);
+    const assign: TExpr = { k: "assign", target: { k: "var", sym: sym }, value: coerceTo(r, sym.declared) };
+    for (let k = 0; k < tuple.length; k++) {
+      const held = coerce(
+        { e: { k: "var", sym: sym }, ty: sym.declared, rep: repOfType(sym.declared) },
+        "arr",
+      );
+      const arr: TExpr = k === 0 ? { k: "seq", first: assign, then: held } : held;
+      const index: Expr = {
+        kind: "Index",
+        object: { kind: "Checked", e: arr, ty: r.ty, rep: "arr", pos: a.pos },
+        index: { kind: "Num", value: k, pos: a.pos },
+        pos: a.pos,
+      };
+      const v = checkExpr(cx, index, env, false);
+      out.push({ kind: "Checked", e: v.e, ty: v.ty, rep: v.rep, pos: a.pos });
+    }
+  }
+  return out;
+}
+
+function dispatchCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
   const callee = e.callee.kind === "Index" ? symbolElement(cx, e.callee) ?? e.callee : e.callee;
   if (callee !== e.callee) {
     return checkCall(
@@ -272,38 +353,76 @@ export function inferCall(
   rest: boolean,
   typeArgs: TypeNode[] | undefined,
 ): { args: TExpr[]; map: Map<number, Type> } | undefined {
-  const argExprs = rest ? packRest(cx, given, params.length, required, pos) : fixedArgs(cx, given);
-  if (argExprs === undefined) return undefined;
-  if (!arityOk(cx, pos, argExprs.length, required, params.length)) return undefined;
   const map = new Map<number, Type>();
   const names = new Map<number, string>();
   for (const tp of typeParams) names.set(tp.id, tp.name);
+  const declared = (i: number): Type | undefined => {
+    const p = params[i];
+    return p === undefined || mentionsParam(p.declared) ? undefined : p.declared;
+  };
+  const instantiated = (i: number): Type | undefined => {
+    const p = params[i];
+    return p === undefined ? undefined : substitute(cx, p.declared, map, pos);
+  };
+  // The argument list with its tuple spreads expanded; the arguments in front of a spread are checked against
+  // expected (see spreadTuples).
+  const argList = (expected: (i: number) => Type | undefined, at: Env): Expr[] | undefined => {
+    const spread = spreadTuples(cx, given, at, expected, rest ? params.length - 1 : params.length);
+    if (spread === undefined) return undefined;
+    const out = rest ? packRest(cx, spread, params.length, required, pos) : fixedArgs(cx, spread);
+    if (out === undefined || !arityOk(cx, pos, out.length, required, params.length)) return undefined;
+    return out;
+  };
   // tsc infers the type arguments from the arguments (inferTypeArguments), then checks every argument against its
   // instantiated parameter type (getSignatureApplicabilityError). Here the arguments are checked once, in source
   // order, to infer the type arguments, unless one of them needs its instantiated parameter type as its contextual
   // type; then that first pass runs without diagnostics on a copy of the flow environment, and every argument is
   // checked again in source order below, so that each sees the flow effects of the arguments evaluated before it.
+  // A tuple spread is expanded once, and its elements are checked once, unless an argument in front of the first
+  // spread needs that context: spreadTuples checks it before the spread, so then each pass expands the spreads,
+  // and the first drops the variables of its spreads. With type arguments, tsc instantiates the signature first,
+  // so there is only the second pass.
   let checked: (Checked | undefined)[] = [];
+  let argExprs: Expr[] | undefined;
   if (typeArgs !== undefined) {
     if (
       !explicitTypeArgs(cx, typeParams, typeArgs, map, pos) || !completeTypeArgs(cx, typeParams, map, pos)
     ) {
       return undefined;
     }
-  } else if (!needsContext(argExprs, params, names)) {
-    checked = inferenceArgs(cx, argExprs, params, env);
-    if (!inferTypeArgs(cx, typeParams, params, checked, names, map, pos)) return undefined;
+    argExprs = argList(instantiated, env);
   } else {
-    cx.dry += 1;
-    const first = inferenceArgs(cx, argExprs, params, cloneEnv(env));
-    const ok = inferTypeArgs(cx, typeParams, params, first, names, map, pos);
-    cx.dry -= 1;
-    if (!ok) {
-      // The arguments are checked again to report their own errors, which tsc reports when inference fails.
-      inferTypeArgs(cx, typeParams, params, inferenceArgs(cx, argExprs, params, env), names, new Map(), pos);
-      return undefined;
+    let spread = 0;
+    while (spread < given.length && given[spread]?.kind !== "Spread") spread += 1;
+    const expandTwice = spread < given.length && needsContext(given.slice(0, spread), params, names);
+    const plain = expandTwice ? undefined : argList(declared, env);
+    if (!expandTwice && plain === undefined) return undefined;
+    if (plain !== undefined && !needsContext(plain, params, names)) {
+      checked = inferenceArgs(cx, plain, params, env);
+      if (!inferTypeArgs(cx, typeParams, params, checked, names, map, pos)) return undefined;
+      argExprs = plain;
+    } else {
+      const call = cx.spreadCall;
+      const temps = call === undefined ? 0 : call.temps.length;
+      cx.dry += 1;
+      const inner = cloneEnv(env);
+      const first = plain ?? argList(declared, inner);
+      const ok = first !== undefined &&
+        inferTypeArgs(cx, typeParams, params, inferenceArgs(cx, first, params, inner), names, map, pos);
+      cx.dry -= 1;
+      while (call !== undefined && call.temps.length > temps) call.temps.pop();
+      if (!ok) {
+        // The arguments are checked again to report their own errors, which tsc reports when inference fails.
+        const again = plain ?? argList(declared, env);
+        if (again !== undefined) {
+          inferTypeArgs(cx, typeParams, params, inferenceArgs(cx, again, params, env), names, new Map(), pos);
+        }
+        return undefined;
+      }
+      argExprs = plain ?? argList(instantiated, env);
     }
   }
+  if (argExprs === undefined) return undefined;
   const args: TExpr[] = [];
   for (let i = 0; i < params.length; i++) {
     const p = params[i];
@@ -432,7 +551,7 @@ function typeArgsFit(sig: FuncSym, typeArgs: TypeNode[] | undefined): boolean {
   return minTypeArgs(sig.typeParams) <= typeArgs.length && typeArgs.length <= sig.typeParams.length;
 }
 
-function contextSensitive(e: Expr): boolean {
+export function contextSensitive(e: Expr): boolean {
   if (e.kind === "ArrayLit") return e.elems.length === 0;
   if (e.kind !== "Arrow") return false;
   for (const p of e.params) {
@@ -625,7 +744,15 @@ export function checkCallArgs(
   required: number,
   rest: boolean,
 ): TExpr[] | undefined {
-  const argExprs = rest ? packRest(cx, given, params.length, required, pos) : fixedArgs(cx, given);
+  const spread = spreadTuples(
+    cx,
+    given,
+    env,
+    (i) => params[i]?.declared,
+    rest ? params.length - 1 : params.length,
+  );
+  if (spread === undefined) return undefined;
+  const argExprs = rest ? packRest(cx, spread, params.length, required, pos) : fixedArgs(cx, spread);
   if (argExprs === undefined) return undefined;
   if (!arityOk(cx, pos, argExprs.length, required, params.length)) return undefined;
   const args: TExpr[] = [];
@@ -1294,8 +1421,10 @@ function checkMethodCall(
     return strFnResult("join", args);
   }
   if (elem !== undefined && callee.name === "push") {
-    const a = onlyArg(cx, e, "push");
-    if (a === undefined) return errorResult();
+    // `a.push(x, ...b)` is `a.push(...[x, ...b])`: every argument is evaluated before an element is appended.
+    const one = e.args.length === 1 ? e.args[0] : undefined;
+    const a: Expr = one ??
+      { kind: "Spread", expr: { kind: "ArrayLit", elems: e.args, pos: e.pos }, pos: e.pos };
     if (a.kind === "Spread") return checkPushSpread(cx, a, obj, elem, env);
     const value = elemArgTo(cx, a.pos, checkValue(cx, a, env, elem), elem);
     invalidateProperty(cx, env, "length");

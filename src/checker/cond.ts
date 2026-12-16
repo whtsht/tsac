@@ -32,7 +32,7 @@ import {
   union,
 } from "../types.ts";
 import { writableVar } from "./access.ts";
-import { rejectUnknown } from "./call.ts";
+import { contextSensitive, rejectUnknown } from "./call.ts";
 import {
   arityOk,
   Binding,
@@ -83,6 +83,7 @@ function assignsTo(e: Expr, name: string): boolean {
     case "Regex":
     case "Bool":
     case "Ident":
+    case "Checked":
       return false;
     case "Paren":
       return assignsTo(e.expr, name);
@@ -134,13 +135,13 @@ function notType(t: Type): Type {
   return BOOLEAN;
 }
 
-export function condAsValue(cx: Cx, e: Expr, env: Env): Checked {
-  const c = condValue(cx, e, env);
+export function condAsValue(cx: Cx, e: Expr, env: Env, expected?: Type): Checked {
+  const c = condValue(cx, e, env, expected);
   return { e: c.e, ty: c.ty, rep: c.rep };
 }
 
-export function condValue(cx: Cx, e: Expr, env: Env): CondResult {
-  const c = checkCond(cx, e, env);
+export function condValue(cx: Cx, e: Expr, env: Env, expected?: Type): CondResult {
+  const c = checkCond(cx, e, env, expected);
   assignEnv(env, joinEnvs([c.t, c.f]));
   return c;
 }
@@ -405,6 +406,33 @@ function coalesceResult(l: Checked, r: Checked): Checked {
   return { e: { k: "coalesce", l: l.e, r: coerce(r, rep), rep: rep }, ty: ty, rep: rep };
 }
 
+// As tsc's getContextualTypeForBinaryOperand, the right operand of `||` without a contextual type of its own is
+// contextually typed by the type of the left operand, and the result is the union of both sides. An expected
+// type is a requirement in zelk, so the left type goes only to an operand that needs it to have a type.
+function rightContext(right: Expr, left: Type): Type | undefined {
+  return takesContext(right) ? left : undefined;
+}
+
+// tsc's isContextSensitive, which also holds for an empty array here, and a `new` whose type arguments can come
+// from the contextual type.
+function takesContext(e: Expr): boolean {
+  const u = unparen(e);
+  if (contextSensitive(u)) return true;
+  if (u.kind === "Cond") return takesContext(u.then) || takesContext(u.else);
+  if (u.kind === "New") return u.typeArgs === undefined;
+  if (u.kind === "ArrayLit") {
+    for (const x of u.elems) {
+      if (takesContext(x)) return true;
+    }
+  }
+  if (u.kind === "ObjectLit") {
+    for (const p of u.props) {
+      if (takesContext(p.value)) return true;
+    }
+  }
+  return false;
+}
+
 export function checkCoalesce(
   cx: Cx,
   e: Expr & { kind: "Binary" },
@@ -629,8 +657,9 @@ function logicalValue(op: "&&" | "||", a: CondResult, b: CondResult, ty: Type): 
   return { e: coerce({ e: v, ty: ty, rep: wide }, rep), rep: rep };
 }
 
-export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
-  if (e.kind === "Paren") return checkCond(cx, e.expr, env);
+// expected is the contextual type of e, which `||` passes to its operands as tsc does.
+export function checkCond(cx: Cx, e: Expr, env: Env, expected?: Type): CondResult {
+  if (e.kind === "Paren") return checkCond(cx, e.expr, env, expected);
   if (e.kind === "Bool") {
     return {
       e: { k: "bool", v: e.value },
@@ -667,8 +696,8 @@ export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
     };
   }
   if (e.kind === "Binary" && e.op === "||") {
-    const a = checkCond(cx, e.left, env);
-    const b = checkCond(cx, e.right, a.f);
+    const a = checkCond(cx, e.left, env, expected);
+    const b = checkCond(cx, e.right, a.f, expected ?? rightContext(e.right, narrowByTruthiness(a.ty, true)));
     const ty = canBeFalsy(a.ty) ? union(narrowByTruthiness(a.ty, true), b.ty) : a.ty;
     const v = logicalValue("||", a, b, ty);
     return {
@@ -690,7 +719,7 @@ export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
     return checkAssignCond(cx, e, env);
   }
   const mark = cx.invalidations;
-  const r = checkExpr(cx, e, env, false);
+  const r = expected === undefined ? checkExpr(cx, e, env, false) : checkValue(cx, e, env, expected);
   let t = cloneEnv(env);
   let f = cloneEnv(env);
   let n = NO_NARROWING;

@@ -110,7 +110,8 @@ export class URIError extends Error {
 }
 
 // Makes the errors that the runtime throws, such as a RangeError, instances of the NativeError constructor of
-// their kind, as QuickJS's JS_ThrowError does.
+// their kind, as QuickJS's JS_ThrowError does. An error of another kind, such as the NotFound of a failed
+// spawn, is an Error whose name is its kind, as Deno.errors.NotFound is.
 // @zelk-intrinsic
 function registerNativeError(_make: (name: string, message: string) => Error): void {}
 
@@ -122,9 +123,12 @@ registerNativeError((name: string, message: string): Error => {
       return new RangeError(message);
     case "SyntaxError":
       return new SyntaxError(message);
-    default:
+    case "URIError":
       return new URIError(message);
   }
+  const e = new Error(message);
+  e.name = name;
+  return e;
 });
 
 export class RegExp {

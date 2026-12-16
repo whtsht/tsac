@@ -159,6 +159,9 @@ export interface PendingObj {
   node: TypeNode & { kind: "TObject" };
   mod: ModuleScope;
   params: Map<string, Type>;
+  // The `extends` clause of an interface, and the object types that resolveProps resolves it to.
+  bases: TypeNode[];
+  baseObjs: { obj: ObjType; pos: number }[];
 }
 
 export interface TopCall {

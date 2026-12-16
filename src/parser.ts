@@ -328,7 +328,12 @@ function parseTypeParams(st: ParseState): TypeParam[] {
       st.i += 1;
       constraint = parseType(st);
     }
-    out.push({ name: name, constraint: constraint, pos: pos });
+    let dflt: TypeNode | undefined = undefined;
+    if (!st.failed && isPunct(st, "=")) {
+      st.i += 1;
+      dflt = parseType(st);
+    }
+    out.push({ name: name, constraint: constraint, default: dflt, pos: pos });
     if (st.failed || !isPunct(st, ",")) break;
     st.i += 1;
   }
@@ -2320,9 +2325,24 @@ function parseTypeDecl(st: ParseState): TypeDecl {
   const name = bindingName(st);
   const typeParams = parseTypeParams(st);
   let type: TypeNode = { kind: "TPrim", name: "unknown", pos: namePos };
+  const bases: TypeNode[] = [];
   if (isInterface) {
     if (!st.failed && isKeyword(st, "extends")) {
-      err(st, cur(st).pos, "interface inheritance (extends) is not supported yet");
+      st.i += 1;
+      while (!st.failed) {
+        const pos = cur(st).pos;
+        const b = parseType(st);
+        if (b.kind !== "TRef") {
+          err(
+            st,
+            pos,
+            "An interface can only extend an identifier/qualified-name with optional type arguments.",
+          );
+        }
+        bases.push(b);
+        if (!isPunct(st, ",")) break;
+        st.i += 1;
+      }
     }
     if (!st.failed && !isPunct(st, "{")) err(st, cur(st).pos, "expected '{' but found " + describe(cur(st)));
     if (!st.failed) type = parseObjectType(st);
@@ -2336,6 +2356,7 @@ function parseTypeDecl(st: ParseState): TypeDecl {
     isInterface: isInterface,
     name: name,
     typeParams: typeParams,
+    extends: bases,
     type: type,
     exported: false,
     pos: namePos,

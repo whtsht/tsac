@@ -15,6 +15,8 @@ import {
   NUMBER,
   numLit,
   ObjType,
+  Prop,
+  setOf,
   STRING,
   strLit,
   Type,
@@ -98,7 +100,7 @@ export function declareTypeParams(cx: Cx, ps: TypeParam[], outer: Map<string, Ty
       continue;
     }
     own.set(p.name, true);
-    const info: TypeParamInfo = { name: p.name, id: cx.nextId, constraint: undefined };
+    const info: TypeParamInfo = { name: p.name, id: cx.nextId, constraint: undefined, default: undefined };
     cx.nextId += 1;
     out.push(info);
     nodes.push(p);
@@ -112,6 +114,30 @@ export function declareTypeParams(cx: Cx, ps: TypeParam[], outer: Map<string, Ty
     const c = node.constraint;
     if (c !== undefined) info.constraint = resolveType(cx, c);
   }
+  let optional = false;
+  for (let i = 0; i < out.length; i++) {
+    const info = out[i];
+    const node = nodes[i];
+    if (info === undefined || node === undefined) continue;
+    const d = node.default;
+    if (d === undefined) {
+      if (optional) report(cx, node.pos, "Required type parameters may not follow optional type parameters.");
+      continue;
+    }
+    optional = true;
+    // A default can refer to the type parameters declared before it only.
+    const visible = new Map<string, Type>(outer);
+    for (let j = 0; j < i; j++) {
+      const q = out[j];
+      if (q !== undefined) visible.set(q.name, [{ k: "param", param: q }]);
+    }
+    cx.typeParams = visible;
+    info.default = resolveType(cx, d);
+    if (info.constraint !== undefined) {
+      cx.constraints.push({ arg: info.default, constraint: info.constraint, pos: d.pos });
+    }
+  }
+  cx.typeParams = scope;
   return out;
 }
 
@@ -137,6 +163,7 @@ function classTypeDecl(c: ClassDecl): TypeDecl {
     isInterface: true,
     name: c.name,
     typeParams: c.typeParams,
+    extends: [],
     type: { kind: "TObject", props: props, pos: c.pos },
     exported: c.exported,
     pos: c.pos,
@@ -164,7 +191,7 @@ function resolveEntry(cx: Cx, entry: TypeEntry): void {
       for (const p of entry.params) names.push(p.name);
       name += "<" + names.join(", ") + ">";
     }
-    const obj = newObjType(cx, name, node, entry.isClass);
+    const obj = newObjType(cx, name, node, entry.isClass, entry.decl.extends);
     entry.type = [{ k: "obj", obj: obj }];
     if (entry.params.length > 0) {
       cx.genericClasses.set(obj.id, entry);
@@ -228,6 +255,7 @@ function newObjType(
   name: string | undefined,
   node: TypeNode & { kind: "TObject" },
   nominal: boolean,
+  bases: TypeNode[],
 ): ObjType {
   const obj: ObjType = {
     id: cx.nextObjId,
@@ -241,7 +269,14 @@ function newObjType(
     generic: undefined,
   };
   cx.nextObjId += 1;
-  const p: PendingObj = { obj: obj, node: node, mod: cx.mod, params: cx.typeParams };
+  const p: PendingObj = {
+    obj: obj,
+    node: node,
+    mod: cx.mod,
+    params: cx.typeParams,
+    bases: bases,
+    baseObjs: [],
+  };
   if (name === undefined && cx.aliasDepth === 0) resolveProps(cx, p);
   else cx.pending.push(p);
   return obj;
@@ -261,16 +296,35 @@ function typeArgsApplied(
     return t;
   }
   if (own === undefined || own.k !== "obj") return t;
-  if (args === undefined || args.length !== entry.params.length) {
-    report(
-      cx,
-      pos,
-      "Generic type '" + own.obj.name + "' requires " + entry.params.length + " type argument(s).",
-    );
+  let required = 0;
+  for (const p of entry.params) {
+    if (p.default === undefined) required += 1;
+  }
+  const given = args === undefined ? 0 : args.length;
+  if ((args === undefined && required > 0) || given > entry.params.length || given < required) {
+    const count = required === entry.params.length ? "" + required : required + " and " + entry.params.length;
+    report(cx, pos, "Generic type '" + own.obj.name + "' requires " + count + " type argument(s).");
     return t;
   }
   const types: Type[] = [];
-  for (const a of args) types.push(resolveTypeNode(cx, a));
+  if (args !== undefined) {
+    for (const a of args) types.push(resolveTypeNode(cx, a));
+  }
+  const bound = new Map<number, Type>();
+  for (let i = 0; i < entry.params.length; i++) {
+    const p = entry.params[i];
+    const a = types[i];
+    if (p === undefined) continue;
+    if (a !== undefined) {
+      bound.set(p.id, a);
+      continue;
+    }
+    const d = p.default;
+    if (d === undefined) continue;
+    const filled = substType(cx, d, bound, pos);
+    bound.set(p.id, filled);
+    types.push(filled);
+  }
   return classInstanceType(cx, entry, own.obj, types, pos);
 }
 
@@ -329,7 +383,16 @@ function classInstanceType(cx: Cx, entry: TypeEntry, own: ObjType, args: Type[],
     if (p !== undefined && a !== undefined) bindings.set(p.name, a);
   }
   const node = entry.decl.type;
-  if (node.kind === "TObject") cx.pending.push({ obj: obj, node: node, mod: entry.mod, params: bindings });
+  if (node.kind === "TObject") {
+    cx.pending.push({
+      obj: obj,
+      node: node,
+      mod: entry.mod,
+      params: bindings,
+      bases: entry.decl.extends,
+      baseObjs: [],
+    });
+  }
   const saved = cx.mod;
   const savedParams = cx.typeParams;
   cx.mod = entry.mod;
@@ -441,7 +504,12 @@ function substMember(cx: Cx, m: Member, map: Map<number, Type>, pos: number): Ty
   }
   if (m.k === "arr") return [{ k: "arr", elem: substType(cx, m.elem, map, pos) }];
   if (m.k === "map") {
-    return [{ k: "map", key: substType(cx, m.key, map, pos), value: substType(cx, m.value, map, pos) }];
+    return [{
+      k: "map",
+      key: substType(cx, m.key, map, pos),
+      value: substType(cx, m.value, map, pos),
+      set: m.set,
+    }];
   }
   if (m.k === "fn") {
     const params: FnParam[] = [];
@@ -492,7 +560,7 @@ export function typeKey(t: Type): string {
     if (m.k === "param") parts.push("P" + m.param.id);
     else if (m.k === "obj") parts.push("O" + m.obj.id);
     else if (m.k === "arr") parts.push("A(" + typeKey(m.elem) + ")");
-    else if (m.k === "map") parts.push("M(" + typeKey(m.key) + "," + typeKey(m.value) + ")");
+    else if (m.k === "map") parts.push((m.set ? "S(" : "M(") + typeKey(m.key) + "," + typeKey(m.value) + ")");
     else if (m.k === "fn") {
       const ps: string[] = [];
       for (const p of m.params) ps.push((p.optional ? "?" : "") + typeKey(p.type));
@@ -533,7 +601,21 @@ function resolveProps(cx: Cx, p: PendingObj): void {
     names.push(sig.name);
     p.obj.props.push({ name: sig.name, type: resolveTypeNode(cx, sig.type), method: sig.method });
   }
-  if (p.node.props.length === 0 && !p.obj.nominal) {
+  for (const b of p.bases) {
+    const t = resolveTypeNode(cx, b);
+    const m = t[0];
+    if (t.length !== 1 || m === undefined || m.k !== "obj" || m.obj.nominal) {
+      report(
+        cx,
+        b.pos,
+        "An interface can only extend an object type or intersection of object types with statically " +
+          "known members.",
+      );
+    } else if (m.obj === p.obj) {
+      report(cx, b.pos, "Type '" + p.obj.name + "' recursively references itself as a base type.");
+    } else p.baseObjs.push({ obj: m.obj, pos: b.pos });
+  }
+  if (p.node.props.length === 0 && p.bases.length === 0 && !p.obj.nominal) {
     report(
       cx,
       p.node.pos,
@@ -548,7 +630,82 @@ function resolveProps(cx: Cx, p: PendingObj): void {
 
 function inheritProps(cx: Cx, p: PendingObj, done: Map<number, boolean>): void {
   if (done.has(p.obj.id)) return;
+  done.set(p.obj.id, false);
+  if (p.baseObjs.length > 0) inheritInterfaces(cx, p, done);
+  else inheritClass(cx, p, done);
   done.set(p.obj.id, true);
+}
+
+// The properties of an interface are those of its bases and its own. As in tsc, a property that
+// the interface declares again must have a type assignable to the one in the base (TS2430), and two
+// bases must agree on the type of a property that they share (TS2320).
+function inheritInterfaces(cx: Cx, p: PendingObj, done: Map<number, boolean>): void {
+  cx.mod = p.mod;
+  const slots: PropSlot[] = [];
+  for (const b of p.baseObjs) {
+    const base = b.obj;
+    if (done.get(base.id) === false) {
+      report(cx, b.pos, "Type '" + p.obj.name + "' recursively references itself as a base type.");
+      continue;
+    }
+    for (const q of cx.pending) {
+      if (q.obj === base) inheritProps(cx, q, done);
+    }
+    for (const bp of base.props) {
+      const prev = slotOf(slots, bp.name);
+      if (prev === undefined) {
+        slots.push({ prop: bp, owner: base });
+      } else if (!typeEquals(prev.prop.type, bp.type)) {
+        report(
+          cx,
+          b.pos,
+          "Interface '" + p.obj.name + "' cannot simultaneously extend types '" + prev.owner.name +
+            "' and '" +
+            base.name + "'. Named property '" + bp.name + "' of types '" + prev.owner.name + "' and '" +
+            base.name + "' are not identical.",
+        );
+      }
+    }
+  }
+  for (const own of p.obj.props) {
+    const prev = slotOf(slots, own.name);
+    if (prev === undefined) {
+      slots.push({ prop: own, owner: p.obj });
+      continue;
+    }
+    if (!assignable(own.type, prev.prop.type)) {
+      let pos = p.node.pos;
+      for (const sig of p.node.props) {
+        if (sig.name === own.name) pos = sig.pos;
+      }
+      report(
+        cx,
+        pos,
+        "Interface '" + p.obj.name + "' incorrectly extends interface '" + prev.owner.name +
+          "'. Types of property '" + own.name + "' are incompatible.",
+      );
+    }
+    prev.prop = own;
+    prev.owner = p.obj;
+  }
+  const props: Prop[] = [];
+  for (const slot of slots) props.push(slot.prop);
+  p.obj.props = props;
+}
+
+interface PropSlot {
+  prop: Prop;
+  owner: ObjType;
+}
+
+function slotOf(slots: PropSlot[], name: string): PropSlot | undefined {
+  for (const slot of slots) {
+    if (slot.prop.name === name) return slot;
+  }
+  return undefined;
+}
+
+function inheritClass(cx: Cx, p: PendingObj, done: Map<number, boolean>): void {
   const base = p.obj.base;
   if (base === undefined) return;
   for (const q of cx.pending) {
@@ -580,6 +737,25 @@ export function resolveType(cx: Cx, t: TypeNode): Type {
   return out;
 }
 
+// `Set<T>` where the module declares no type named Set.
+function builtinSet(cx: Cx, t: TypeNode & { kind: "TRef" }): Type {
+  const arg = t.args?.[0];
+  if (t.args?.length !== 1 || arg === undefined) {
+    report(cx, t.pos, "Generic type 'Set<T>' requires 1 type argument(s).");
+    return setOf(STRING);
+  }
+  const elem = resolveTypeNode(cx, arg);
+  if (!typeEquals(elem, STRING) && !typeEquals(elem, NUMBER)) {
+    report(
+      cx,
+      arg.pos,
+      "Set elements must be of type 'string' or 'number' (got '" + typeToString(elem) + "')",
+    );
+    return setOf(STRING);
+  }
+  return setOf(elem);
+}
+
 function resolveTypeNode(cx: Cx, t: TypeNode): Type {
   if (t.kind === "TArray") {
     cx.arrayDepth += 1;
@@ -602,7 +778,7 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
     }
     return mapOf(key, value);
   }
-  if (t.kind === "TObject") return [{ k: "obj", obj: newObjType(cx, undefined, t, false) }];
+  if (t.kind === "TObject") return [{ k: "obj", obj: newObjType(cx, undefined, t, false, []) }];
   if (t.kind === "TFunc") {
     cx.arrayDepth += 1;
     const params: FnParam[] = [];
@@ -637,6 +813,7 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
         report(cx, t.pos, "'Array<T>' is not supported; write the array type as 'T[]'");
         return NUMBER;
       }
+      if (entry === undefined && t.name === "Set") return builtinSet(cx, t);
       if (entry === undefined) {
         report(cx, t.pos, "Cannot find name '" + t.name + "'.");
         return NUMBER;

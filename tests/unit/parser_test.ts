@@ -9,7 +9,10 @@ function tyArgs(args: TypeNode[] | undefined): string {
 
 function tyParams(ps: TypeParam[]): string {
   if (ps.length === 0) return "";
-  return "<" + ps.map((p) => p.name + (p.constraint ? " extends " + ty(p.constraint) : "")).join(",") + ">";
+  return "<" +
+    ps.map((p) =>
+      p.name + (p.constraint ? " extends " + ty(p.constraint) : "") + (p.default ? " = " + ty(p.default) : "")
+    ).join(",") + ">";
 }
 
 function ty(t: TypeNode): string {
@@ -132,7 +135,7 @@ function st(s: Stmt): string {
       return "(alias " + s.name + " " + s.target + ")";
     case "TypeDecl":
       return "(" + (s.exported ? "export " : "") + (s.isInterface ? "interface" : "type") + " " + s.name +
-        tyParams(s.typeParams) +
+        tyParams(s.typeParams) + (s.extends.length > 0 ? " extends " + s.extends.map(ty).join(",") : "") +
         " " + ty(s.type) + ")";
     case "ClassDecl": {
       const fn = (name: string, params: Param[], ret: string, body: Stmt[]) =>
@@ -397,7 +400,8 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "type T = { new (): T };",
       "type T = { f() };",
       "type T = { a: number b: number };",
-      "interface A extends B { a: number }",
+      "interface A extends { a: number }",
+      "interface A extends B | C { a: number }",
       "type T = never;",
       "function f(): void { type T = number; }",
     ]
@@ -548,7 +552,15 @@ Deno.test("type parameters and type arguments", () => {
   assertEquals(p("interface I<T> { a: T }"), "(interface I<T> {a:T})");
   assertEquals(p("type P<A, B> = Map<A, B>;"), "(type P<A,B> Map<A,B>)");
   assertEquals(rejects("class A { constructor<T>() {} }"), true);
-  assertEquals(rejects("function f<T = number>(): void {}"), true);
+  assertEquals(
+    p("function f<T extends string = 'a', U = T>(): void {}"),
+    '(function f<T extends string = "a",U = T> ():void )',
+  );
+  assertEquals(p("interface I<T = number> { a: T }"), "(interface I<T = number> {a:T})");
+  assertEquals(
+    p("interface A<T> extends B<T>, ns.C { a: T }"),
+    "(interface A<T> extends B<T>,ns.C {a:T})",
+  );
 });
 
 Deno.test("positions are offset by the base of the file", () => {

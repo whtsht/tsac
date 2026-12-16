@@ -5,7 +5,7 @@ export type Member =
   | { k: "bool"; lit: boolean }
   | { k: "str"; lit: string | undefined }
   | { k: "arr"; elem: Type }
-  | { k: "map"; key: Type; value: Type }
+  | { k: "map"; key: Type; value: Type; set: boolean }
   | { k: "obj"; obj: ObjType }
   | { k: "fn"; params: FnParam[]; rest: boolean; ret: Type | undefined }
   | { k: "null" }
@@ -30,6 +30,7 @@ export interface TypeParamInfo {
   name: string;
   id: number;
   constraint: Type | undefined;
+  default: Type | undefined;
 }
 
 export type Type = Member[];
@@ -42,7 +43,7 @@ export interface FnParam {
   optional: boolean;
 }
 
-interface Prop {
+export interface Prop {
   name: string;
   type: Type;
   method: boolean;
@@ -142,6 +143,7 @@ export type Narrow =
   | { k: "eq"; value: Type; isEq: boolean }
   | { k: "typeof"; name: string; isEq: boolean }
   | { k: "instanceof"; cls: ObjType; isEq: boolean }
+  | { k: "isarray"; isEq: boolean }
   | { k: "truthy"; truthy: boolean }
   | { k: "clause"; types: Type[]; start: number; end: number }
   | { k: "disc"; prop: string; how: Narrow };
@@ -154,6 +156,8 @@ export function negateNarrow(n: Narrow): Narrow {
       return { k: "typeof", name: n.name, isEq: !n.isEq };
     case "instanceof":
       return { k: "instanceof", cls: n.cls, isEq: !n.isEq };
+    case "isarray":
+      return { k: "isarray", isEq: !n.isEq };
     case "truthy":
       return { k: "truthy", truthy: !n.truthy };
     case "clause":
@@ -171,6 +175,8 @@ export function applyNarrow(t: Type, n: Narrow): Type {
       return narrowByTypeof(t, n.name, n.isEq);
     case "instanceof":
       return narrowByInstanceof(t, n.cls, n.isEq);
+    case "isarray":
+      return narrowByIsArray(t, n.isEq);
     case "truthy":
       return narrowByTruthiness(t, n.truthy);
     case "clause":
@@ -324,12 +330,19 @@ export function arrayElem(t: Type): Type | undefined {
 }
 
 export function mapOf(key: Type, value: Type): Type {
-  return [{ k: "map", key: key, value: value }];
+  return [{ k: "map", key: key, value: value, set: false }];
+}
+
+// A Set<T> is a map member whose value type is undefined, as QuickJS keeps Map and Set in one record kind
+// that its `magic` argument tells apart.
+export function setOf(elem: Type): Type {
+  return [{ k: "map", key: elem, value: UNDEFINED, set: true }];
 }
 
 export interface MapArgs {
   key: Type;
   value: Type;
+  set: boolean;
 }
 
 export function onlyMap(t: Type): MapArgs | undefined {
@@ -337,7 +350,7 @@ export function onlyMap(t: Type): MapArgs | undefined {
   for (const m of t) {
     if (m.k !== "map") continue;
     if (found !== undefined) return undefined;
-    found = { key: m.key, value: m.value };
+    found = { key: m.key, value: m.value, set: m.set };
   }
   return found;
 }
@@ -361,7 +374,9 @@ function memberEquals(a: Member, b: Member): boolean {
   if (a.k === "bool" && b.k === "bool") return a.lit === b.lit;
   if (a.k === "str" && b.k === "str") return a.lit === b.lit;
   if (a.k === "arr" && b.k === "arr") return typeEquals(a.elem, b.elem);
-  if (a.k === "map" && b.k === "map") return typeEquals(a.key, b.key) && typeEquals(a.value, b.value);
+  if (a.k === "map" && b.k === "map") {
+    return a.set === b.set && typeEquals(a.key, b.key) && typeEquals(a.value, b.value);
+  }
   if (a.k === "obj" && b.k === "obj") return objRelated(a.obj, b.obj, "same");
   if (a.k === "fn" && b.k === "fn") return fnEquals(a, b);
   if (a.k === "param" && b.k === "param") return a.param.id === b.param.id;
@@ -666,6 +681,16 @@ function narrowByInstanceof(t: Type, cls: ObjType, assumeTrue: boolean): Type {
   return normalize(out);
 }
 
+// `Array.isArray(x)` is the type guard `arg is any[]`: the true branch keeps the array members, the false
+// branch removes them. The checker rejects the members for which tsc forms an intersection.
+function narrowByIsArray(t: Type, assumeTrue: boolean): Type {
+  const out: Member[] = [];
+  for (const m of t) {
+    if ((m.k === "arr") === assumeTrue) out.push(m);
+  }
+  return out;
+}
+
 export function canBeTruthy(t: Type): boolean {
   for (const m of t) {
     if (isTruthyMember(m) !== false) return true;
@@ -758,7 +783,8 @@ function membersToString(t: Type, aliases: string[]): string {
     parts.push(elem.includes(" | ") || isFnType(m.elem) ? "(" + elem + ")[]" : elem + "[]");
   }
   for (const m of t) {
-    if (m.k === "map") parts.push("Map<" + typeToString(m.key) + ", " + typeToString(m.value) + ">");
+    if (m.k === "map" && m.set) parts.push("Set<" + typeToString(m.key) + ">");
+    else if (m.k === "map") parts.push("Map<" + typeToString(m.key) + ", " + typeToString(m.value) + ">");
   }
   for (const a of aliases) parts.push(a);
   for (const m of t) {

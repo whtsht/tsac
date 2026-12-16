@@ -684,7 +684,9 @@ function checkForOf(cx: Cx, s: Stmt & { kind: "ForOf" }, env: Env, out: TStmt[])
   let kind: "array" | "entries" | "keys" | "values" = "array";
   if (call !== undefined) {
     kind = call.name;
-    if (!failed(iter) && !reportReceiver(cx, iter, call.pos) && iter.rep !== "map") {
+    if (
+      !failed(iter) && !reportReceiver(cx, iter, call.pos) && (iter.rep !== "map" || onlyMap(iter.ty)?.set)
+    ) {
       report(
         cx,
         call.pos,
@@ -692,7 +694,7 @@ function checkForOf(cx: Cx, s: Stmt & { kind: "ForOf" }, env: Env, out: TStmt[])
       );
     }
   } else if (iter.rep === "map") {
-    kind = "entries";
+    kind = onlyMap(iter.ty)?.set ? "keys" : "entries";
   }
   const pairOnly = "destructuring in for-of is only supported for the entries of a Map";
   if (kind === "array") {

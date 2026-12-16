@@ -19,6 +19,7 @@ import {
   findProp,
   FnParam,
   hasMember,
+  hasTuple,
   isNumberType,
   Member,
   NUMBER,
@@ -879,7 +880,7 @@ function checkForEach(cx: Cx, e: Expr & { kind: "Call" }, obj: Checked, elem: Ty
   const params: FnParam[] = [
     { name: "value", type: elem, optional: false },
     { name: "index", type: NUMBER, optional: false },
-    { name: "array", type: arrayOf(elem), optional: false },
+    { name: "array", type: obj.ty, optional: false },
   ];
   const expected: Type = [{ k: "fn", params: params, rest: false, ret: undefined }];
   const r = checkValue(cx, a, env, expected);
@@ -991,6 +992,15 @@ function checkMethodCall(
     }
   }
   const elem = arrayElem(obj.ty);
+  if (elem !== undefined && hasTuple(obj.ty) && ["push", "pop", "fill"].includes(callee.name)) {
+    report(
+      cx,
+      callee.pos,
+      "'" + callee.name + "' is not supported on a tuple (it changes the elements or the length, and zelk " +
+        "keeps the type of each position of a tuple)",
+    );
+    return errorResult();
+  }
   if (elem !== undefined && callee.name === "join") {
     if (repOfType(elem) !== "str") {
       report(cx, callee.pos, "join is only supported on arrays of strings");

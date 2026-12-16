@@ -79,6 +79,8 @@ function ex(e: Expr): string {
       return "(rest " + ex(e.expr) + ")";
     case "OptChain":
       return "(?. " + ex(e.object) + " " + ex(e.rest) + ")";
+    case "Checked":
+      return "(checked)";
     case "Cond":
       return "(? " + ex(e.cond) + " " + ex(e.then) + " " + ex(e.else) + ")";
     case "New":

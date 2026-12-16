@@ -29,7 +29,7 @@ import {
   Scope,
 } from "./context.ts";
 import { assignedKeys, invalidateAll, newEnv, varType } from "./env.ts";
-import { packRest } from "./call.ts";
+import { packRest, spreadTuples } from "./call.ts";
 import { checkExpr, checkValue } from "./expr.ts";
 import { checkThis } from "./class.ts";
 import { isConstantSym, newVarSym, predeclare } from "./names.ts";
@@ -293,7 +293,9 @@ export function checkFnCall(cx: Cx, f: Checked, given: Expr[], pos: number, env:
     return errorResult();
   }
   const required = requiredCount(ft.params);
-  const args = ft.rest ? packRest(cx, given, ft.params.length, required, pos) : given;
+  const n = ft.params.length;
+  const spread = spreadTuples(cx, given, env, (i) => ft.params[i]?.type, ft.rest ? n - 1 : n);
+  const args = spread !== undefined && ft.rest ? packRest(cx, spread, n, required, pos) : spread;
   if (args === undefined || !arityOk(cx, pos, args.length, required, ft.params.length)) return errorResult();
   const out: TExpr[] = [];
   for (let i = 0; i < ft.params.length; i++) {

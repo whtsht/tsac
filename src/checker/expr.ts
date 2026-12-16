@@ -456,6 +456,8 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return errorResult();
     case "ArrayRest":
       return checkArrayRest(cx, e, env);
+    case "Checked":
+      return { e: e.e, ty: e.ty, rep: e.rep };
   }
 }
 

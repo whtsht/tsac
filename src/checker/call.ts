@@ -54,7 +54,6 @@ import {
   reportReceiver,
   requireNumber,
   SPREAD_ARGUMENT,
-  unparen,
 } from "./context.ts";
 import {
   cloneEnv,
@@ -83,67 +82,95 @@ import {
   reportMisplacedSuper,
   toStringsOf,
 } from "./class.ts";
-import { lookup, namespaceMember } from "./names.ts";
+import { lookup, namespaceMember, newVarSym } from "./names.ts";
 import { checkFnCall, onlyFn } from "./closure.ts";
-import { bindTemp, isSimpleCopiable } from "./cond.ts";
 
 function isBuiltinObject(cx: Cx, e: Expr, name: string): boolean {
   return e.kind === "Ident" && e.name === name && lookup(cx, name) === undefined;
 }
 
-// A call with a spread argument of a tuple type passes the elements of the tuple as separate arguments, as
-// tsc does (a spread argument of an array type is only allowed for a rest parameter). The tuple is held in a
-// variable, which the call is wrapped in, so it is evaluated once; that moves its evaluation before the
-// arguments in front of it, which is not observable when those are simple (variables and literals).
-function expandTupleSpreads(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked | undefined {
-  const outer = cx.scope;
-  const temps: { sym: VarSym; init: TExpr }[] = [];
-  const args: Expr[] = [];
-  let simple = true;
-  for (const a of e.args) {
-    if (a.kind !== "Spread" || unparen(a.expr).kind === "ArrayLit") {
-      simple = simple && isSimpleCopiable(a);
-      args.push(a);
-      continue;
-    }
-    const r = checkExpr(cx, a.expr, env, false);
-    if (failed(r)) {
-      cx.scope = outer;
-      return errorResult();
-    }
-    const m = r.ty.length === 1 ? r.ty[0] : undefined;
-    const tuple = m !== undefined && m.k === "arr" ? m.tuple : undefined;
-    if (tuple === undefined || !simple) {
-      simple = false;
-      args.push(a);
-      continue;
-    }
-    const name = "?.spread" + temps.length;
-    temps.push({ sym: bindTemp(cx, name, r, r.ty, env, a.pos), init: coerceTo(r, r.ty) });
-    for (let k = 0; k < tuple.length; k++) {
-      const object: Expr = { kind: "Ident", name: name, pos: a.pos };
-      args.push({ kind: "Index", object: object, index: { kind: "Num", value: k, pos: a.pos }, pos: a.pos });
-    }
-  }
-  if (temps.length === 0) return undefined;
-  const r = checkCall(
-    cx,
-    { kind: "Call", callee: e.callee, typeArgs: e.typeArgs, args: args, pos: e.pos },
-    env,
-  );
-  cx.scope = outer;
+export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
+  const outer = cx.spreadCall;
+  const call: { args: Expr[]; temps: VarSym[] } = { args: e.args, temps: [] };
+  cx.spreadCall = call;
+  const r = dispatchCall(cx, e, env);
+  cx.spreadCall = outer;
   if (failed(r)) return r;
-  let body = r.e;
-  for (let i = temps.length - 1; i >= 0; i--) {
-    const t = temps[i];
-    if (t !== undefined) body = { k: "let", sym: t.sym, init: t.init, body: body };
+  let out = r.e;
+  for (const sym of call.temps) {
+    const init = coerceTo({ e: { k: "undef" }, ty: UNDEFINED, rep: "val" }, sym.declared);
+    out = { k: "let", sym: sym, init: init, body: out };
   }
-  return { e: body, ty: r.ty, rep: r.rep };
+  return { e: out, ty: r.ty, rep: r.rep };
 }
 
-export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
-  const expanded = expandTupleSpreads(cx, e, env);
-  if (expanded !== undefined) return expanded;
+// As tsc's getEffectiveCallArguments, a spread argument of a tuple type that reaches a parameter other than a rest
+// parameter stands for one argument per element. The argument list assigns the tuple, where the spread is, to a
+// variable that checkCall declares around the call, so the callee, the receiver and the arguments are evaluated
+// in source order (ECMA-262 ArgumentListEvaluation). The arguments in front of the spread are checked before it
+// and passed on as Checked, so every argument is checked once and in source order. A contextSensitive one, an
+// arrow function or an empty array, is left to be checked against its parameter: its evaluation has no effect.
+// fixed is the number of parameters that are not a rest parameter, and expected gives their types.
+export function spreadTuples(
+  cx: Cx,
+  given: Expr[],
+  env: Env,
+  expected: (i: number) => Type | undefined,
+  fixed: number,
+): Expr[] | undefined {
+  const call = cx.spreadCall;
+  if (call === undefined || call.args !== given) return given;
+  let out: Expr[] = [];
+  for (const a of given) {
+    if (a.kind !== "Spread" || out.length >= fixed) {
+      out.push(a);
+      continue;
+    }
+    const front: Expr[] = [];
+    for (const b of out) {
+      if (b.kind === "Checked" || contextSensitive(b)) {
+        front.push(b);
+        continue;
+      }
+      const r = checkValue(cx, b, env, expected(front.length));
+      if (failed(r)) return undefined;
+      front.push({ kind: "Checked", e: r.e, ty: r.ty, rep: r.rep, pos: b.pos });
+    }
+    out = front;
+    const r = checkExpr(cx, a.expr, env, false);
+    if (failed(r)) return undefined;
+    const m = r.ty.length === 1 ? r.ty[0] : undefined;
+    const tuple = m !== undefined && m.k === "arr" ? m.tuple : undefined;
+    if (tuple === undefined || tuple.length === 0) {
+      report(cx, a.pos, SPREAD_ARGUMENT);
+      return undefined;
+    }
+    const sym = newVarSym(cx, "spread", false, false, a.pos);
+    sym.cname = "v_tmp_" + sym.id;
+    sym.declared = union(r.ty, UNDEFINED);
+    sym.ready = true;
+    call.temps.push(sym);
+    const assign: TExpr = { k: "assign", target: { k: "var", sym: sym }, value: coerceTo(r, sym.declared) };
+    for (let k = 0; k < tuple.length; k++) {
+      const held = coerce(
+        { e: { k: "var", sym: sym }, ty: sym.declared, rep: repOfType(sym.declared) },
+        "arr",
+      );
+      const arr: TExpr = k === 0 ? { k: "seq", first: assign, then: held } : held;
+      const index: Expr = {
+        kind: "Index",
+        object: { kind: "Checked", e: arr, ty: r.ty, rep: "arr", pos: a.pos },
+        index: { kind: "Num", value: k, pos: a.pos },
+        pos: a.pos,
+      };
+      const v = checkExpr(cx, index, env, false);
+      out.push({ kind: "Checked", e: v.e, ty: v.ty, rep: v.rep, pos: a.pos });
+    }
+  }
+  return out;
+}
+
+function dispatchCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
   const callee = e.callee.kind === "Index" ? symbolElement(cx, e.callee) ?? e.callee : e.callee;
   if (callee !== e.callee) {
     return checkCall(
@@ -326,7 +353,13 @@ export function inferCall(
   rest: boolean,
   typeArgs: TypeNode[] | undefined,
 ): { args: TExpr[]; map: Map<number, Type> } | undefined {
-  const argExprs = rest ? packRest(cx, given, params.length, required, pos) : fixedArgs(cx, given);
+  const known = (i: number): Type | undefined => {
+    const p = params[i];
+    return p === undefined || mentionsParam(p.declared) ? undefined : p.declared;
+  };
+  const spread = spreadTuples(cx, given, env, known, rest ? params.length - 1 : params.length);
+  if (spread === undefined) return undefined;
+  const argExprs = rest ? packRest(cx, spread, params.length, required, pos) : fixedArgs(cx, spread);
   if (argExprs === undefined) return undefined;
   if (!arityOk(cx, pos, argExprs.length, required, params.length)) return undefined;
   const map = new Map<number, Type>();
@@ -336,10 +369,8 @@ export function inferCall(
   const checked: (Checked | undefined)[] = [];
   for (let i = 0; i < argExprs.length && typeArgs === undefined; i++) {
     const a = argExprs[i];
-    const p = params[i];
-    if (a === undefined || p === undefined) break;
-    const expected = mentionsParam(p.declared) ? undefined : p.declared;
-    checked.push(contextSensitive(a) ? undefined : checkValue(cx, a, env, expected));
+    if (a === undefined || i >= params.length) break;
+    checked.push(contextSensitive(a) ? undefined : checkValue(cx, a, env, known(i)));
   }
   const names = new Map<number, string>();
   for (const tp of typeParams) names.set(tp.id, tp.name);
@@ -601,7 +632,15 @@ export function checkCallArgs(
   required: number,
   rest: boolean,
 ): TExpr[] | undefined {
-  const argExprs = rest ? packRest(cx, given, params.length, required, pos) : fixedArgs(cx, given);
+  const spread = spreadTuples(
+    cx,
+    given,
+    env,
+    (i) => params[i]?.declared,
+    rest ? params.length - 1 : params.length,
+  );
+  if (spread === undefined) return undefined;
+  const argExprs = rest ? packRest(cx, spread, params.length, required, pos) : fixedArgs(cx, spread);
   if (argExprs === undefined) return undefined;
   if (!arityOk(cx, pos, argExprs.length, required, params.length)) return undefined;
   const args: TExpr[] = [];

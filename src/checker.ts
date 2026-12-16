@@ -15,7 +15,7 @@ import {
   Writes,
 } from "./checker/context.ts";
 import { addWrites, newEnv, sameWrites, summarizeWrites } from "./checker/env.ts";
-import { declares, declaresAny, predeclare, symbolMemberName, symbolVar } from "./checker/names.ts";
+import { declares, declaresAny, predeclare } from "./checker/names.ts";
 import {
   baseDeclared,
   checkBaseEscape,
@@ -72,25 +72,11 @@ function checkFunctionBody(cx: Cx, top: Scope, f: FuncDecl, dir: string): TFunc 
   return checkBody(cx, top, fn, f.params, f.body, f.pos, typeParamScope(fn.typeParams));
 }
 
-// A class member named [X] needs X to be a constant of type symbol.
-function checkComputedNames(cx: Cx, c: ClassDecl): void {
-  for (const f of c.fields) checkComputedName(cx, f.name, f.pos);
-  for (const m of c.methods) checkComputedName(cx, m.name, m.pos);
-}
-
-function checkComputedName(cx: Cx, name: string, pos: number): void {
-  if (name.slice(0, 1) !== "[") return;
-  const sym = symbolVar(cx, name.slice(1, -1));
-  if (sym === undefined) report(cx, pos, "A computed property name must be of type 'symbol'.");
-  else symbolMemberName(cx, sym, pos);
-}
-
 function checkClassBodies(cx: Cx, top: Scope, c: ClassDecl, funcs: TFunc[]): void {
   const b = top.names.get(c.name);
   if (b === undefined || b.k !== "class" || b.cls.decl !== c) return;
   const cls = b.cls;
   checkBaseEscape(cx, cls);
-  checkComputedNames(cx, c);
   const ctor = c.ctor;
   const init = cls.ctor;
   const out: TFunc[] = [];

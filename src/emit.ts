@@ -860,6 +860,13 @@ function expr(st: EmitState, e: TExpr): string {
       return "({ TsValue " + t + " = " + convert(expr(st, e.e), rep, "val") + "; " + tests.join(" || ") +
         "; })";
     }
+    case "isarray": {
+      const rep = repOf(e.e);
+      if (rep === "arr") return after(st, e.e, "true");
+      if (rep === "narr") return "ZELK_IS_PTR(" + expr(st, e.e) + ")";
+      if (rep === "val") return "(" + expr(st, e.e) + ".tag == ZELK_TAG_ARRAY)";
+      return after(st, e.e, "false");
+    }
     case "instanceof": {
       const rep = repOf(e.e);
       const desc = "&zelk_class_" + classNumber(st, e.cls);

@@ -33,7 +33,14 @@ import {
   rejectUnknown,
 } from "./call.ts";
 import { checkThis, checkThisReady, toStringsOf } from "./class.ts";
-import { checkCoalesce, checkConditional, checkLogicalAssign, checkOptChain, condAsValue } from "./cond.ts";
+import {
+  checkCoalesce,
+  checkConditional,
+  checkLogicalAssign,
+  checkOptChain,
+  condAsValue,
+  isArrayIsArray,
+} from "./cond.ts";
 import {
   Binding,
   Checked,
@@ -63,7 +70,7 @@ function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
     if (name === "Infinity") return { e: { k: "num", v: Infinity }, ty: NUMBER, rep: "f64" };
     if (name === "NaN") {
       report(cx, pos, "'" + name + "' is not supported yet");
-    } else if (name === "console" || name === "Math" || name === "String") {
+    } else if (name === "console" || name === "Math" || name === "String" || name === "Array") {
       report(cx, pos, "'" + name + "' can only be used to call its supported methods");
     } else if (name === "Map" || name === "Set") {
       report(cx, pos, "'" + name + "' can only be used in 'new " + name + "(...)'");
@@ -412,7 +419,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       };
     }
     case "Call":
-      return checkCall(cx, e, env);
+      return isArrayIsArray(cx, e) ? condAsValue(cx, e, env) : checkCall(cx, e, env);
     case "Member":
       return checkMember(cx, e, env);
     case "Index":

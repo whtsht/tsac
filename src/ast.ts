@@ -18,6 +18,7 @@ export type TypeNode =
 export interface TypeParam {
   name: string;
   constraint: TypeNode | undefined;
+  default: TypeNode | undefined;
   pos: number;
 }
 
@@ -171,6 +172,8 @@ export interface TypeDecl {
   isInterface: boolean;
   name: string;
   typeParams: TypeParam[];
+  // The `extends` clause of an interface; empty otherwise.
+  extends: TypeNode[];
   type: TypeNode;
   exported: boolean;
   pos: number;

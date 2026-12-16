@@ -410,24 +410,24 @@ function coalesceResult(l: Checked, r: Checked): Checked {
 // its own is contextually typed by the type of the left operand, and the result is the union of both sides. An
 // expected type is a requirement in zelk, so the left type goes only to an operand that needs it to have a type.
 function rightContext(right: Expr, left: Type): Type | undefined {
-  return needsContext(right) ? left : undefined;
+  return takesContext(right) ? left : undefined;
 }
 
 // tsc's isContextSensitive, which also holds for an empty array here, and a `new` whose type arguments can come
 // from the contextual type.
-function needsContext(e: Expr): boolean {
+function takesContext(e: Expr): boolean {
   const u = unparen(e);
   if (contextSensitive(u)) return true;
-  if (u.kind === "Cond") return needsContext(u.then) || needsContext(u.else);
+  if (u.kind === "Cond") return takesContext(u.then) || takesContext(u.else);
   if (u.kind === "New") return u.typeArgs === undefined;
   if (u.kind === "ArrayLit") {
     for (const x of u.elems) {
-      if (needsContext(x)) return true;
+      if (takesContext(x)) return true;
     }
   }
   if (u.kind === "ObjectLit") {
     for (const p of u.props) {
-      if (needsContext(p.value)) return true;
+      if (takesContext(p.value)) return true;
     }
   }
   return false;

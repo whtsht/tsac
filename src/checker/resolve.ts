@@ -391,7 +391,7 @@ function typeArgsApplied(
 function aliasInstance(cx: Cx, entry: TypeEntry, args: Type[], pos: number): Type {
   if (entry.resolving) return NUMBER;
   let depth = 0;
-  for (const a of args) depth = Math.max(depth, typeDepth(a, new Map()));
+  for (const a of args) depth = Math.max(depth, typeDepth(cx, a, new Map()));
   if (depth > MAX_INSTANCE_DEPTH) {
     report(cx, pos, "Type instantiation is excessively deep and possibly infinite.");
     return NEVER;
@@ -526,7 +526,7 @@ function classInstanceType(cx: Cx, entry: TypeEntry, own: ObjType, args: Type[],
   }
   if (isOwn) return [{ k: "obj", obj: own }];
   let depth = 0;
-  for (const a of args) depth = Math.max(depth, typeDepth(a, new Map()));
+  for (const a of args) depth = Math.max(depth, typeDepth(cx, a, new Map()));
   if (depth > MAX_INSTANCE_DEPTH) {
     report(cx, pos, "Type instantiation is excessively deep and possibly infinite.");
     return NEVER;
@@ -654,26 +654,41 @@ function hasMembers(cx: Cx, o: ObjType, shape: ObjType): boolean {
 
 const MAX_INSTANCE_DEPTH = 20;
 
-// The nesting depth of a type argument. An anonymous object type adds the depth of its properties,
-// so that an argument that grows inside one, as in `type L<T> = { next: L<{ w: T }> } | null`,
-// reaches the limit. seen holds the depth of each anonymous object type visited by id, 0 while visiting.
-function typeDepth(t: Type, seen: Map<number, number>): number {
+// The nesting depth of a type argument. A named instance adds the depth of its type arguments. A type
+// literal of an alias instance adds the depth of the instance's arguments that it mentions, its
+// aliasTypeArguments in tsc, because its properties are still unresolved while the alias is applied to
+// its own instance, as in `type A<T> = { p: A<A<T>> } | null`. Any other anonymous object type adds the
+// depth of its properties. seen holds the depth of each anonymous object type visited by id, 0 while
+// visiting.
+function typeDepth(cx: Cx, t: Type, seen: Map<number, number>): number {
   let d = 0;
   for (const m of t) {
-    if (m.k === "arr") d = Math.max(d, 1 + typeDepth(m.elem, seen));
-    if (m.k === "map") d = Math.max(d, 1 + typeDepth(m.key, seen), 1 + typeDepth(m.value, seen));
+    if (m.k === "arr") d = Math.max(d, 1 + typeDepth(cx, m.elem, seen));
+    if (m.k === "map") d = Math.max(d, 1 + typeDepth(cx, m.key, seen), 1 + typeDepth(cx, m.value, seen));
     if (m.k === "fn") {
-      for (const p of m.params) d = Math.max(d, 1 + typeDepth(p.type, seen));
-      if (m.ret !== undefined) d = Math.max(d, 1 + typeDepth(m.ret, seen));
+      for (const p of m.params) d = Math.max(d, 1 + typeDepth(cx, p.type, seen));
+      if (m.ret !== undefined) d = Math.max(d, 1 + typeDepth(cx, m.ret, seen));
     }
     if (m.k === "obj") {
-      for (const a of m.obj.typeArgs) d = Math.max(d, 1 + typeDepth(a, seen));
+      for (const a of m.obj.typeArgs) d = Math.max(d, 1 + typeDepth(cx, a, seen));
       if (m.obj.name === undefined) {
         let own = seen.get(m.obj.id);
         if (own === undefined) {
           seen.set(m.obj.id, 0);
           own = 0;
-          for (const p of m.obj.props) own = Math.max(own, 1 + typeDepth(p.type, seen));
+          const lit = cx.aliasLiterals.get(m.obj.id);
+          if (lit === undefined) {
+            for (const p of m.obj.props) own = Math.max(own, 1 + typeDepth(cx, p.type, seen));
+          } else {
+            const params = lit.scope.entry.params;
+            for (let i = 0; i < params.length; i++) {
+              const p = params[i];
+              const a = lit.scope.args[i];
+              if (p !== undefined && a !== undefined && mentions(lit.node, p.name)) {
+                own = Math.max(own, 1 + typeDepth(cx, a, seen));
+              }
+            }
+          }
           seen.set(m.obj.id, own);
         }
         d = Math.max(d, own);

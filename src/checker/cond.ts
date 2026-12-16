@@ -134,13 +134,13 @@ function notType(t: Type): Type {
   return BOOLEAN;
 }
 
-export function condAsValue(cx: Cx, e: Expr, env: Env): Checked {
-  const c = condValue(cx, e, env);
+export function condAsValue(cx: Cx, e: Expr, env: Env, expected?: Type): Checked {
+  const c = condValue(cx, e, env, expected);
   return { e: c.e, ty: c.ty, rep: c.rep };
 }
 
-export function condValue(cx: Cx, e: Expr, env: Env): CondResult {
-  const c = checkCond(cx, e, env);
+export function condValue(cx: Cx, e: Expr, env: Env, expected?: Type): CondResult {
+  const c = checkCond(cx, e, env, expected);
   assignEnv(env, joinEnvs([c.t, c.f]));
   return c;
 }
@@ -629,8 +629,9 @@ function logicalValue(op: "&&" | "||", a: CondResult, b: CondResult, ty: Type): 
   return { e: coerce({ e: v, ty: ty, rep: wide }, rep), rep: rep };
 }
 
-export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
-  if (e.kind === "Paren") return checkCond(cx, e.expr, env);
+// expected is the contextual type of e, which `||` passes to its operands as tsc does.
+export function checkCond(cx: Cx, e: Expr, env: Env, expected?: Type): CondResult {
+  if (e.kind === "Paren") return checkCond(cx, e.expr, env, expected);
   if (e.kind === "Bool") {
     return {
       e: { k: "bool", v: e.value },
@@ -667,8 +668,8 @@ export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
     };
   }
   if (e.kind === "Binary" && e.op === "||") {
-    const a = checkCond(cx, e.left, env);
-    const b = checkCond(cx, e.right, a.f);
+    const a = checkCond(cx, e.left, env, expected);
+    const b = checkCond(cx, e.right, a.f, expected ?? narrowByTruthiness(a.ty, true));
     const ty = canBeFalsy(a.ty) ? union(narrowByTruthiness(a.ty, true), b.ty) : a.ty;
     const v = logicalValue("||", a, b, ty);
     return {
@@ -690,7 +691,7 @@ export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
     return checkAssignCond(cx, e, env);
   }
   const mark = cx.invalidations;
-  const r = checkExpr(cx, e, env, false);
+  const r = expected === undefined ? checkExpr(cx, e, env, false) : checkValue(cx, e, env, expected);
   let t = cloneEnv(env);
   let f = cloneEnv(env);
   let n = NO_NARROWING;

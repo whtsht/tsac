@@ -51,6 +51,8 @@ interface ParseState {
   lifted: ClassDecl[];
   // The lifted classes of the statement, checked when it ends: a name bound after the class counts too.
   liftChecks: LiftCheck[];
+  // The tokens that expectTypeArgsEnd has split, as they were: a rewind restores them.
+  splits: { tok: Token; text: string; pos: number; nlBefore: boolean; marked: boolean }[];
 }
 
 interface LiftCheck {
@@ -345,6 +347,7 @@ function expectTypeArgsEnd(st: ParseState): void {
   const t = cur(st);
   if (t.kind === "punct" && t.text.length > 1 && t.text.charAt(0) === ">") {
     const rest = t.text.slice(1);
+    st.splits.push({ tok: t, text: t.text, pos: t.pos, nlBefore: t.nlBefore, marked: t.marked });
     t.text = rest;
     t.value = rest;
     t.pos = t.pos + 1;
@@ -353,6 +356,42 @@ function expectTypeArgsEnd(st: ParseState): void {
     return;
   }
   expectPunct(st, ">");
+}
+
+// TypeScript's parseTypeArgumentsInExpression: the type arguments of a call, kept only when the token after
+// them can follow them (canFollowTypeArgumentsInExpression); otherwise the parser rewinds and the '<' is a
+// comparison.
+function tryCallTypeArgs(st: ParseState): TypeNode[] | undefined {
+  const start = st.i;
+  const diags = st.diags.length;
+  const splits = st.splits.length;
+  const args = parseTypeArgs(st);
+  if (!st.failed && canFollowTypeArgs(st)) return args;
+  st.failed = false;
+  while (st.diags.length > diags) st.diags.pop();
+  while (st.splits.length > splits) {
+    const s = st.splits.pop();
+    if (s === undefined) continue;
+    s.tok.text = s.text;
+    s.tok.value = s.text;
+    s.tok.pos = s.pos;
+    s.tok.nlBefore = s.nlBefore;
+    s.tok.marked = s.marked;
+  }
+  st.i = start;
+  return undefined;
+}
+
+function canFollowTypeArgs(st: ParseState): boolean {
+  const t = cur(st);
+  if (t.kind === "template") return t.text.startsWith("`");
+  if (t.kind === "punct" && t.text === "(") return true;
+  // A '>' that continues '>>', '>>>', '>=' or '>>=' is a '>' token for TypeScript's scanner.
+  if (t.kind === "punct" && (t.text.startsWith(">") || ["<", "+", "-"].includes(t.text))) return false;
+  if (t.nlBefore || t.kind === "eof") return true;
+  if (t.kind === "punct") return !["[", "{", "!", "~", "++", "--"].includes(t.text);
+  if (t.kind === "ident") return ["in", "instanceof", "as", "satisfies"].includes(t.text);
+  return false;
 }
 
 const UNSUPPORTED_TYPE_NAMES: string[] = ["never", "object", "symbol", "bigint"];
@@ -789,8 +828,18 @@ function parseAccesses(st: ParseState, object: Expr): Expr {
       const index = parseExpr(st);
       expectPunct(st, "]");
       e = { kind: "Index", object: e, index: index, pos: t.pos };
-    } else if (t.text === "(") {
-      e = { kind: "Call", callee: e, args: parseArgs(st), pos: t.pos };
+    } else if (t.text === "(" || t.text === "<") {
+      const typeArgs = t.text === "<" ? tryCallTypeArgs(st) : undefined;
+      if (t.text === "<" && typeArgs === undefined) break;
+      if (!isPunct(st, "(")) {
+        err(
+          st,
+          cur(st).pos,
+          "instantiation expressions and tagged templates with type arguments are not supported",
+        );
+        break;
+      }
+      e = { kind: "Call", callee: e, typeArgs: typeArgs, args: parseArgs(st), pos: t.pos };
     } else if (t.text === "?.") {
       st.i += 1;
       const base: Expr = { kind: "Ident", name: CHAIN_BASE, pos: t.pos };
@@ -1151,6 +1200,7 @@ function lowerPattern(
   const call: Expr = {
     kind: "Call",
     callee: slice,
+    typeArgs: undefined,
     args: [{ kind: "Num", value: p.elems.length, pos: pos }],
     pos: pos,
   };
@@ -2516,6 +2566,7 @@ export function parse(src: string, base: number, diags: Diag[]): Program {
     nest: 0,
     lifted: [],
     liftChecks: [],
+    splits: [],
   };
   const imports: ImportDecl[] = [];
   const exports: ExportName[] = [];

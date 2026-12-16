@@ -84,26 +84,26 @@ int64_t zelk_arr_pop(TsArray *a) {
   return (int64_t)a->len;
 }
 
-static TsArray *arr_copy(TsArray *a, uint32_t from, uint32_t len, uint32_t n) {
-  TsArray *r = zelk_arr_new(n, a->elem_size, a->has_pointers, a->elem_type);
+static TsArray *arr_copy(TsArray *a, uint32_t from, uint32_t len, uint32_t n, const char *elem_type) {
+  TsArray *r = zelk_arr_new(n, a->elem_size, a->has_pointers, elem_type);
   if (len > 0) memcpy(r->data, (char *)a->data + (size_t)from * a->elem_size, (size_t)len * a->elem_size);
   return r;
 }
 
-TsArray *zelk_arr_concat(TsArray *a, TsArray *b) {
+TsArray *zelk_arr_concat(TsArray *a, TsArray *b, const char *elem_type) {
   if ((uint64_t)a->len + b->len > ZELK_ARR_MAX_LEN) throw("RangeError", "Invalid array length");
-  TsArray *r = arr_copy(a, 0, a->len, a->len + b->len);
+  TsArray *r = arr_copy(a, 0, a->len, a->len + b->len, elem_type);
   if (b->len > 0) {
     memcpy((char *)r->data + (size_t)a->len * a->elem_size, b->data, (size_t)b->len * a->elem_size);
   }
   return r;
 }
 
-TsArray *zelk_arr_slice(TsArray *a, double start, double end) {
+TsArray *zelk_arr_slice(TsArray *a, double start, double end, const char *elem_type) {
   uint32_t from = relative_pos(start, a->len);
   uint32_t to = relative_pos(end, a->len);
   uint32_t len = from < to ? to - from : 0;
-  return arr_copy(a, from, len, len);
+  return arr_copy(a, from, len, len, elem_type);
 }
 
 TsString *zelk_arr_join(TsArray *a, TsString *sep) {

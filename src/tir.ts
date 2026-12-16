@@ -108,6 +108,7 @@ export type TExpr =
   | { k: "typeof"; e: TExpr }
   | { k: "typeis"; e: TExpr; name: string }
   | { k: "instanceof"; e: TExpr; cls: ClassDesc }
+  | { k: "isarray"; e: TExpr }
   | {
     k: "cast";
     e: TExpr;
@@ -369,6 +370,7 @@ export function repOf(e: TExpr): Rep {
     case "truthy":
     case "typeis":
     case "instanceof":
+    case "isarray":
     case "and":
     case "or":
       return "bool";
@@ -460,6 +462,7 @@ export function hasSideEffect(e: TExpr): boolean {
     case "typeof":
     case "typeis":
     case "instanceof":
+    case "isarray":
       return hasSideEffect(e.e);
     case "coalesce":
     case "logical":

@@ -142,6 +142,7 @@ export type Narrow =
   | { k: "eq"; value: Type; isEq: boolean }
   | { k: "typeof"; name: string; isEq: boolean }
   | { k: "instanceof"; cls: ObjType; isEq: boolean }
+  | { k: "isarray"; isEq: boolean }
   | { k: "truthy"; truthy: boolean }
   | { k: "clause"; types: Type[]; start: number; end: number }
   | { k: "disc"; prop: string; how: Narrow };
@@ -154,6 +155,8 @@ export function negateNarrow(n: Narrow): Narrow {
       return { k: "typeof", name: n.name, isEq: !n.isEq };
     case "instanceof":
       return { k: "instanceof", cls: n.cls, isEq: !n.isEq };
+    case "isarray":
+      return { k: "isarray", isEq: !n.isEq };
     case "truthy":
       return { k: "truthy", truthy: !n.truthy };
     case "clause":
@@ -171,6 +174,8 @@ export function applyNarrow(t: Type, n: Narrow): Type {
       return narrowByTypeof(t, n.name, n.isEq);
     case "instanceof":
       return narrowByInstanceof(t, n.cls, n.isEq);
+    case "isarray":
+      return narrowByIsArray(t, n.isEq);
     case "truthy":
       return narrowByTruthiness(t, n.truthy);
     case "clause":
@@ -664,6 +669,16 @@ function narrowByInstanceof(t: Type, cls: ObjType, assumeTrue: boolean): Type {
     }
   }
   return normalize(out);
+}
+
+// `Array.isArray(x)` is the type guard `arg is any[]`: the true branch keeps the array members, the false
+// branch removes them. The checker rejects the members for which tsc forms an intersection.
+function narrowByIsArray(t: Type, assumeTrue: boolean): Type {
+  const out: Member[] = [];
+  for (const m of t) {
+    if ((m.k === "arr") === assumeTrue) out.push(m);
+  }
+  return out;
 }
 
 export function canBeTruthy(t: Type): boolean {

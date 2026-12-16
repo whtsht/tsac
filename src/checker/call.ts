@@ -108,8 +108,9 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
 // parameter stands for one argument per element. The argument list assigns the tuple, where the spread is, to a
 // variable that checkCall declares around the call, so the callee, the receiver and the arguments are evaluated
 // in source order (ECMA-262 ArgumentListEvaluation). The arguments in front of the spread are checked before it
-// and passed on as Checked, so every argument is checked once and in source order. A contextSensitive one, an
-// arrow function or an empty array, is left to be checked against its parameter: its evaluation has no effect.
+// and passed on as Checked, so every argument is checked once (once per pass of inferCall) and in source order.
+// A contextSensitive one, an arrow function or an empty array, is left to be checked against its parameter: its
+// evaluation has no effect.
 // fixed is the number of parameters that are not a rest parameter, and expected gives their types.
 export function spreadTuples(
   cx: Cx,
@@ -354,61 +355,70 @@ export function inferCall(
   typeArgs: TypeNode[] | undefined,
 ): { args: TExpr[]; map: Map<number, Type> } | undefined {
   const map = new Map<number, Type>();
-  if (typeArgs !== undefined && !explicitTypeArgs(cx, typeParams, typeArgs, map, pos)) return undefined;
-  const known = (i: number): Type | undefined => {
-    const p = params[i];
-    if (p === undefined) return undefined;
-    if (typeArgs !== undefined) return substitute(cx, p.declared, map, pos);
-    return mentionsParam(p.declared) ? undefined : p.declared;
-  };
-  const spread = spreadTuples(cx, given, env, known, rest ? params.length - 1 : params.length);
-  if (spread === undefined) return undefined;
-  const argExprs = rest ? packRest(cx, spread, params.length, required, pos) : fixedArgs(cx, spread);
-  if (argExprs === undefined) return undefined;
-  if (!arityOk(cx, pos, argExprs.length, required, params.length)) return undefined;
-  // With type arguments, tsc instantiates the signature first, so every argument is checked below against its
-  // instantiated parameter type; without them, the arguments are checked first to infer the type arguments.
-  const checked: (Checked | undefined)[] = [];
-  for (let i = 0; i < argExprs.length && typeArgs === undefined; i++) {
-    const a = argExprs[i];
-    if (a === undefined || i >= params.length) break;
-    checked.push(contextSensitive(a) ? undefined : checkValue(cx, a, env, known(i)));
-  }
   const names = new Map<number, string>();
   for (const tp of typeParams) names.set(tp.id, tp.name);
-  for (let i = 0; i < checked.length; i++) {
-    const c = checked[i];
+  const declared = (i: number): Type | undefined => {
     const p = params[i];
-    if (c === undefined || p === undefined || failed(c)) continue;
-    if (!inferFrom(cx, p.declared, c.ty, names, map, pos)) return undefined;
-  }
-  for (const tp of typeParams) {
-    let t = map.get(tp.id);
-    if (t === undefined && tp.default !== undefined) {
-      t = substitute(cx, tp.default, map, pos);
-      map.set(tp.id, t);
-    }
-    if (t === undefined) {
-      report(
-        cx,
-        pos,
-        "the type argument for '" + tp.name + "' cannot be inferred from the arguments (tsc infers " +
-          "'unknown'); zelk requires it to appear in the type of an argument other than an arrow function with unannotated parameters",
-      );
+    return p === undefined || mentionsParam(p.declared) ? undefined : p.declared;
+  };
+  const instantiated = (i: number): Type | undefined => {
+    const p = params[i];
+    return p === undefined ? undefined : substitute(cx, p.declared, map, pos);
+  };
+  // The argument list with its tuple spreads expanded; the arguments in front of a spread are checked against
+  // expected (see spreadTuples).
+  const argList = (expected: (i: number) => Type | undefined, at: Env): Expr[] | undefined => {
+    const spread = spreadTuples(cx, given, at, expected, rest ? params.length - 1 : params.length);
+    if (spread === undefined) return undefined;
+    const out = rest ? packRest(cx, spread, params.length, required, pos) : fixedArgs(cx, spread);
+    if (out === undefined || !arityOk(cx, pos, out.length, required, params.length)) return undefined;
+    return out;
+  };
+  // tsc infers the type arguments from the arguments (inferTypeArguments), then checks every argument against its
+  // instantiated parameter type (getSignatureApplicabilityError). Here the arguments are checked once, in source
+  // order, to infer the type arguments, unless one of them needs its instantiated parameter type as its contextual
+  // type, or a tuple spread checks the arguments in front of it against their parameter types; then that first
+  // pass runs without diagnostics on a copy of the flow environment and drops the variables of its spreads, and
+  // every argument is checked again in source order below, so that each sees the flow effects of the arguments
+  // evaluated before it. With type arguments, tsc instantiates the signature first, so there is only the second.
+  let checked: (Checked | undefined)[] = [];
+  let argExprs: Expr[] | undefined;
+  if (typeArgs !== undefined) {
+    if (
+      !explicitTypeArgs(cx, typeParams, typeArgs, map, pos) || !completeTypeArgs(cx, typeParams, map, pos)
+    ) {
       return undefined;
     }
-    const c = tp.constraint;
-    if (c === undefined) continue;
-    const ct = substitute(cx, c, map, pos);
-    if (!satisfies(cx, t, ct)) {
-      report(
-        cx,
-        pos,
-        "Type '" + typeToString(t) + "' does not satisfy the constraint '" + typeToString(ct) + "'.",
-      );
-      return undefined;
+    argExprs = argList(instantiated, env);
+  } else {
+    const spreads = given.some((a) => a.kind === "Spread");
+    const plain = spreads ? undefined : argList(declared, env);
+    if (!spreads && plain === undefined) return undefined;
+    if (plain !== undefined && !needsContext(plain, params, names)) {
+      checked = inferenceArgs(cx, plain, params, env);
+      if (!inferTypeArgs(cx, typeParams, params, checked, names, map, pos)) return undefined;
+      argExprs = plain;
+    } else {
+      const temps = cx.spreadCall === undefined ? 0 : cx.spreadCall.temps.length;
+      cx.dry += 1;
+      const inner = cloneEnv(env);
+      const first = plain ?? argList(declared, inner);
+      const ok = first !== undefined &&
+        inferTypeArgs(cx, typeParams, params, inferenceArgs(cx, first, params, inner), names, map, pos);
+      cx.dry -= 1;
+      cx.spreadCall?.temps.splice(temps);
+      if (!ok) {
+        // The arguments are checked again to report their own errors, which tsc reports when inference fails.
+        const again = plain ?? argList(declared, env);
+        if (again !== undefined) {
+          inferTypeArgs(cx, typeParams, params, inferenceArgs(cx, again, params, env), names, new Map(), pos);
+        }
+        return undefined;
+      }
+      argExprs = plain ?? argList(instantiated, env);
     }
   }
+  if (argExprs === undefined) return undefined;
   const args: TExpr[] = [];
   for (let i = 0; i < params.length; i++) {
     const p = params[i];
@@ -423,6 +433,82 @@ export function inferCall(
     args.push(argTo(cx, a.pos, c === undefined ? checkValue(cx, a, env, pt) : c, pt));
   }
   return { args: args, map: map };
+}
+
+// Whether an argument other than a context-sensitive one has a parameter type that mentions a type parameter
+// that inferFrom cannot bind from it, such as 'T' in '{ v: T | null }'.
+function needsContext(argExprs: Expr[], params: VarSym[], names: Map<number, string>): boolean {
+  for (let i = 0; i < argExprs.length; i++) {
+    const a = argExprs[i];
+    const p = params[i];
+    if (a === undefined || p === undefined) break;
+    if (!contextSensitive(a) && mentionsParam(p.declared) && !inferable(p.declared, names)) return true;
+  }
+  return false;
+}
+
+// Checks the arguments in source order for inference: a context-sensitive argument is left out, as tsc leaves it
+// out, and an argument whose parameter type mentions a type parameter is checked without a contextual type.
+function inferenceArgs(cx: Cx, argExprs: Expr[], params: VarSym[], env: Env): (Checked | undefined)[] {
+  const out: (Checked | undefined)[] = [];
+  for (let i = 0; i < argExprs.length; i++) {
+    const a = argExprs[i];
+    const p = params[i];
+    if (a === undefined || p === undefined) break;
+    const expected = mentionsParam(p.declared) ? undefined : p.declared;
+    out.push(contextSensitive(a) ? undefined : checkValue(cx, a, env, expected));
+  }
+  return out;
+}
+
+function inferTypeArgs(
+  cx: Cx,
+  typeParams: TypeParamInfo[],
+  params: VarSym[],
+  checked: (Checked | undefined)[],
+  names: Map<number, string>,
+  map: Map<number, Type>,
+  pos: number,
+): boolean {
+  for (let i = 0; i < checked.length; i++) {
+    const c = checked[i];
+    const p = params[i];
+    if (c === undefined || p === undefined || failed(c)) continue;
+    if (!inferFrom(cx, p.declared, c.ty, names, map, pos)) return false;
+  }
+  return completeTypeArgs(cx, typeParams, map, pos);
+}
+
+// Gives the type parameters without a type argument their defaults and checks the constraints.
+function completeTypeArgs(cx: Cx, typeParams: TypeParamInfo[], map: Map<number, Type>, pos: number): boolean {
+  for (const tp of typeParams) {
+    let t = map.get(tp.id);
+    if (t === undefined && tp.default !== undefined) {
+      t = substitute(cx, tp.default, map, pos);
+      map.set(tp.id, t);
+    }
+    if (t === undefined) {
+      report(
+        cx,
+        pos,
+        "the type argument for '" + tp.name + "' cannot be inferred from the arguments (tsc infers " +
+          "'unknown'); zelk requires it to appear in the type of an argument other than an arrow function with unannotated parameters",
+      );
+      return false;
+    }
+    const c = tp.constraint;
+    if (c === undefined) continue;
+    const ct = substitute(cx, c, map, pos);
+    if (!satisfies(cx, t, ct)) {
+      report(
+        cx,
+        pos,
+        "Type '" + typeToString(t) + "' does not satisfy the constraint '" + typeToString(ct) + "'.",
+      );
+      return false;
+    }
+  }
+  return true;
 }
 
 // Binds the type parameters to the type arguments of the call; the parameters after them take their defaults.
@@ -443,10 +529,6 @@ function explicitTypeArgs(
     const tp = typeParams[i];
     const node = typeArgs[i];
     if (tp !== undefined && node !== undefined) map.set(tp.id, resolveType(cx, node));
-  }
-  for (let i = typeArgs.length; i < typeParams.length; i++) {
-    const tp = typeParams[i];
-    if (tp !== undefined && tp.default !== undefined) map.set(tp.id, substitute(cx, tp.default, map, pos));
   }
   return true;
 }
@@ -470,6 +552,26 @@ export function contextSensitive(e: Expr): boolean {
   if (e.kind !== "Arrow") return false;
   for (const p of e.params) {
     if (p.type === undefined) return true;
+  }
+  return false;
+}
+
+// Whether inferFrom can bind a type parameter in names from an argument of type pt.
+function inferable(pt: Type, names: Map<number, string>): boolean {
+  for (const m of pt) {
+    if (m.k === "param" && names.has(m.param.id)) return true;
+    if (m.k === "arr" && inferable(m.elem, names)) return true;
+    if (m.k === "fn") {
+      if (m.ret !== undefined && inferable(m.ret, names)) return true;
+      for (const p of m.params) {
+        if (inferable(p.type, names)) return true;
+      }
+    }
+    if (m.k === "obj") {
+      for (const a of m.obj.typeArgs) {
+        if (inferable(a, names)) return true;
+      }
+    }
   }
   return false;
 }

@@ -133,6 +133,7 @@ export function ctorBody(c: ClassDecl, decl: Constructor, fn: FuncSym): Stmt[] {
   const call: Expr = {
     kind: "Call",
     callee: { kind: "Ident", name: "super", pos: pos },
+    typeArgs: undefined,
     args: args,
     pos: pos,
   };
@@ -782,8 +783,10 @@ export function methodKey(m: Method): string {
 // the tag, so that the name stays a C identifier and differs from the names of other members.
 function memberCName(m: Method): string {
   const priv = m.name.slice(0, 1) === "#";
-  const tag = m.kind === "method" ? "m" : m.kind;
-  return "_" + (priv ? "p" : "") + tag + "_" + (priv ? m.name.slice(1) : m.name);
+  const computed = m.name.slice(0, 1) === "[";
+  const tag = (m.kind === "method" ? "m" : m.kind) + (computed ? "s" : "");
+  return "_" + (priv ? "p" : "") + tag + "_" +
+    (priv ? m.name.slice(1) : computed ? m.name.slice(1, -1) : m.name);
 }
 
 export function findAccessor(cls: ClassSym, name: string): FuncSym | undefined {
@@ -1325,6 +1328,7 @@ export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, generic: ClassS
       gi.params.slice(1),
       gi.required - 1,
       gi.rest,
+      undefined,
     );
     if (r === undefined) return errorResult();
     const inst = classOf(cx, substitute(cx, [{ k: "obj", obj: generic.obj }], r.map, e.pos));

@@ -47,6 +47,21 @@ double zelk_arr_push_nf64(TsArray *a, TsValue v) {
   return (double)++a->len;
 }
 
+double zelk_arr_push_all(TsArray *a, TsArray *b) {
+  uint32_t n = b->len;
+  if ((uint64_t)a->len + n > ZELK_ARR_MAX_LEN) throw("RangeError", "Invalid array length");
+  if (n == 0) return (double)a->len;
+  if (a->len + n > a->cap) {
+    void *data = gc_alloc((size_t)(a->len + n) * a->elem_size, a->has_pointers);
+    if (a->len > 0) memcpy(data, a->data, (size_t)a->len * a->elem_size);
+    a->data = data;
+    a->cap = a->len + n;
+  }
+  memcpy((char *)a->data + (size_t)a->len * a->elem_size, b->data, (size_t)n * a->elem_size);
+  a->len += n;
+  return (double)a->len;
+}
+
 bool zelk_arr_includes_f64(TsArray *a, double v) {
   double *d = ZELK_ARR_DATA(a, double);
   for (uint32_t i = 0; i < a->len; i++) {

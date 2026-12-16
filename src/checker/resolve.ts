@@ -19,6 +19,7 @@ import {
   setOf,
   STRING,
   strLit,
+  SYMBOL,
   tupleOf,
   Type,
   TypeAlias,
@@ -869,6 +870,7 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
     if (t.name === "number") return NUMBER;
     if (t.name === "boolean") return BOOLEAN;
     if (t.name === "string") return STRING;
+    if (t.name === "symbol") return SYMBOL;
     if (t.name === "undefined") return UNDEFINED;
     if (t.name === "null") return NULL;
     if (t.name === "unknown" || t.name === "any") return UNKNOWN;

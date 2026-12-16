@@ -51,6 +51,8 @@ interface ParseState {
   lifted: ClassDecl[];
   // The lifted classes of the statement, checked when it ends: a name bound after the class counts too.
   liftChecks: LiftCheck[];
+  // The tokens that expectTypeArgsEnd has split, as they were: a rewind restores them.
+  splits: { tok: Token; text: string; pos: number; nlBefore: boolean; marked: boolean }[];
 }
 
 interface LiftCheck {
@@ -273,10 +275,14 @@ function parsePrimaryType(st: ParseState): TypeNode {
     const n = t.text;
     if (
       n === "number" || n === "string" || n === "boolean" || n === "undefined" || n === "null" ||
-      n === "void" || n === "unknown" || n === "any"
+      n === "void" || n === "unknown" || n === "any" || n === "symbol"
     ) {
       st.i += 1;
       return { kind: "TPrim", name: n, pos: t.pos };
+    }
+    if (n === "unique" && next(st).kind === "ident" && next(st).text === "symbol") {
+      err(st, t.pos, "'unique symbol' types are only allowed on const declarations.");
+      return { kind: "TPrim", name: "unknown", pos: t.pos };
     }
     if (n === "Map") {
       st.i += 1;
@@ -358,6 +364,7 @@ function expectTypeArgsEnd(st: ParseState): void {
   const t = cur(st);
   if (t.kind === "punct" && t.text.length > 1 && t.text.charAt(0) === ">") {
     const rest = t.text.slice(1);
+    st.splits.push({ tok: t, text: t.text, pos: t.pos, nlBefore: t.nlBefore, marked: t.marked });
     t.text = rest;
     t.value = rest;
     t.pos = t.pos + 1;
@@ -368,7 +375,46 @@ function expectTypeArgsEnd(st: ParseState): void {
   expectPunct(st, ">");
 }
 
-const UNSUPPORTED_TYPE_NAMES: string[] = ["never", "object", "symbol", "bigint"];
+// TypeScript's parseTypeArgumentsInExpression: the type arguments of a call, kept only when the token after
+// them can follow them (canFollowTypeArgumentsInExpression); otherwise the parser rewinds and the '<' is a
+// comparison.
+function tryCallTypeArgs(st: ParseState): TypeNode[] | undefined {
+  const start = st.i;
+  const diags = st.diags.length;
+  const splits = st.splits.length;
+  const args = parseTypeArgs(st);
+  // reScanGreaterToken: the list ends at a whole '>' token, not at the first character of '>=' or '>>'.
+  const last = st.splits.length > splits ? st.splits[st.splits.length - 1] : undefined;
+  const split = last !== undefined && last.tok === cur(st);
+  if (!st.failed && !split && canFollowTypeArgs(st)) return args;
+  st.failed = false;
+  while (st.diags.length > diags) st.diags.pop();
+  while (st.splits.length > splits) {
+    const s = st.splits.pop();
+    if (s === undefined) continue;
+    s.tok.text = s.text;
+    s.tok.value = s.text;
+    s.tok.pos = s.pos;
+    s.tok.nlBefore = s.nlBefore;
+    s.tok.marked = s.marked;
+  }
+  st.i = start;
+  return undefined;
+}
+
+function canFollowTypeArgs(st: ParseState): boolean {
+  const t = cur(st);
+  if (t.kind === "template") return t.text.startsWith("`");
+  if (t.kind === "punct" && t.text === "(") return true;
+  // A '>' that continues '>>', '>>>', '>=' or '>>=' is a '>' token for TypeScript's scanner.
+  if (t.kind === "punct" && (t.text.startsWith(">") || ["<", "+", "-"].includes(t.text))) return false;
+  if (t.nlBefore || t.kind === "eof") return true;
+  if (t.kind === "punct") return !["[", "{", "!", "~", "++", "--"].includes(t.text);
+  if (t.kind === "ident") return ["in", "instanceof", "as", "satisfies"].includes(t.text);
+  return false;
+}
+
+const UNSUPPORTED_TYPE_NAMES: string[] = ["never", "object", "bigint"];
 
 function parseObjectType(st: ParseState): TypeNode {
   const pos = cur(st).pos;
@@ -802,8 +848,18 @@ function parseAccesses(st: ParseState, object: Expr): Expr {
       const index = parseExpr(st);
       expectPunct(st, "]");
       e = { kind: "Index", object: e, index: index, pos: t.pos };
-    } else if (t.text === "(") {
-      e = { kind: "Call", callee: e, args: parseArgs(st), pos: t.pos };
+    } else if (t.text === "(" || t.text === "<") {
+      const typeArgs = t.text === "<" ? tryCallTypeArgs(st) : undefined;
+      if (t.text === "<" && typeArgs === undefined) break;
+      if (!isPunct(st, "(")) {
+        err(
+          st,
+          cur(st).pos,
+          "instantiation expressions and tagged templates with type arguments are not supported",
+        );
+        break;
+      }
+      e = { kind: "Call", callee: e, typeArgs: typeArgs, args: parseArgs(st), pos: t.pos };
     } else if (t.text === "?.") {
       st.i += 1;
       const base: Expr = { kind: "Ident", name: CHAIN_BASE, pos: t.pos };
@@ -1164,6 +1220,7 @@ function lowerPattern(
   const call: Expr = {
     kind: "Call",
     callee: slice,
+    typeArgs: undefined,
     args: [{ kind: "Num", value: p.elems.length, pos: pos }],
     pos: pos,
   };
@@ -1210,7 +1267,15 @@ function parseDeclarator(st: ParseState, decl: "let" | "const", pos: number, out
   let type: TypeNode | undefined = undefined;
   if (!st.failed && isPunct(st, ":")) {
     st.i += 1;
-    type = parseType(st);
+    const t = cur(st);
+    // `unique symbol` (TypeScript handbook) is a subtype of symbol that only a const declaration may name; zelk
+    // gives it the type symbol.
+    if (decl === "const" && t.kind === "ident" && t.text === "unique" && next(st).text === "symbol") {
+      st.i += 2;
+      type = { kind: "TPrim", name: "symbol", pos: t.pos };
+    } else {
+      type = parseType(st);
+    }
   }
   let init: Expr | undefined = undefined;
   if (!st.failed) {
@@ -1606,6 +1671,24 @@ function memberName(st: ParseState): Token | undefined {
       marked: false,
     };
   }
+  // A computed name `[X]` is kept as the text "[X]". The checker resolves X to a unique symbol, as tsc
+  // requires for a class member (TS1166, TS1168).
+  const close = st.toks[st.i + 2];
+  if (
+    t.kind === "punct" && t.text === "[" && n.kind === "ident" && close !== undefined &&
+    close.kind === "punct" && close.text === "]"
+  ) {
+    st.i += 3;
+    return {
+      kind: "ident",
+      text: "[" + n.text + "]",
+      value: "",
+      num: 0,
+      pos: t.pos,
+      nlBefore: t.nlBefore,
+      marked: false,
+    };
+  }
   err(st, t.pos, "unsupported class member: " + describe(t));
   return undefined;
 }
@@ -1758,6 +1841,9 @@ function parseClassRest(st: ParseState, name: string, pos: number, isAbstractCla
     const m = memberName(st);
     if (m === undefined) break;
     const isPrivateName = m.text.slice(0, 1) === "#";
+    if (isStatic && m.text.slice(0, 1) === "[") {
+      err(st, t.pos, "static members with computed names are not supported yet");
+    }
     if (isPrivateName && mods.access !== undefined) {
       err(st, t.pos, "An accessibility modifier cannot be used with a private identifier.");
     }
@@ -2529,6 +2615,7 @@ export function parse(src: string, base: number, diags: Diag[]): Program {
     nest: 0,
     lifted: [],
     liftChecks: [],
+    splits: [],
   };
   const imports: ImportDecl[] = [];
   const exports: ExportName[] = [];
@@ -2562,9 +2649,12 @@ export function parse(src: string, base: number, diags: Diag[]): Program {
   return { imports: imports, exports: exports, body: body, prelude: preludeNames(toks, imports, body) };
 }
 
+// The NativeError constructors of src/prelude/regexp.ts (ECMA-262 20.5.6).
+export const NATIVE_ERRORS: string[] = ["TypeError", "RangeError", "SyntaxError", "URIError"];
+
 // The names of src/prelude/regexp.ts that the tokens may refer to: RegExp for a regular expression literal,
-// ZelkString, which holds the code of the methods replace, match and split of strings, and Error, which an
-// abstract method throws.
+// ZelkString, which holds the code of the methods replace, match and split of strings, Error, which an
+// abstract method throws, and the NativeError constructors.
 function preludeNames(toks: Token[], imports: ImportDecl[], body: Stmt[]): string[] {
   const names: string[] = [];
   for (const t of toks) {
@@ -2572,6 +2662,7 @@ function preludeNames(toks: Token[], imports: ImportDecl[], body: Stmt[]): strin
     if (t.kind === "regex") name = "RegExp";
     else if (t.kind === "ident" && (t.text === "RegExp" || t.text === "RegExpExecArray")) name = t.text;
     else if (t.kind === "ident" && (t.text === "Error" || t.text === "abstract")) name = "Error";
+    else if (t.kind === "ident" && NATIVE_ERRORS.includes(t.text)) name = t.text;
     else if (t.kind === "ident" && t.text === "RegExpMatchArray") name = t.text;
     else if (t.kind === "ident" && (t.text === "replace" || t.text === "match" || t.text === "split")) {
       name = "ZelkString";

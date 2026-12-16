@@ -114,6 +114,7 @@ export function checkArrayLit(
     : onlyArrayElem(expected);
   const items: ArrayItem[] = [];
   let acc: Type = NEVER;
+  let spreadAcc: Type = NEVER;
   for (const x of e.elems) {
     if (x.kind === "Spread") {
       const given = checkValue(cx, x.expr, env, ctxElem === undefined ? undefined : arrayOf(ctxElem));
@@ -134,7 +135,7 @@ export function checkArrayLit(
         );
       }
       if (ctxElem !== undefined && elem !== undefined) checkAssignable(cx, x.pos, elem, ctxElem);
-      if (elem !== undefined) acc = union(acc, elem);
+      if (elem !== undefined) spreadAcc = union(spreadAcc, elem);
       items.push({ r: r, spread: elem, pos: x.pos });
     } else {
       const ctx = tuple?.tuple?.[items.length] ?? ctxElem;
@@ -153,8 +154,9 @@ export function checkArrayLit(
     );
     return errorResult();
   }
-  if (ctxElem === undefined && acc.length === 0) return errorResult();
-  const elem: Type = ctxElem !== undefined ? ctxElem : constant ? acc : widen(acc);
+  if (ctxElem === undefined && acc.length === 0 && spreadAcc.length === 0) return errorResult();
+  // The element types of a spread array are declared types, which widening a literal does not change.
+  const elem: Type = ctxElem !== undefined ? ctxElem : union(constant ? acc : widen(acc), spreadAcc);
   const rep = elemRepOfType(elem);
   // A tuple that is not assignable to the array of its elem is marked at run time, so that the check of 'as'
   // to an array type rejects it as the checker does. Its copies (spread, slice, concat) are arrays.

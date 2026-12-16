@@ -22,6 +22,7 @@ import {
   repOf,
   repOfType,
   StrFn,
+  SymFn,
   TExpr,
   TIntrinsic,
   TProgram,
@@ -55,6 +56,7 @@ function cType(rep: Rep): string {
   if (rep === "f64") return "double";
   if (rep === "bool") return "bool";
   if (rep === "str") return "TsString*";
+  if (rep === "sym") return "TsSymbol*";
   if (rep === "arr") return "TsArray*";
   if (rep === "obj") return "TsObject*";
   if (rep === "map") return "TsMap*";
@@ -67,13 +69,14 @@ function cType(rep: Rep): string {
 
 function hasPointers(rep: Rep): boolean {
   const b = baseRep(rep);
-  return b === "str" || b === "arr" || b === "obj" || b === "map" || b === "fn" || b === "val";
+  return b === "str" || b === "sym" || b === "arr" || b === "obj" || b === "map" || b === "fn" || b === "val";
 }
 
 function repName(rep: Rep): string {
   if (rep === "f64") return "num";
   if (rep === "bool") return "bool";
   if (rep === "str") return "str";
+  if (rep === "sym") return "sym";
   if (rep === "arr") return "arr";
   if (rep === "obj") return "obj";
   if (rep === "map") return "map";
@@ -85,6 +88,7 @@ function typeofRep(rep: Rep): string {
   if (rep === "f64") return "number";
   if (rep === "bool") return "boolean";
   if (rep === "str") return "string";
+  if (rep === "sym") return "symbol";
   if (rep === "fn") return "function";
   return "object";
 }
@@ -94,6 +98,7 @@ function typeofTags(name: string): string[] {
   if (name === "number") return ["ZELK_TAG_NUMBER"];
   if (name === "boolean") return ["ZELK_TAG_BOOLEAN"];
   if (name === "string") return ["ZELK_TAG_STRING"];
+  if (name === "symbol") return ["ZELK_TAG_SYMBOL"];
   if (name === "object") return ["ZELK_TAG_ARRAY", "ZELK_TAG_OBJECT", "ZELK_TAG_MAP", "ZELK_TAG_NULL"];
   if (name === "function") return ["ZELK_TAG_FUNCTION"];
   return [];
@@ -129,6 +134,7 @@ function payload(rep: Rep): string {
   if (rep === "f64") return "num";
   if (rep === "bool") return "boolean";
   if (rep === "str") return "str";
+  if (rep === "sym") return "sym";
   if (rep === "obj") return "obj";
   if (rep === "map") return "map";
   if (rep === "fn") return "fn";
@@ -239,6 +245,7 @@ function propName(st: EmitState, name: string): number {
 
 function fieldName(name: string): string {
   if (name.slice(0, 1) === "#") return "q_" + name.slice(1);
+  if (name.slice(0, 1) === "[") return "r_" + name.slice(1, -1);
   return "p_" + name;
 }
 
@@ -540,6 +547,10 @@ function combine(op: ArithOp | undefined, l: string, r: string): string {
   return arith(op, l, r);
 }
 
+function symFnName(fn: SymFn): string {
+  return "zelk_sym_" + (fn === "for" ? "for" : fn);
+}
+
 function strFnName(fn: StrFn): string {
   switch (fn) {
     case "charCodeAt":
@@ -622,6 +633,7 @@ function arrFnName(fn: ArrFn, elem: Rep): string {
   if (fn === "slice") return "zelk_arr_slice";
   if (fn === "fill") return "zelk_arr_fill_" + arrStoreSuffix(elem);
   if (fn === "fillholes") return "zelk_arr_fill_holes";
+  if (fn === "pushall") return "zelk_arr_push_all";
   return "zelk_arr_pop";
 }
 
@@ -645,6 +657,7 @@ function truthyKindTest(kind: string, v: string): string {
     return "(" + v + ".tag == ZELK_TAG_NUMBER && " + n + " == " + n + " && " + n + " != 0)";
   }
   if (kind === "str") return "(" + v + ".tag == ZELK_TAG_STRING && " + v + ".u.str->len != 0)";
+  if (kind === "sym") return "(" + v + ".tag == ZELK_TAG_SYMBOL)";
   if (kind === "arr") return "(" + v + ".tag == ZELK_TAG_ARRAY)";
   if (kind === "obj") return "(" + v + ".tag == ZELK_TAG_OBJECT)";
   if (kind === "map") return "(" + v + ".tag == ZELK_TAG_MAP)";
@@ -924,6 +937,10 @@ function expr(st: EmitState, e: TExpr): string {
     case "strfn": {
       const s = sequence(st, e.args);
       return withDecls(s.decls, strFnName(e.fn) + "(" + s.vals.join(", ") + ")");
+    }
+    case "symfn": {
+      const s = sequence(st, e.args);
+      return withDecls(s.decls, symFnName(e.fn) + "(" + s.vals.join(", ") + ")");
     }
     case "mapfn": {
       if (e.fn === "new") return mapFnName(e.fn) + "(" + (e.stringKeys ? "true" : "false") + ")";

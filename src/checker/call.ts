@@ -1,4 +1,5 @@
-import { Expr } from "../ast.ts";
+import { Expr, TypeNode } from "../ast.ts";
+import { NATIVE_ERRORS } from "../parser.ts";
 import {
   elemRepOfType,
   elemValueRep,
@@ -8,6 +9,8 @@ import {
   repOfType,
   StrFn,
   strFnRep,
+  SymFn,
+  symFnRep,
   TExpr,
   VarSym,
 } from "../tir.ts";
@@ -25,6 +28,7 @@ import {
   NUMBER,
   ObjType,
   STRING,
+  SYMBOL,
   Type,
   typeEquals,
   TypeParamInfo,
@@ -61,7 +65,7 @@ import {
 } from "./env.ts";
 import { checkCast, checkExpr, checkObjectOf, checkValue } from "./expr.ts";
 import { checkMapMethod } from "./map.ts";
-import { memberOf, withConstraints } from "./access.ts";
+import { memberOf, symbolElement, withConstraints } from "./access.ts";
 import { invarianceNote, mentionsParam, resolveType, satisfies, substitute } from "./resolve.ts";
 import {
   addCall,
@@ -86,7 +90,14 @@ function isBuiltinObject(cx: Cx, e: Expr, name: string): boolean {
 }
 
 export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
-  const callee = e.callee;
+  const callee = e.callee.kind === "Index" ? symbolElement(cx, e.callee) ?? e.callee : e.callee;
+  if (callee !== e.callee) {
+    return checkCall(
+      cx,
+      { kind: "Call", callee: callee, typeArgs: e.typeArgs, args: e.args, pos: e.pos },
+      env,
+    );
+  }
   if (callee.kind === "Member" && isBuiltinObject(cx, callee.object, "console") && callee.name === "log") {
     const args: TExpr[] = [];
     let i = 0;
@@ -98,6 +109,9 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
           a.pos,
           "console.log arguments must be of a primitive type (got '" + typeToString(r.ty) + "')",
         );
+      }
+      if (hasMember(r.ty, "sym")) {
+        report(cx, a.pos, "console.log of a symbol is not supported; use String(symbol)");
       }
       if (i === 0 && e.args.length > 1 && hasMember(r.ty, "str") && !isFormatFree(r.ty)) {
         report(
@@ -134,6 +148,30 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     if (args === undefined) return errorResult();
     return strFnResult("fromCharCode", args);
   }
+  if (callee.kind === "Ident" && callee.name === "Symbol" && lookup(cx, "Symbol") === undefined) {
+    // ECMA-262 20.4.1.1: Symbol(description) makes a new symbol; new Symbol() throws a TypeError.
+    const args = checkArgs(cx, e, env, undefined, [STRING], 0, []);
+    if (args === undefined) return errorResult();
+    return symFnResult(args.length === 0 ? "anon" : "new", args);
+  }
+  if (callee.kind === "Member" && isBuiltinObject(cx, callee.object, "Symbol") && callee.name === "for") {
+    if (onlyArg(cx, e, "Symbol.for") === undefined) return errorResult();
+    const args = checkArgs(cx, e, env, undefined, [STRING], 1, []);
+    if (args === undefined) return errorResult();
+    return symFnResult("for", args);
+  }
+  if (callee.kind === "Ident" && callee.name === "String" && lookup(cx, "String") === undefined) {
+    // ECMA-262 22.1.1.1 converts a symbol to its descriptive string; zelk supports no other argument.
+    const a = onlyArg(cx, e, "String");
+    if (a === undefined) return errorResult();
+    const r = checkExpr(cx, a, env, false);
+    if (failed(r)) return errorResult();
+    if (!typeEquals(r.ty, SYMBOL)) {
+      report(cx, a.pos, "String(value) is only supported for a symbol (got '" + typeToString(r.ty) + "')");
+      return errorResult();
+    }
+    return { e: { k: "tostr", e: r.e }, ty: STRING, rep: "str" };
+  }
   if (callee.kind === "Ident" && callee.name === "parseInt" && lookup(cx, "parseInt") === undefined) {
     const args = checkArgs(cx, e, env, undefined, [STRING, NUMBER], 1, [{ k: "num", v: 0 }]);
     if (args === undefined) return errorResult();
@@ -157,6 +195,7 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
   } else if (callee.kind !== "Ident") {
     const f = checkExpr(cx, callee, env, false);
     if (failed(f)) return errorResult();
+    if (e.typeArgs !== undefined) return rejectTypeArgs(cx, e);
     return checkFnCall(cx, f, e.args, e.pos, env);
   } else if (callee.name === "super") {
     reportMisplacedSuper(cx, callee.pos);
@@ -171,13 +210,17 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
   if (b.k === "var") {
     const f = checkExpr(cx, callee, env, false);
     if (failed(f)) return errorResult();
+    if (e.typeArgs !== undefined) return rejectTypeArgs(cx, e);
     return checkFnCall(cx, f, e.args, e.pos, env);
   }
-  if (b.k === "class" && callee.kind === "Ident" && callee.name === "Error") {
-    // ECMA-262 20.5.1.1: Error(message) creates an error as new Error(message) does.
+  if (
+    b.k === "class" && callee.kind === "Ident" &&
+    (callee.name === "Error" || NATIVE_ERRORS.includes(callee.name))
+  ) {
+    // ECMA-262 20.5.1.1 and 20.5.6.1.1: Error(message) creates an error as new Error(message) does.
     const made: Expr & { kind: "New" } = {
       kind: "New",
-      callee: "Error",
+      callee: callee.name,
       typeArgs: undefined,
       args: e.args,
       pos: e.pos,
@@ -193,6 +236,7 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
 
 export function checkFuncCall(cx: Cx, fn: FuncSym, e: Expr & { kind: "Call" }, env: Env): Checked {
   if (fn.typeParams.length > 0) return checkGenericCall(cx, fn, e, env, undefined);
+  if (!expectNoTypeArgs(cx, e)) return errorResult();
   recordCall(cx, fn, e.pos);
   const args = checkCallArgs(cx, e.args, e.pos, env, fn.params, fn.required, fn.rest);
   if (args === undefined) return errorResult();
@@ -204,6 +248,19 @@ export function checkFuncCall(cx: Cx, fn: FuncSym, e: Expr & { kind: "Call" }, e
   };
 }
 
+// The call of a function without type parameters.
+function expectNoTypeArgs(cx: Cx, e: Expr & { kind: "Call" }): boolean {
+  if (e.typeArgs === undefined) return true;
+  report(cx, e.pos, "Expected 0 type arguments, but got " + e.typeArgs.length + ".");
+  return false;
+}
+
+// The call of a built-in method or of a function value: zelk infers their type arguments.
+function rejectTypeArgs(cx: Cx, e: Expr & { kind: "Call" }): Checked {
+  report(cx, e.pos, "type arguments are only supported on calls of declared functions and methods");
+  return errorResult();
+}
+
 export function inferCall(
   cx: Cx,
   typeParams: TypeParamInfo[],
@@ -213,19 +270,23 @@ export function inferCall(
   params: VarSym[],
   required: number,
   rest: boolean,
+  typeArgs: TypeNode[] | undefined,
 ): { args: TExpr[]; map: Map<number, Type> } | undefined {
   const argExprs = rest ? packRest(cx, given, params.length, required, pos) : fixedArgs(cx, given);
   if (argExprs === undefined) return undefined;
   if (!arityOk(cx, pos, argExprs.length, required, params.length)) return undefined;
+  const map = new Map<number, Type>();
+  if (typeArgs !== undefined && !explicitTypeArgs(cx, typeParams, typeArgs, map, pos)) return undefined;
+  // With type arguments, tsc instantiates the signature first, so every argument is checked below against its
+  // instantiated parameter type; without them, the arguments are checked first to infer the type arguments.
   const checked: (Checked | undefined)[] = [];
-  for (let i = 0; i < argExprs.length; i++) {
+  for (let i = 0; i < argExprs.length && typeArgs === undefined; i++) {
     const a = argExprs[i];
     const p = params[i];
     if (a === undefined || p === undefined) break;
     const expected = mentionsParam(p.declared) ? undefined : p.declared;
     checked.push(contextSensitive(a) ? undefined : checkValue(cx, a, env, expected));
   }
-  const map = new Map<number, Type>();
   const names = new Map<number, string>();
   for (const tp of typeParams) names.set(tp.id, tp.name);
   for (let i = 0; i < checked.length; i++) {
@@ -275,6 +336,42 @@ export function inferCall(
     args.push(argTo(cx, a.pos, c === undefined ? checkValue(cx, a, env, pt) : c, pt));
   }
   return { args: args, map: map };
+}
+
+// Binds the type parameters to the type arguments of the call; the parameters after them take their defaults.
+function explicitTypeArgs(
+  cx: Cx,
+  typeParams: TypeParamInfo[],
+  typeArgs: TypeNode[],
+  map: Map<number, Type>,
+  pos: number,
+): boolean {
+  const min = minTypeArgs(typeParams);
+  if (typeArgs.length < min || typeArgs.length > typeParams.length) {
+    const expected = min === typeParams.length ? "" + min : min + "-" + typeParams.length;
+    report(cx, pos, "Expected " + expected + " type arguments, but got " + typeArgs.length + ".");
+    return false;
+  }
+  for (let i = 0; i < typeArgs.length; i++) {
+    const tp = typeParams[i];
+    const node = typeArgs[i];
+    if (tp !== undefined && node !== undefined) map.set(tp.id, resolveType(cx, node));
+  }
+  return true;
+}
+
+function minTypeArgs(typeParams: TypeParamInfo[]): number {
+  let min = 0;
+  for (const tp of typeParams) {
+    if (tp.default === undefined) min += 1;
+  }
+  return min;
+}
+
+// tsc's hasCorrectTypeArgumentArity.
+function typeArgsFit(sig: FuncSym, typeArgs: TypeNode[] | undefined): boolean {
+  if (typeArgs === undefined) return true;
+  return minTypeArgs(sig.typeParams) <= typeArgs.length && typeArgs.length <= sig.typeParams.length;
 }
 
 function contextSensitive(e: Expr): boolean {
@@ -368,7 +465,7 @@ export function checkGenericCall(
 ): Checked {
   const params = recv === undefined ? fn.params : fn.params.slice(1);
   const required = recv === undefined ? fn.required : fn.required - 1;
-  const r = inferCall(cx, fn.typeParams, e.args, e.pos, env, params, required, fn.rest);
+  const r = inferCall(cx, fn.typeParams, e.args, e.pos, env, params, required, fn.rest, e.typeArgs);
   if (r === undefined) return errorResult();
   let concrete = true;
   for (const t of r.map.values()) {
@@ -476,6 +573,7 @@ function checkPropCall(
   obj: Checked,
   env: Env,
 ): Checked {
+  if (e.typeArgs !== undefined) return rejectTypeArgs(cx, e);
   const f = memberOf(cx, callee, obj, env);
   if (failed(f)) return errorResult();
   return checkFnCall(cx, f, e.args, e.pos, env);
@@ -508,6 +606,7 @@ function checkClassMethodCall(
   if (!checkAccess(cx, cls, callee.name, callee.name, callee.pos)) return errorResult();
   if (fn.typeParams.length > 0) return checkGenericCall(cx, fn, e, env, obj.e);
   if (fn.overloads.length > 0) return checkOverloadCall(cx, e, obj, cls, fn, env);
+  if (!expectNoTypeArgs(cx, e)) return errorResult();
   recordCall(cx, fn, e.pos);
   const args = checkCallArgs(cx, e.args, e.pos, env, fn.params.slice(1), fn.required - 1, fn.rest);
   if (args === undefined) return errorResult();
@@ -542,7 +641,10 @@ function checkOverloadCall(
   fn: FuncSym,
   env: Env,
 ): Checked {
-  const sig = chooseOverload(cx, fn.overloads, e.args, env);
+  if (e.typeArgs !== undefined && !overloadTypeArgsFit(cx, fn.overloads, e.typeArgs.length, e.pos)) {
+    return errorResult();
+  }
+  const sig = chooseOverload(cx, fn.overloads, e.args, e.typeArgs, env);
   if (sig === undefined) {
     report(cx, e.pos, "No overload matches this call.");
     return errorResult();
@@ -552,7 +654,17 @@ function checkOverloadCall(
   let map = new Map<number, Type>();
   let checked: TExpr[] | undefined = undefined;
   if (sig.typeParams.length > 0) {
-    const r = inferCall(cx, sig.typeParams, e.args, e.pos, env, params, sig.required - 1, sig.rest);
+    const r = inferCall(
+      cx,
+      sig.typeParams,
+      e.args,
+      e.pos,
+      env,
+      params,
+      sig.required - 1,
+      sig.rest,
+      e.typeArgs,
+    );
     if (r !== undefined) {
       checked = r.args;
       map = r.map;
@@ -581,25 +693,49 @@ function checkOverloadCall(
   return checkCast(cx, call, ret, e.pos);
 }
 
-function chooseOverload(cx: Cx, sigs: FuncSym[], args: Expr[], env: Env): FuncSym | undefined {
+// tsc's getTypeArgumentArityError for overloads, without its message for a count between two signatures' counts:
+// reports the call when no signature takes count type arguments.
+function overloadTypeArgsFit(cx: Cx, sigs: FuncSym[], count: number, pos: number): boolean {
+  let below = -1;
+  let above = -1;
+  for (const sig of sigs) {
+    const min = minTypeArgs(sig.typeParams);
+    const max = sig.typeParams.length;
+    if (min <= count && count <= max) return true;
+    if (min > count && (above < 0 || min < above)) above = min;
+    if (max < count && max > below) below = max;
+  }
+  report(cx, pos, "Expected " + (below >= 0 ? below : above) + " type arguments, but got " + count + ".");
+  return false;
+}
+
+function chooseOverload(
+  cx: Cx,
+  sigs: FuncSym[],
+  args: Expr[],
+  typeArgs: TypeNode[] | undefined,
+  env: Env,
+): FuncSym | undefined {
   const fits: FuncSym[] = [];
   for (const sig of sigs) {
-    if (args.length + 1 >= sig.required && (sig.rest || args.length + 1 <= sig.params.length)) fits.push(sig);
+    const arity = args.length + 1 >= sig.required && (sig.rest || args.length + 1 <= sig.params.length);
+    if (arity && typeArgsFit(sig, typeArgs)) fits.push(sig);
   }
   if (fits.length <= 1) return fits[0];
   for (const sig of fits) {
     cx.dry += 1;
-    const ok = accepts(cx, sig, args, cloneEnv(env));
+    const ok = accepts(cx, sig, args, typeArgs, cloneEnv(env));
     cx.dry -= 1;
     if (ok) return sig;
   }
   return undefined;
 }
 
-function accepts(cx: Cx, sig: FuncSym, args: Expr[], env: Env): boolean {
+function accepts(cx: Cx, sig: FuncSym, args: Expr[], typeArgs: TypeNode[] | undefined, env: Env): boolean {
   const params = sig.params.slice(1);
   if (sig.typeParams.length > 0) {
-    return inferCall(cx, sig.typeParams, args, 0, env, params, sig.required - 1, sig.rest) !== undefined;
+    return inferCall(cx, sig.typeParams, args, 0, env, params, sig.required - 1, sig.rest, typeArgs) !==
+      undefined;
   }
   const exprs = sig.rest ? packRest(cx, args, params.length, sig.required - 1, 0) : fixedArgs(cx, args);
   if (exprs === undefined) return false;
@@ -767,6 +903,10 @@ function checkArgs(
   return out;
 }
 
+function symFnResult(fn: SymFn, args: TExpr[]): Checked {
+  return { e: { k: "symfn", fn: fn, args: args }, ty: SYMBOL, rep: symFnRep(fn) };
+}
+
 function strFnResult(fn: StrFn, args: TExpr[]): Checked {
   const rep = strFnRep(fn);
   const ty = rep === "f64" ? NUMBER : rep === "bool" ? BOOLEAN : STRING;
@@ -800,6 +940,63 @@ function checkArgType(cx: Cx, pos: number, r: Checked, param: Type): void {
         typeToString(param) + "'." + invarianceNote(r.ty, param),
     );
   }
+}
+
+// `a.push(...b)` appends the elements of `b`, read with the array iterator (a hole reads as undefined), after `b`
+// is evaluated as a whole, so `a.push(...a)` doubles `a` (ECMA-262 ArgumentListEvaluation, Array.prototype.push).
+function checkPushSpread(
+  cx: Cx,
+  a: Expr & { kind: "Spread" },
+  obj: Checked,
+  elem: Type,
+  env: Env,
+): Checked {
+  const arrTy = arrayOf(elem);
+  const r = checkValue(cx, a.expr, env, arrTy);
+  if (failed(r)) return errorResult();
+  const from = arrayElem(r.ty);
+  if (from === undefined) {
+    report(
+      cx,
+      a.pos,
+      "Spread syntax is only supported on arrays, but the type is '" + typeToString(widen(r.ty)) + "'.",
+    );
+    return errorResult();
+  }
+  // The elements of `b` are the arguments, so each is checked against the element type, as tsc checks a spread
+  // against a rest parameter; the array itself is not, so a subtype array is accepted.
+  if (!assignable(from, elem)) {
+    report(
+      cx,
+      a.pos,
+      "Argument of type '" + typeToString(from) + "' is not assignable to parameter of type '" +
+        typeToString(elem) + "'." + invarianceNote(from, elem),
+    );
+    return errorResult();
+  }
+  const rep = elemRepOfType(elem);
+  if (elemRepOfType(from) !== rep) {
+    report(
+      cx,
+      a.pos,
+      "Spreading an array of '" + typeToString(from) + "' into an array of '" + typeToString(elem) +
+        "' is not supported (the elements have different representations).",
+    );
+    return errorResult();
+  }
+  let src = r.e;
+  if (acceptsUndefined(from)) {
+    const copy: TExpr = {
+      k: "arrfn",
+      fn: "slice",
+      elem: rep,
+      args: [src, { k: "num", v: 0 }, { k: "num", v: Infinity }],
+    };
+    src = { k: "arrfn", fn: "fillholes", elem: rep, args: [copy] };
+  }
+  invalidateProperty(cx, env, "length");
+  invalidateMissingElements(cx, env);
+  return { e: { k: "arrfn", fn: "pushall", elem: rep, args: [obj.e, src] }, ty: NUMBER, rep: "f64" };
 }
 
 function checkArrayMethod(
@@ -858,6 +1055,7 @@ function checkArrayMethod(
     const rest: Expr & { kind: "Call" } = {
       kind: "Call",
       callee: e.callee,
+      typeArgs: undefined,
       args: e.args.slice(1),
       pos: e.pos,
     };
@@ -977,8 +1175,13 @@ function checkMethodCall(
     return checkPropCall(cx, e, callee, given, env);
   }
   if (reportReceiver(cx, obj, callee.pos)) return errorResult();
-  if (obj.rep === "map") return checkMapMethod(cx, e, callee, obj, env);
   const cls = classOf(cx, obj.ty);
+  if (cls === undefined && e.typeArgs !== undefined) return rejectTypeArgs(cx, e);
+  if (obj.rep === "map") return checkMapMethod(cx, e, callee, obj, env);
+  if (obj.rep === "sym" && callee.name === "toString") {
+    if (!arityOk(cx, e.pos, e.args.length, 0, 0)) return errorResult();
+    return { e: { k: "tostr", e: obj.e }, ty: STRING, rep: "str" };
+  }
   if (cls !== undefined) return checkClassMethodCall(cx, e, callee, obj, cls, env);
   if (obj.rep === "obj") return checkPropCall(cx, e, callee, obj, env);
   if (obj.rep === "str") {
@@ -1013,6 +1216,7 @@ function checkMethodCall(
   if (elem !== undefined && callee.name === "push") {
     const a = onlyArg(cx, e, "push");
     if (a === undefined) return errorResult();
+    if (a.kind === "Spread") return checkPushSpread(cx, a, obj, elem, env);
     const value = elemArgTo(cx, a.pos, checkValue(cx, a, env, elem), elem);
     invalidateProperty(cx, env, "length");
     invalidateMissingElements(cx, env);

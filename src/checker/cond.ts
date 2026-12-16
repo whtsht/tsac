@@ -23,6 +23,7 @@ import {
   Narrowing,
   NULL,
   removeNullish,
+  SYMBOL,
   Type,
   typeEquals,
   typeofImplied,
@@ -162,7 +163,9 @@ function checkEquality(cx: Cx, e: Expr & { kind: "Binary" }, env: Env): CondResu
   const r = checkExpr(cx, e.right, env, false);
   const leftSettled = cx.invalidations === mark;
   const tc = typeofComparison(e);
-  if (tc === undefined) {
+  // A symbol is equal only to itself, so comparing it with an unknown value, as in `e === PATH_ERROR` for
+  // the value of a catch clause, tests the identity of the boxed values.
+  if (tc === undefined && !typeEquals(l.ty, SYMBOL) && !typeEquals(r.ty, SYMBOL)) {
     rejectUnknown(cx, l.ty, e.left.pos, "comparing");
     rejectUnknown(cx, r.ty, e.right.pos, "comparing");
   }

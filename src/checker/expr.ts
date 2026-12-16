@@ -72,7 +72,10 @@ function checkIdent(cx: Cx, name: string, pos: number, env: Env): Checked {
     if (name === "Infinity") return { e: { k: "num", v: Infinity }, ty: NUMBER, rep: "f64" };
     if (name === "NaN") {
       report(cx, pos, "'" + name + "' is not supported yet");
-    } else if (name === "console" || name === "Math" || name === "String" || name === "Array") {
+    } else if (
+      name === "console" || name === "Math" || name === "String" || name === "Array" ||
+      name === "Symbol"
+    ) {
       report(cx, pos, "'" + name + "' can only be used to call its supported methods");
     } else if (name === "Map" || name === "Set") {
       report(cx, pos, "'" + name + "' can only be used in 'new " + name + "(...)'");
@@ -190,6 +193,9 @@ function toStr(cx: Cx, r: Checked, pos: number, env: Env): TExpr {
   }
   if (hasMember(r.ty, "map")) report(cx, pos, "converting a Map to a string is not supported");
   if (hasMember(r.ty, "fn")) report(cx, pos, "converting a function to a string is not supported");
+  if (hasMember(r.ty, "sym")) {
+    report(cx, pos, "Implicit conversion of a 'symbol' to a 'string' will fail at runtime.");
+  }
   return { k: "tostr", e: r.e };
 }
 
@@ -453,7 +459,7 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
 }
 
 // Every type tag but undefined, null and the hole of an array.
-const NON_NULLISH_TAGS = [1, 2, 3, 4, 5, 6, 9];
+const NON_NULLISH_TAGS = [1, 2, 3, 4, 5, 6, 9, 10];
 
 // `e!` removes null and undefined from the type of e. JavaScript does not check the value; zelk checks it
 // as it checks 'as', because the representation of a type without null and undefined may have no room for
@@ -486,6 +492,7 @@ function memberTag(m: Member): number {
   if (m.k === "arr") return 4;
   if (m.k === "map") return 6;
   if (m.k === "fn") return 9;
+  if (m.k === "sym") return 10;
   return 5;
 }
 

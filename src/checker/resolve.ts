@@ -296,13 +296,9 @@ function typeArgsApplied(
   }
   const isAlias = entry.decl.type.kind !== "TObject";
   if (!isAlias && (own === undefined || own.k !== "obj")) return t;
+  // As in tsc, the message names an interface or a class with its type parameters and an alias without.
   let shown = name;
-  if (own !== undefined && own.k === "obj" && own.obj.name !== undefined) shown = own.obj.name;
-  if (isAlias) {
-    const names: string[] = [];
-    for (const p of entry.params) names.push(p.name);
-    shown = name + "<" + names.join(", ") + ">";
-  }
+  if (!isAlias && own !== undefined && own.k === "obj" && own.obj.name !== undefined) shown = own.obj.name;
   let required = 0;
   for (const p of entry.params) {
     if (p.default === undefined) required += 1;

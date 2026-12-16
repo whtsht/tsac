@@ -161,10 +161,11 @@ export function checkArrayLit(
   // A tuple that is not assignable to the array of its elem is marked at run time, so that the check of 'as'
   // to an array type rejects it as the checker does. Its copies (spread, slice, concat) are arrays.
   const heterogeneous = tuple !== undefined && !arrayAssignable(tuple, tuple.elem);
+  const elemType = typeToString(elem);
   const literal = (elems: TExpr[]): TExpr => ({
     k: "arrlit",
     elem: rep,
-    elemType: typeToString(elem),
+    elemType: elemType,
     tuple: heterogeneous,
     elems: elems,
   });
@@ -195,11 +196,16 @@ export function checkArrayLit(
   let out: TExpr = segments[0] ?? literal([]);
   const only = items[0];
   if (segments.length === 1 && only !== undefined && only.spread !== undefined) {
-    out = { k: "arrfn", fn: "slice", elem: rep, args: [out, { k: "num", v: 0 }, { k: "num", v: Infinity }] };
+    out = {
+      k: "arrcopy",
+      fn: "slice",
+      elemType: elemType,
+      args: [out, { k: "num", v: 0 }, { k: "num", v: Infinity }],
+    };
   }
   for (let i = 1; i < segments.length; i++) {
     const next = segments[i];
-    if (next !== undefined) out = { k: "arrfn", fn: "concat", elem: rep, args: [out, next] };
+    if (next !== undefined) out = { k: "arrcopy", fn: "concat", elemType: elemType, args: [out, next] };
   }
   const arr: Checked = { e: out, ty: tuple !== undefined ? [tuple] : arrayOf(elem), rep: "arr" };
   return holey ? fillHoles(arr, rep) : arr;

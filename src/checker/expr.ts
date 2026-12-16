@@ -7,6 +7,7 @@ import {
   boolLit,
   derivesFrom,
   hasMember,
+  hasTuple,
   isNumberType,
   Member,
   NULL,
@@ -495,7 +496,8 @@ function covered(m: Member, t: Type): boolean {
     } else if (m.k === "obj" || x.k === "obj") {
       if (m.k === "obj" && x.k === "obj" && derivesFrom(m.obj, x.obj)) return true;
     } else if (m.k === "arr" || x.k === "arr") {
-      if (m.k === "arr" && x.k === "arr" && typeEquals(m.elem, x.elem)) return true;
+      if (m.k === "arr" && x.k === "arr" && x.tuple === undefined && typeEquals(m.elem, x.elem)) return true;
+      if (m.k === "arr" && x.k === "arr" && x.tuple !== undefined && typeEquals([m], [x])) return true;
     } else if (m.k === "fn" || x.k === "fn") {
       if (m.k === "fn" && x.k === "fn" && typeEquals([m], [x])) return true;
     } else if (m.k === x.k) {
@@ -584,6 +586,15 @@ export function checkCast(cx: Cx, r: Checked, target: Type, pos: number): Checke
       }
     }
     if (!uncoveredArray) arrType = undefined;
+    if (uncoveredArray && hasTuple(target)) {
+      report(
+        cx,
+        pos,
+        "'as' to a tuple type is only supported from that tuple type or an array literal (the run-time " +
+          "check of 'as' tests the kind of the elements, not their positions)",
+      );
+      return rejected;
+    }
     if (uncoveredArray && arrays > 1) {
       report(cx, pos, "'as' to a union of several array types is not supported");
       return rejected;

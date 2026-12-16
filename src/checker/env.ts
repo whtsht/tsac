@@ -1,6 +1,6 @@
 import { CHAIN_BASE, Expr } from "../ast.ts";
 import { numberToString } from "../sys.ts";
-import { FuncSym, repOfType, VarSym } from "../tir.ts";
+import { elemRepOfType, FuncSym, Rep, repOfType, VarSym } from "../tir.ts";
 import {
   applyNarrow,
   assignable,
@@ -16,6 +16,7 @@ import {
   removeNullish,
   Type,
   typeEquals,
+  typeToString,
   UNDEFINED,
   union,
 } from "../types.ts";
@@ -459,19 +460,19 @@ function elementRef(cx: Cx, e: Expr & { kind: "Index" }, env: Env): Ref | undefi
   if (name === undefined) return undefined;
   const base = narrowRef(cx, e.object, env);
   if (base === undefined) return undefined;
-  const elem = onlyArrayElem(base.declared);
-  if (elem === undefined) return undefined;
+  const read = readElement(base.declared, name);
+  if (typeof read === "string") return undefined;
   return {
     key: base.key + "[" + name + "]",
     sym: base.sym,
-    declared: union(elem, UNDEFINED),
+    declared: read.partial ? union(read.ty, UNDEFINED) : read.ty,
     constant: false,
     base: base,
     prop: undefined,
   };
 }
 
-function indexName(cx: Cx, e: Expr): string | undefined {
+export function indexName(cx: Cx, e: Expr): string | undefined {
   if (e.kind === "Num") return numberToString(e.value);
   if (e.kind !== "Ident") return undefined;
   const sym = refSym(cx, e);
@@ -479,6 +480,64 @@ function indexName(cx: Cx, e: Expr): string | undefined {
   if (sym.isConst && sym.keyName !== undefined) return sym.keyName;
   if (isConstantName(cx, e.name, sym)) return "#" + sym.id;
   return undefined;
+}
+
+// The value of a string of decimal digits, and undefined for any other string.
+function integerValue(s: string): number | undefined {
+  if (s.length === 0) return undefined;
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 48 || c > 57) return undefined;
+    n = n * 10 + (c - 48);
+  }
+  return n;
+}
+
+export interface ElementRead {
+  // The type of the element, without undefined.
+  ty: Type;
+  // The representation of the elements of the arrays.
+  rep: Rep;
+  // Whether the read can produce undefined: some array has no element at the index.
+  partial: boolean;
+}
+
+// The element of an array type or a union of array types at an index. The index is a numeric literal when
+// name is the canonical string of a non-negative integer. A tuple has the type of its element there, and
+// as in TypeScript a member of a union of tuples that has no such element reads undefined. The arrays of a
+// union must store their elements in one representation to be read by one operation. Returns the reason
+// when the type has no element there.
+export function readElement(t: Type, name: string | undefined): ElementRead | string {
+  const index = name === undefined ? undefined : integerValue(name);
+  let ty: Type = [];
+  let rep: Rep | undefined = undefined;
+  let partial = false;
+  let tuples = 0;
+  let arrays = 0;
+  for (const m of t) {
+    if (m.k !== "arr") continue;
+    const r = elemRepOfType(m.elem);
+    if (rep !== undefined && rep !== r) {
+      return "element access on a union of array types is not supported (the elements have different representations)";
+    }
+    rep = r;
+    arrays += 1;
+    if (m.tuple !== undefined && index !== undefined) {
+      tuples += 1;
+      const e = m.tuple[index];
+      if (e === undefined) partial = true;
+      else ty = union(ty, e);
+    } else {
+      ty = union(ty, m.elem);
+      partial = true;
+    }
+  }
+  if (rep === undefined) return "element access on a type that is not an array is not supported";
+  if (tuples === arrays && ty.length === 0) {
+    return "Tuple type '" + typeToString(t) + "' has no element at index " + index + ".";
+  }
+  return { ty: ty, rep: rep, partial: partial };
 }
 
 export function onlyArrayElem(t: Type): Type | undefined {

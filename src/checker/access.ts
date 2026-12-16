@@ -43,6 +43,7 @@ import {
   reportReceiver,
 } from "./context.ts";
 import {
+  indexName,
   invalidateCall,
   invalidateElements,
   invalidateProperty,
@@ -50,6 +51,7 @@ import {
   narrowRef,
   noteWrite,
   onlyArrayElem,
+  readElement,
   Ref,
   refType,
   setKey,
@@ -473,10 +475,13 @@ export function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env): Check
   if (failed(obj) || failed(index)) return errorResult();
   if (reportReceiver(cx, obj, e.pos)) return errorResult();
   if (obj.rep === "str") return checkStringElement(cx, e, obj, index);
-  const elem = onlyArrayElem(obj.ty);
-  if (obj.rep !== "arr" || elem === undefined) {
-    const what = obj.rep === "arr" ? "a union of array types" : "type '" + typeToString(widen(obj.ty)) + "'";
-    report(cx, e.pos, "element access on " + what + " is not supported");
+  const found = obj.rep === "arr" ? readElement(obj.ty, indexName(cx, e.index)) : undefined;
+  if (found === undefined || typeof found === "string") {
+    report(
+      cx,
+      e.pos,
+      found ?? "element access on type '" + typeToString(widen(obj.ty)) + "' is not supported",
+    );
     return errorResult();
   }
   if (!isNumberType(index.ty)) {
@@ -484,12 +489,13 @@ export function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env): Check
     return errorResult();
   }
   const ref = narrowRef(cx, e, env);
-  const ty = ref === undefined ? union(elem, UNDEFINED) : refType(env, ref);
+  const own = found.partial ? union(found.ty, UNDEFINED) : found.ty;
+  const ty = ref === undefined ? own : refType(env, ref);
   if (ty.length === 0) {
     report(cx, e.pos, neverMessage("the element"));
     return errorResult();
   }
-  const elemRep = elemRepOfType(elem);
+  const elemRep = found.rep;
   if (acceptsUndefined(ty)) {
     const read: TExpr = { k: "index", elem: elemRep, arr: obj.e, index: index.e, checked: false };
     const rep = repOfType(ty);

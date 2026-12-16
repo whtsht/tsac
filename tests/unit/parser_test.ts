@@ -18,6 +18,7 @@ function tyParams(ps: TypeParam[]): string {
 function ty(t: TypeNode): string {
   if (t.kind === "TPrim") return t.name;
   if (t.kind === "TArray") return ty(t.elem) + "[]";
+  if (t.kind === "TTuple") return "[" + t.elems.map(ty).join(",") + "]";
   if (t.kind === "TRef") return (t.qualifier ? t.qualifier + "." : "") + t.name + tyArgs(t.args);
   if (t.kind === "TObject") return "{" + t.props.map((p) => p.name + ":" + ty(p.type)).join(" ") + "}";
   if (t.kind === "TStr") return JSON.stringify(t.value);
@@ -281,6 +282,7 @@ Deno.test("statements", () => {
   );
   assertEquals(p('throw new Error("e");'), '(throw (new Error "e"))');
   assertEquals(p("let x: T | null = null;"), "(let x:(T|null) null)");
+  assertEquals(p("let t: [number, [string, T][]][] | [];"), "(let t:([number,[string,T][]][]|[]) _)");
   assertEquals(
     p("try { a; } catch (e: unknown) { b; } try {} catch {} finally { c; } try {} finally {}"),
     "(try {a} (catch e {b}))\n(try {} (catch {}) (finally {c}))\n(try {} (finally {}))",

@@ -19,6 +19,7 @@ import {
   setOf,
   STRING,
   strLit,
+  tupleOf,
   Type,
   TypeAlias,
   typeEquals,
@@ -502,7 +503,12 @@ function substMember(cx: Cx, m: Member, map: Map<number, Type>, pos: number): Ty
     const r = map.get(m.param.id);
     return r === undefined ? [m] : r;
   }
-  if (m.k === "arr") return [{ k: "arr", elem: substType(cx, m.elem, map, pos) }];
+  if (m.k === "arr") {
+    if (m.tuple === undefined) return arrayOf(substType(cx, m.elem, map, pos));
+    const elems: Type[] = [];
+    for (const e of m.tuple) elems.push(substType(cx, e, map, pos));
+    return tupleOf(elems);
+  }
   if (m.k === "map") {
     return [{
       k: "map",
@@ -559,9 +565,13 @@ export function typeKey(t: Type): string {
   for (const m of t) {
     if (m.k === "param") parts.push("P" + m.param.id);
     else if (m.k === "obj") parts.push("O" + m.obj.id);
-    else if (m.k === "arr") parts.push("A(" + typeKey(m.elem) + ")");
-    else if (m.k === "map") parts.push((m.set ? "S(" : "M(") + typeKey(m.key) + "," + typeKey(m.value) + ")");
-    else if (m.k === "fn") {
+    else if (m.k === "arr") {
+      const elems: string[] = [];
+      for (const e of m.tuple ?? []) elems.push(typeKey(e));
+      parts.push(m.tuple === undefined ? "A(" + typeKey(m.elem) + ")" : "T(" + elems.join(",") + ")");
+    } else if (m.k === "map") {
+      parts.push((m.set ? "S(" : "M(") + typeKey(m.key) + "," + typeKey(m.value) + ")");
+    } else if (m.k === "fn") {
       const ps: string[] = [];
       for (const p of m.params) ps.push((p.optional ? "?" : "") + typeKey(p.type));
       parts.push(
@@ -762,6 +772,13 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
     const elem = resolveTypeNode(cx, t.elem);
     cx.arrayDepth -= 1;
     return arrayOf(elem);
+  }
+  if (t.kind === "TTuple") {
+    cx.arrayDepth += 1;
+    const elems: Type[] = [];
+    for (const e of t.elems) elems.push(resolveTypeNode(cx, e));
+    cx.arrayDepth -= 1;
+    return tupleOf(elems);
   }
   if (t.kind === "TMap") {
     const key = resolveTypeNode(cx, t.key);

@@ -251,6 +251,7 @@ function parsePrimaryType(st: ParseState): TypeNode {
     return inner;
   }
   if (t.kind === "punct" && t.text === "{") return parseObjectType(st);
+  if (t.kind === "punct" && t.text === "[") return parseTupleType(st);
   if (t.kind === "str") {
     st.i += 1;
     return { kind: "TStr", value: t.value, pos: t.pos };
@@ -303,6 +304,18 @@ function parsePrimaryType(st: ParseState): TypeNode {
   }
   err(st, t.pos, "unsupported type: " + describe(t));
   return { kind: "TPrim", name: "unknown", pos: t.pos };
+}
+
+function parseTupleType(st: ParseState): TypeNode {
+  const pos = cur(st).pos;
+  st.i += 1;
+  const elems: TypeNode[] = [];
+  while (!st.failed && !isPunct(st, "]")) {
+    elems.push(parseType(st));
+    if (!isPunct(st, "]")) expectPunct(st, ",");
+  }
+  expectPunct(st, "]");
+  return { kind: "TTuple", elems: elems, pos: pos };
 }
 
 function parseTypeArgs(st: ParseState): TypeNode[] {

@@ -322,7 +322,15 @@ function inferFrom(
   }
   for (const x of pt) {
     for (const y of at) {
-      if (x.k === "arr" && y.k === "arr" && !inferFrom(cx, x.elem, y.elem, names, map, pos)) return false;
+      if (x.k === "arr" && y.k === "arr") {
+        const xs = x.tuple !== undefined && y.tuple?.length === x.tuple.length ? x.tuple : [x.elem];
+        const ys = x.tuple !== undefined && y.tuple?.length === x.tuple.length ? y.tuple : [y.elem];
+        for (let i = 0; i < xs.length; i++) {
+          const p = xs[i];
+          const q = ys[i];
+          if (p !== undefined && q !== undefined && !inferFrom(cx, p, q, names, map, pos)) return false;
+        }
+      }
       if (x.k === "fn" && y.k === "fn" && x.params.length === y.params.length) {
         for (let i = 0; i < x.params.length; i++) {
           const p = x.params[i];

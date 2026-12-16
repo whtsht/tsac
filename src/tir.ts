@@ -123,14 +123,16 @@ export type TExpr =
   | { k: "strlen"; e: TExpr }
   | { k: "strfn"; fn: StrFn; args: TExpr[] }
   | { k: "symfn"; fn: SymFn; args: TExpr[] }
-  // tuple: the literal is a tuple whose elements have different types, which the run-time check of 'as' does
-  // not accept as an array.
+  // tuple: the literal is a tuple whose elements have different types or that is readonly, which the run-time
+  // check of 'as' does not accept as an array.
   | { k: "arrlit"; elem: Rep; elemType: string; tuple: boolean; elems: TExpr[] }
   | { k: "newarr"; elem: Rep; len: TExpr; elemType: string }
   | { k: "arrlen"; e: TExpr }
   | { k: "index"; elem: Rep; arr: TExpr; index: TExpr; checked: boolean }
   | { k: "push"; elem: Rep; arr: TExpr; value: TExpr }
   | { k: "arrfn"; fn: ArrFn; elem: Rep; args: TExpr[] }
+  // A new array that holds copies of elements of args[0], tagged with its own element type elemType.
+  | { k: "arrcopy"; fn: "concat" | "slice"; elemType: string; args: TExpr[] }
   | { k: "objlit"; layout: Layout; inits: { field: number; value: TExpr }[]; stack: boolean }
   | { k: "new"; layout: Layout; init: FuncSym | undefined; args: TExpr[]; stack: boolean }
   | { k: "prop"; obj: TExpr; layout: Layout | undefined; name: string; rep: Rep }
@@ -196,7 +198,7 @@ export function symFnRep(fn: SymFn): Rep {
   return fn === "description" ? "nstr" : "sym";
 }
 
-export type ArrFn = "includes" | "pop" | "concat" | "slice" | "fill" | "fillholes" | "pushall";
+export type ArrFn = "includes" | "pop" | "fill" | "fillholes" | "pushall";
 
 export type MapFn =
   | "new"
@@ -429,6 +431,8 @@ export function repOf(e: TExpr): Rep {
         : e.fn === "pushall"
         ? "f64"
         : "arr";
+    case "arrcopy":
+      return "arr";
     case "var":
       return repOfType(e.sym.declared);
     case "assign":
@@ -526,8 +530,9 @@ export function hasSideEffect(e: TExpr): boolean {
     case "mapfn":
       return e.fn === "set" || e.fn === "delete" || anySideEffect(e.args);
     case "arrfn":
-      return e.fn === "pop" || e.fn === "pushall" || e.fn === "concat" || e.fn === "fill" ||
-        anySideEffect(e.args);
+      return e.fn === "pop" || e.fn === "pushall" || e.fn === "fill" || anySideEffect(e.args);
+    case "arrcopy":
+      return e.fn === "concat" || anySideEffect(e.args);
     case "index":
       return hasSideEffect(e.arr) || hasSideEffect(e.index);
     case "math":

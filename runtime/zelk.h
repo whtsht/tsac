@@ -52,8 +52,9 @@ typedef struct TsArray {
   uint32_t cap;
   uint32_t elem_size;
   bool has_pointers;
-  // Whether the array is a tuple whose elements have different types, which no array type accepts in an 'as'
-  // check (a write through the array could break the type of a position). A copy of a tuple is an array.
+  // Whether the array is a tuple whose elements have different types or that is readonly, which no array type
+  // accepts in an 'as' check (a write through the array could break the type of a position or change a
+  // readonly tuple). A copy of a tuple is an array.
   bool tuple;
   void *data;
   const char *elem_type;
@@ -255,8 +256,9 @@ double zelk_arr_push_all(TsArray *a, TsArray *b);
 bool zelk_arr_includes_f64(TsArray *a, double v);
 bool zelk_arr_includes_str(TsArray *a, TsString *v);
 int64_t zelk_arr_pop(TsArray *a);
-TsArray *zelk_arr_concat(TsArray *a, TsArray *b);
-TsArray *zelk_arr_slice(TsArray *a, double start, double end);
+// The new array's elem_type is the element type of its static type, not the one of a.
+TsArray *zelk_arr_concat(TsArray *a, TsArray *b, const char *elem_type);
+TsArray *zelk_arr_slice(TsArray *a, double start, double end, const char *elem_type);
 static inline int64_t zelk_arr_index(TsArray *a, double i) {
   if (!(i >= 0 && i < (double)a->len)) return -1;
   uint32_t k = (uint32_t)i;

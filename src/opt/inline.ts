@@ -318,6 +318,8 @@ function mapExpr(c: Copy, e: TExpr): TExpr {
     }
     case "arrfn":
       return { k: "arrfn", fn: e.fn, elem: e.elem, args: mapExprs(c, e.args) };
+    case "arrcopy":
+      return { k: "arrcopy", fn: e.fn, elemType: e.elemType, args: mapExprs(c, e.args) };
     case "objlit": {
       const inits: { field: number; value: TExpr }[] = [];
       for (const x of e.inits) inits.push({ field: x.field, value: mapExpr(c, x.value) });

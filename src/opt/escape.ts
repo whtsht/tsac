@@ -342,6 +342,7 @@ function flow(f: Frame, e: TExpr, dst: string): void {
     case "strfn":
     case "symfn":
     case "arrfn":
+    case "arrcopy":
     case "mapfn":
     case "math":
     case "log":

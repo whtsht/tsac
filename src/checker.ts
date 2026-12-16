@@ -32,7 +32,6 @@ import {
   checkConstraints,
   declareTypeParams,
   registerTypes,
-  rejectGenerics,
   resolveTypes,
   typeParamScope,
 } from "./checker/resolve.ts";
@@ -354,6 +353,8 @@ function checkProgram(
     classes: new Map(),
     ctor: undefined,
     typeParams: new Map(),
+    alias: undefined,
+    aliasLiterals: new Map(),
     genericClasses: new Map(),
     closures: [],
     arrows: 0,
@@ -372,7 +373,6 @@ function checkProgram(
     if (m === undefined || scope === undefined) continue;
     enter(cx, scope);
     registerTypes(cx, m.prog.body);
-    rejectGenerics(cx, m.prog.body);
   }
   collectExports(cx, modules, scopes);
   for (const i of order) importNames(cx, modules, scopes, i);

@@ -25,12 +25,13 @@ import {
   TypeAlias,
   typeEquals,
   TypeParamInfo,
+  typeToShortString,
   typeToString,
   UNDEFINED,
   union,
   UNKNOWN,
 } from "../types.ts";
-import { Cx, NEVER, PendingObj, report, TypeEntry } from "./context.ts";
+import { AliasScope, Cx, NEVER, PendingObj, report, TypeEntry } from "./context.ts";
 import { classSymOf, findMethod } from "./class.ts";
 
 const BUILTIN_TYPE_NAMES: string[] = [
@@ -84,6 +85,8 @@ export function registerTypes(cx: Cx, stmts: Stmt[]): void {
       type: undefined,
       params: [],
       instances: new Map(),
+      aliasInstances: new Map(),
+      literals: new Map(),
       resolving: false,
       depth: 0,
     });
@@ -91,8 +94,21 @@ export function registerTypes(cx: Cx, stmts: Stmt[]): void {
 }
 
 export function declareTypeParams(cx: Cx, ps: TypeParam[], outer: Map<string, Type>): TypeParamInfo[] {
+  const own = newTypeParams(cx, ps, outer);
+  resolveTypeParamBounds(cx, own, outer);
   const out: TypeParamInfo[] = [];
-  const nodes: TypeParam[] = [];
+  for (const p of own) out.push(p.info);
+  return out;
+}
+
+// The type parameters without their constraints and defaults, which resolveTypeParamBounds
+// resolves. A type declaration resolves them after its own type, so that they can refer to it.
+function newTypeParams(
+  cx: Cx,
+  ps: TypeParam[],
+  outer: Map<string, Type>,
+): { info: TypeParamInfo; node: TypeParam }[] {
+  const out: { info: TypeParamInfo; node: TypeParam }[] = [];
   const own = new Map<string, boolean>();
   const scope = new Map<string, Type>();
   for (const [name, t] of outer) scope.set(name, t);
@@ -104,23 +120,31 @@ export function declareTypeParams(cx: Cx, ps: TypeParam[], outer: Map<string, Ty
     own.set(p.name, true);
     const info: TypeParamInfo = { name: p.name, id: cx.nextId, constraint: undefined, default: undefined };
     cx.nextId += 1;
-    out.push(info);
-    nodes.push(p);
+    out.push({ info: info, node: p });
     scope.set(p.name, [{ k: "param", param: info }]);
   }
   cx.typeParams = scope;
-  for (let i = 0; i < out.length; i++) {
-    const info = out[i];
-    const node = nodes[i];
-    if (info === undefined || node === undefined) continue;
-    const c = node.constraint;
-    if (c !== undefined) info.constraint = resolveType(cx, c);
+  return out;
+}
+
+function resolveTypeParamBounds(
+  cx: Cx,
+  own: { info: TypeParamInfo; node: TypeParam }[],
+  outer: Map<string, Type>,
+): void {
+  const scope = new Map<string, Type>(outer);
+  for (const p of own) scope.set(p.info.name, [{ k: "param", param: p.info }]);
+  cx.typeParams = scope;
+  for (const p of own) {
+    const c = p.node.constraint;
+    if (c !== undefined) p.info.constraint = resolveType(cx, c);
   }
   let optional = false;
-  for (let i = 0; i < out.length; i++) {
-    const info = out[i];
-    const node = nodes[i];
-    if (info === undefined || node === undefined) continue;
+  for (let i = 0; i < own.length; i++) {
+    const p = own[i];
+    if (p === undefined) continue;
+    const info = p.info;
+    const node = p.node;
     const d = node.default;
     if (d === undefined) {
       if (optional) report(cx, node.pos, "Required type parameters may not follow optional type parameters.");
@@ -130,8 +154,8 @@ export function declareTypeParams(cx: Cx, ps: TypeParam[], outer: Map<string, Ty
     // A default can refer to the type parameters declared before it only.
     const visible = new Map<string, Type>(outer);
     for (let j = 0; j < i; j++) {
-      const q = out[j];
-      if (q !== undefined) visible.set(q.name, [{ k: "param", param: q }]);
+      const q = own[j];
+      if (q !== undefined) visible.set(q.info.name, [{ k: "param", param: q.info }]);
     }
     cx.typeParams = visible;
     info.default = resolveType(cx, d);
@@ -140,21 +164,12 @@ export function declareTypeParams(cx: Cx, ps: TypeParam[], outer: Map<string, Ty
     }
   }
   cx.typeParams = scope;
-  return out;
 }
 
 export function typeParamScope(ps: TypeParamInfo[]): Map<string, Type> {
   const scope = new Map<string, Type>();
   for (const p of ps) scope.set(p.name, [{ k: "param", param: p }]);
   return scope;
-}
-
-export function rejectGenerics(cx: Cx, stmts: Stmt[]): void {
-  for (const s of stmts) {
-    if (s.kind !== "TypeDecl" || s.type.kind === "TObject") continue;
-    const p = s.typeParams[0];
-    if (p !== undefined) report(cx, p.pos, "generics are not supported yet");
-  }
 }
 
 function classTypeDecl(c: ClassDecl): TypeDecl {
@@ -182,13 +197,16 @@ export function resolveTypes(cx: Cx): void {
 function resolveEntry(cx: Cx, entry: TypeEntry): void {
   const saved = cx.mod;
   const savedParams = cx.typeParams;
+  const savedAlias = cx.alias;
   cx.mod = entry.mod;
   cx.typeParams = new Map();
+  cx.alias = undefined;
+  const own = newTypeParams(cx, entry.decl.typeParams, new Map());
+  for (const p of own) entry.params.push(p.info);
   const node = entry.decl.type;
   if (node.kind === "TObject") {
     let name = entry.decl.name;
-    if (entry.decl.typeParams.length > 0) {
-      entry.params = declareTypeParams(cx, entry.decl.typeParams, new Map());
+    if (entry.params.length > 0) {
       const names: string[] = [];
       for (const p of entry.params) names.push(p.name);
       name += "<" + names.join(", ") + ">";
@@ -200,25 +218,35 @@ function resolveEntry(cx: Cx, entry: TypeEntry): void {
       for (const p of entry.params) obj.typeArgs.push([{ k: "param", param: p }]);
     }
     if (entry.base !== undefined) obj.base = resolveBase(cx, obj, entry.base);
+    resolveTypeParamBounds(cx, own, new Map());
     cx.mod = saved;
     cx.typeParams = savedParams;
+    cx.alias = savedAlias;
     return;
   }
+  const args: Type[] = [];
+  for (const p of entry.params) args.push([{ k: "param", param: p }]);
+  cx.alias = args.length === 0 ? undefined : { entry: entry, args: args, params: cx.typeParams };
   entry.resolving = true;
   entry.depth = cx.arrayDepth;
   cx.aliasDepth += 1;
   const t = resolveTypeNode(cx, node);
   cx.aliasDepth -= 1;
   entry.resolving = false;
+  cx.alias = undefined;
   if (entry.type === undefined) {
     entry.type = t;
+    // As in tsc (getDeclaredTypeOfTypeAlias), the instance with the alias's own type parameters is the alias.
+    if (args.length > 0) entry.aliasInstances.set(argsKey(args), t);
     const alias: TypeAlias = { name: entry.decl.name, type: t };
     for (const m of t) {
       if (m.k === "obj" && m.obj.name === undefined) m.obj.aliases.push(alias);
     }
   }
+  resolveTypeParamBounds(cx, own, new Map());
   cx.mod = saved;
   cx.typeParams = savedParams;
+  cx.alias = savedAlias;
 }
 
 function resolveBase(
@@ -278,10 +306,18 @@ function newObjType(
     params: cx.typeParams,
     bases: bases,
     baseObjs: [],
+    dry: cx.dry !== 0,
+    alias: undefined,
   };
-  if (name === undefined && cx.aliasDepth === 0) resolveProps(cx, p);
-  else cx.pending.push(p);
+  resolveOrDefer(cx, p);
   return obj;
+}
+
+// The properties of an object literal type are resolved at once, except in the body of a type alias, which
+// can refer to the alias, and those of a named type, which can refer to itself.
+function resolveOrDefer(cx: Cx, p: PendingObj): void {
+  if (p.obj.name === undefined && cx.aliasDepth === 0) resolveProps(cx, p);
+  else cx.pending.push(p);
 }
 
 function typeArgsApplied(
@@ -297,7 +333,11 @@ function typeArgsApplied(
     if (args !== undefined) report(cx, pos, "Type '" + name + "' is not generic.");
     return t;
   }
-  if (own === undefined || own.k !== "obj") return t;
+  const isAlias = entry.decl.type.kind !== "TObject";
+  if (!isAlias && (own === undefined || own.k !== "obj")) return t;
+  // As in tsc, the message names an interface or a class with its type parameters and an alias without.
+  let shown = name;
+  if (!isAlias && own !== undefined && own.k === "obj" && own.obj.name !== undefined) shown = own.obj.name;
   let required = 0;
   for (const p of entry.params) {
     if (p.default === undefined) required += 1;
@@ -305,7 +345,7 @@ function typeArgsApplied(
   const given = args === undefined ? 0 : args.length;
   if ((args === undefined && required > 0) || given > entry.params.length || given < required) {
     const count = required === entry.params.length ? "" + required : required + " and " + entry.params.length;
-    report(cx, pos, "Generic type '" + own.obj.name + "' requires " + count + " type argument(s).");
+    report(cx, pos, "Generic type '" + shown + "' requires " + count + " type argument(s).");
     return t;
   }
   const types: Type[] = [];
@@ -327,7 +367,152 @@ function typeArgsApplied(
     bound.set(p.id, filled);
     types.push(filled);
   }
+  if (isAlias) {
+    // Every use checks the constraints, as in tsc, except a use inside another instance's body: the
+    // declaration of that body has been checked with its own type parameters.
+    for (const p of entry.params) {
+      const c = p.constraint;
+      const a = bound.get(p.id);
+      if (cx.dry === 0 && c !== undefined && a !== undefined) {
+        cx.constraints.push({ arg: a, constraint: substType(cx, c, bound, pos), pos: pos });
+      }
+    }
+    return aliasInstance(cx, entry, types, pos);
+  }
+  if (own === undefined || own.k !== "obj") return t;
   return classInstanceType(cx, entry, own.obj, types, pos);
+}
+
+// An instance of a generic type alias, made once for each list of arguments as tsc does
+// (getTypeAliasInstantiation): its body resolved again with the type parameters bound to the arguments, in
+// which each type literal is the literal's instance for these arguments (literalInstance). The
+// declaration's own resolution has reported the body's errors already, including a reference to the alias
+// that does not go through an object type, which reaches this function again while the alias is resolving.
+function aliasInstance(cx: Cx, entry: TypeEntry, args: Type[], pos: number): Type {
+  if (entry.resolving) return NUMBER;
+  let depth = 0;
+  for (const a of args) depth = Math.max(depth, typeDepth(cx, a, new Map()));
+  if (depth > MAX_INSTANCE_DEPTH) {
+    report(cx, pos, "Type instantiation is excessively deep and possibly infinite.");
+    return NEVER;
+  }
+  const key = argsKey(args);
+  const known = entry.aliasInstances.get(key);
+  if (known !== undefined) return known;
+  const saved = cx.mod;
+  const savedParams = cx.typeParams;
+  const savedAlias = cx.alias;
+  const scope = aliasScope(entry, args);
+  cx.mod = entry.mod;
+  cx.typeParams = scope.params;
+  cx.alias = scope;
+  cx.dry += 1;
+  entry.resolving = true;
+  cx.aliasDepth += 1;
+  const out = resolveTypeNode(cx, entry.decl.type);
+  cx.aliasDepth -= 1;
+  entry.resolving = false;
+  cx.dry -= 1;
+  cx.mod = saved;
+  cx.typeParams = savedParams;
+  cx.alias = savedAlias;
+  // As tsc prints an alias instance by its alias name and arguments, so that the name of a type that
+  // contains it grows with its nesting depth only.
+  const names: string[] = [];
+  for (const a of args) names.push(typeToShortString(a));
+  const alias: TypeAlias = { name: entry.decl.name + "<" + names.join(", ") + ">", type: out };
+  for (const m of out) {
+    if (m.k === "obj" && m.obj.name === undefined && m.obj.aliases.length === 0) m.obj.aliases.push(alias);
+  }
+  entry.aliasInstances.set(key, out);
+  return out;
+}
+
+function aliasScope(entry: TypeEntry, args: Type[]): AliasScope {
+  const params = new Map<string, Type>();
+  for (let i = 0; i < entry.params.length; i++) {
+    const p = entry.params[i];
+    const a = args[i];
+    if (p !== undefined && a !== undefined) params.set(p.name, a);
+  }
+  return { entry: entry, args: args, params: params };
+}
+
+function argsKey(args: Type[]): string {
+  const keys: string[] = [];
+  for (const a of args) keys.push(typeKey(a));
+  return keys.join(",");
+}
+
+// The instance of a type literal in the body of a generic type alias. As tsc instantiates an anonymous
+// object type (getObjectTypeInstantiation), it is identified by the literal and the arguments of the type
+// parameters that the literal mentions, and made once, before its properties: a literal that mentions none
+// of them is one type in every instance of the alias, and a cycle through the alias is a cycle of instances.
+function literalInstance(cx: Cx, scope: AliasScope, node: TypeNode & { kind: "TObject" }): ObjType {
+  const entry = scope.entry;
+  const keys: string[] = ["" + node.pos];
+  for (let i = 0; i < entry.params.length; i++) {
+    const p = entry.params[i];
+    const a = scope.args[i];
+    if (p !== undefined && a !== undefined && mentions(node, p.name)) keys.push(typeKey(a));
+  }
+  const key = keys.join(",");
+  const known = entry.literals.get(key);
+  if (known !== undefined) return known;
+  const obj: ObjType = {
+    id: cx.nextObjId,
+    name: undefined,
+    props: [],
+    ready: false,
+    aliases: [],
+    nominal: false,
+    base: undefined,
+    typeArgs: [],
+    generic: undefined,
+  };
+  cx.nextObjId += 1;
+  entry.literals.set(key, obj);
+  cx.aliasLiterals.set(obj.id, { scope: scope, node: node });
+  resolveOrDefer(cx, {
+    obj: obj,
+    node: node,
+    mod: entry.mod,
+    params: scope.params,
+    bases: [],
+    baseObjs: [],
+    dry: cx.dry !== 0,
+    alias: scope,
+  });
+  return obj;
+}
+
+// Whether the type node refers to the type parameter name. tsc decides from the syntax in the same way
+// (isTypeParameterPossiblyReferenced), so a reference through another alias counts.
+function mentions(n: TypeNode, name: string): boolean {
+  if (n.kind === "TRef") {
+    if (n.qualifier === undefined && n.name === name) return true;
+    for (const a of n.args ?? []) {
+      if (mentions(a, name)) return true;
+    }
+    return false;
+  }
+  if (n.kind === "TArray") return mentions(n.elem, name);
+  if (n.kind === "TMap") return mentions(n.key, name) || mentions(n.value, name);
+  if (n.kind === "TIntersect") return mentions(n.left, name) || mentions(n.right, name);
+  let parts: TypeNode[] = [];
+  if (n.kind === "TTuple") parts = n.elems;
+  if (n.kind === "TUnion") parts = n.types;
+  if (n.kind === "TObject") {
+    for (const p of n.props) parts.push(p.type);
+  }
+  if (n.kind === "TFunc") {
+    for (const p of n.params) parts.push(p.type);
+    parts.push(n.ret);
+  }
+  for (const p of parts) {
+    if (mentions(p, name)) return true;
+  }
+  return false;
 }
 
 function classInstanceType(cx: Cx, entry: TypeEntry, own: ObjType, args: Type[], pos: number): Type {
@@ -341,7 +526,7 @@ function classInstanceType(cx: Cx, entry: TypeEntry, own: ObjType, args: Type[],
   }
   if (isOwn) return [{ k: "obj", obj: own }];
   let depth = 0;
-  for (const a of args) depth = Math.max(depth, typeDepth(a));
+  for (const a of args) depth = Math.max(depth, typeDepth(cx, a, new Map()));
   if (depth > MAX_INSTANCE_DEPTH) {
     report(cx, pos, "Type instantiation is excessively deep and possibly infinite.");
     return NEVER;
@@ -364,7 +549,7 @@ function classInstanceType(cx: Cx, entry: TypeEntry, own: ObjType, args: Type[],
     }
   }
   const names: string[] = [];
-  for (const a of args) names.push(typeToString(a));
+  for (const a of args) names.push(typeToShortString(a));
   const obj: ObjType = {
     id: cx.nextObjId,
     name: entry.decl.name + "<" + names.join(", ") + ">",
@@ -393,12 +578,16 @@ function classInstanceType(cx: Cx, entry: TypeEntry, own: ObjType, args: Type[],
       params: bindings,
       bases: entry.decl.extends,
       baseObjs: [],
+      dry: false,
+      alias: undefined,
     });
   }
   const saved = cx.mod;
   const savedParams = cx.typeParams;
+  const savedAlias = cx.alias;
   cx.mod = entry.mod;
   cx.typeParams = bindings;
+  cx.alias = undefined;
   for (let i = 0; i < entry.decl.typeParams.length; i++) {
     const tp = entry.decl.typeParams[i];
     const a = args[i];
@@ -409,6 +598,7 @@ function classInstanceType(cx: Cx, entry: TypeEntry, own: ObjType, args: Type[],
   if (entry.base !== undefined) obj.base = resolveBase(cx, obj, entry.base);
   cx.mod = saved;
   cx.typeParams = savedParams;
+  cx.alias = savedAlias;
   return [{ k: "obj", obj: obj }];
 }
 
@@ -464,17 +654,45 @@ function hasMembers(cx: Cx, o: ObjType, shape: ObjType): boolean {
 
 const MAX_INSTANCE_DEPTH = 20;
 
-function typeDepth(t: Type): number {
+// The nesting depth of a type argument. A named instance adds the depth of its type arguments. A type
+// literal of an alias instance adds the depth of the instance's arguments that it mentions, its
+// aliasTypeArguments in tsc, because its properties are still unresolved while the alias is applied to
+// its own instance, as in `type A<T> = { p: A<A<T>> } | null`. Any other anonymous object type adds the
+// depth of its properties. seen holds the depth of each anonymous object type visited by id, 0 while
+// visiting.
+function typeDepth(cx: Cx, t: Type, seen: Map<number, number>): number {
   let d = 0;
   for (const m of t) {
-    if (m.k === "arr") d = Math.max(d, 1 + typeDepth(m.elem));
-    if (m.k === "map") d = Math.max(d, 1 + typeDepth(m.key), 1 + typeDepth(m.value));
+    if (m.k === "arr") d = Math.max(d, 1 + typeDepth(cx, m.elem, seen));
+    if (m.k === "map") d = Math.max(d, 1 + typeDepth(cx, m.key, seen), 1 + typeDepth(cx, m.value, seen));
     if (m.k === "fn") {
-      for (const p of m.params) d = Math.max(d, 1 + typeDepth(p.type));
-      if (m.ret !== undefined) d = Math.max(d, 1 + typeDepth(m.ret));
+      for (const p of m.params) d = Math.max(d, 1 + typeDepth(cx, p.type, seen));
+      if (m.ret !== undefined) d = Math.max(d, 1 + typeDepth(cx, m.ret, seen));
     }
     if (m.k === "obj") {
-      for (const a of m.obj.typeArgs) d = Math.max(d, 1 + typeDepth(a));
+      for (const a of m.obj.typeArgs) d = Math.max(d, 1 + typeDepth(cx, a, seen));
+      if (m.obj.name === undefined) {
+        let own = seen.get(m.obj.id);
+        if (own === undefined) {
+          seen.set(m.obj.id, 0);
+          own = 0;
+          const lit = cx.aliasLiterals.get(m.obj.id);
+          if (lit === undefined) {
+            for (const p of m.obj.props) own = Math.max(own, 1 + typeDepth(cx, p.type, seen));
+          } else {
+            const params = lit.scope.entry.params;
+            for (let i = 0; i < params.length; i++) {
+              const p = params[i];
+              const a = lit.scope.args[i];
+              if (p !== undefined && a !== undefined && mentions(lit.node, p.name)) {
+                own = Math.max(own, 1 + typeDepth(cx, a, seen));
+              }
+            }
+          }
+          seen.set(m.obj.id, own);
+        }
+        d = Math.max(d, own);
+      }
     }
   }
   return d;
@@ -538,9 +756,22 @@ function substMember(cx: Cx, m: Member, map: Map<number, Type>, pos: number): Ty
     for (const a of m.obj.typeArgs) args.push(substType(cx, a, map, pos));
     return classInstanceType(cx, entry, own, args, pos);
   }
-  // An object literal type is instantiated by instantiating its properties, as tsc instantiates an anonymous
-  // object type (getObjectTypeInstantiation). Only a type literal in a generic signature mentions a type
-  // parameter; a cycle of object literal types goes through a top-level alias, which mentions none.
+  // A type literal of an alias body is instantiated through the alias instance with the substituted
+  // arguments, so that it is the literal of that instance, and the instance exists with its name.
+  const lit = m.k === "obj" ? cx.aliasLiterals.get(m.obj.id) : undefined;
+  if (lit !== undefined) {
+    const args: Type[] = [];
+    for (const a of lit.scope.args) args.push(substType(cx, a, map, pos));
+    aliasInstance(cx, lit.scope.entry, args, pos);
+    // The declaration has reported the errors of the literal's properties.
+    cx.dry += 1;
+    const obj = literalInstance(cx, aliasScope(lit.scope.entry, args), lit.node);
+    cx.dry -= 1;
+    return [{ k: "obj", obj: obj }];
+  }
+  // Any other object literal type is instantiated by instantiating its properties, as tsc instantiates an
+  // anonymous object type (getObjectTypeInstantiation). Only a type literal in a generic signature mentions a
+  // type parameter, and it is not part of a cycle: a cycle goes through a named type or an alias body.
   if (m.k === "obj" && isTypeLiteral(m.obj) && mentionsParam([m])) {
     const props: Prop[] = [];
     for (const p of m.obj.props) {
@@ -641,8 +872,11 @@ function resolvePending(cx: Cx): void {
 function resolveProps(cx: Cx, p: PendingObj): void {
   const saved = cx.mod;
   const savedParams = cx.typeParams;
+  const savedAlias = cx.alias;
   cx.mod = p.mod;
   cx.typeParams = p.params;
+  cx.alias = p.alias;
+  if (p.dry) cx.dry += 1;
   const names: string[] = [];
   for (const sig of p.node.props) {
     if (names.includes(sig.name)) {
@@ -675,8 +909,10 @@ function resolveProps(cx: Cx, p: PendingObj): void {
     );
   }
   p.obj.ready = true;
+  if (p.dry) cx.dry -= 1;
   cx.mod = saved;
   cx.typeParams = savedParams;
+  cx.alias = savedAlias;
 }
 
 function inheritProps(cx: Cx, p: PendingObj, done: Map<number, boolean>): void {
@@ -836,7 +1072,11 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
     }
     return mapOf(key, value);
   }
-  if (t.kind === "TObject") return [{ k: "obj", obj: newObjType(cx, undefined, t, false, []) }];
+  if (t.kind === "TObject") {
+    const a = cx.alias;
+    if (a !== undefined) return [{ k: "obj", obj: literalInstance(cx, a, t) }];
+    return [{ k: "obj", obj: newObjType(cx, undefined, t, false, []) }];
+  }
   if (t.kind === "TFunc") {
     cx.arrayDepth += 1;
     const params: FnParam[] = [];

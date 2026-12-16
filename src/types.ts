@@ -805,7 +805,27 @@ function coveringAlias(t: Type): TypeAlias | undefined {
   return best;
 }
 
+// The number of types that typeToShortString prints before it prints "..." instead. tsc truncates a long type
+// string in the same way (defaultMaximumTruncationLength). The name of an instance holds its type arguments,
+// and a type argument can double in size at each level of an instantiation.
+const SHORT_TYPE_LIMIT = 200;
+const shortBudget: number[] = [];
+
+export function typeToShortString(t: Type): string {
+  shortBudget.push(SHORT_TYPE_LIMIT);
+  const out = typeToString(t);
+  shortBudget.pop();
+  return out;
+}
+
 export function typeToString(t: Type): string {
+  const top = shortBudget.length - 1;
+  const budget = shortBudget[top];
+  if (budget !== undefined) {
+    if (budget === 0) return "...";
+    shortBudget.pop();
+    shortBudget.push(budget - 1);
+  }
   if (t.length === 0) return "never";
   if (hasMember(t, "unknown")) return "unknown";
   const aliases: string[] = [];

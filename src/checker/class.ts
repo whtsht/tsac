@@ -8,6 +8,7 @@ import {
   STRING,
   Type,
   typeEquals,
+  typeToShortString,
   typeToString,
   UNDEFINED,
   union,
@@ -376,7 +377,7 @@ export function instantiateFn(cx: Cx, fn: FuncSym, map: Map<number, Type>): Func
   cx.typeParams = savedParams;
   cx.fnInstances.set(key, inst);
   const names: string[] = [];
-  for (const a of args) names.push(typeToString(a));
+  for (const a of args) names.push(typeToShortString(a));
   cx.instanceBodies.push({
     fn: inst,
     params: src.params,
@@ -392,7 +393,7 @@ export function instantiateFn(cx: Cx, fn: FuncSym, map: Map<number, Type>): Func
 
 function instanceName(cx: Cx, prefix: string, args: Type[]): string {
   const names: string[] = [];
-  for (const a of args) names.push(typeToString(a));
+  for (const a of args) names.push(typeToShortString(a));
   const s = names.join(",");
   let name = prefix + "_";
   for (let i = 0; i < s.length; i++) {

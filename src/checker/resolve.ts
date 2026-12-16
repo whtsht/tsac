@@ -25,6 +25,7 @@ import {
   TypeAlias,
   typeEquals,
   TypeParamInfo,
+  typeToShortString,
   typeToString,
   UNDEFINED,
   union,
@@ -418,7 +419,7 @@ function aliasInstance(cx: Cx, entry: TypeEntry, args: Type[], pos: number): Typ
   // As tsc prints an alias instance by its alias name and arguments, so that the name of a type that
   // contains it grows with its nesting depth only.
   const names: string[] = [];
-  for (const a of args) names.push(typeToString(a));
+  for (const a of args) names.push(typeToShortString(a));
   const alias: TypeAlias = { name: entry.decl.name + "<" + names.join(", ") + ">", type: out };
   for (const m of out) {
     if (m.k === "obj" && m.obj.name === undefined && m.obj.aliases.length === 0) m.obj.aliases.push(alias);
@@ -548,7 +549,7 @@ function classInstanceType(cx: Cx, entry: TypeEntry, own: ObjType, args: Type[],
     }
   }
   const names: string[] = [];
-  for (const a of args) names.push(typeToString(a));
+  for (const a of args) names.push(typeToShortString(a));
   const obj: ObjType = {
     id: cx.nextObjId,
     name: entry.decl.name + "<" + names.join(", ") + ">",

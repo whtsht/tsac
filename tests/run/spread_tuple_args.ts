@@ -46,3 +46,4 @@ console.log(show(nums));
 const both: number[] = [1, 2];
 both.push(9, ...both);
 console.log(show(both));
+console.log(nums.push(), nums.length);

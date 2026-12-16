@@ -1308,10 +1308,9 @@ function checkMethodCall(
   }
   if (elem !== undefined && callee.name === "push") {
     // `a.push(x, ...b)` is `a.push(...[x, ...b])`: every argument is evaluated before an element is appended.
-    const a: Expr | undefined = e.args.length > 1
-      ? { kind: "Spread", expr: { kind: "ArrayLit", elems: e.args, pos: e.pos }, pos: e.pos }
-      : onlyArg(cx, e, "push");
-    if (a === undefined) return errorResult();
+    const one = e.args.length === 1 ? e.args[0] : undefined;
+    const a: Expr = one ??
+      { kind: "Spread", expr: { kind: "ArrayLit", elems: e.args, pos: e.pos }, pos: e.pos };
     if (a.kind === "Spread") return checkPushSpread(cx, a, obj, elem, env);
     const value = elemArgTo(cx, a.pos, checkValue(cx, a, env, elem), elem);
     invalidateProperty(cx, env, "length");

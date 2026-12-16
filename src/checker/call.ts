@@ -302,10 +302,7 @@ function explicitTypeArgs(
   map: Map<number, Type>,
   pos: number,
 ): boolean {
-  let min = 0;
-  for (const tp of typeParams) {
-    if (tp.default === undefined) min += 1;
-  }
+  const min = minTypeArgs(typeParams);
   if (typeArgs.length < min || typeArgs.length > typeParams.length) {
     const expected = min === typeParams.length ? "" + min : min + "-" + typeParams.length;
     report(cx, pos, "Expected " + expected + " type arguments, but got " + typeArgs.length + ".");
@@ -317,6 +314,20 @@ function explicitTypeArgs(
     if (tp !== undefined && node !== undefined) map.set(tp.id, resolveType(cx, node));
   }
   return true;
+}
+
+function minTypeArgs(typeParams: TypeParamInfo[]): number {
+  let min = 0;
+  for (const tp of typeParams) {
+    if (tp.default === undefined) min += 1;
+  }
+  return min;
+}
+
+// tsc's hasCorrectTypeArgumentArity.
+function typeArgsFit(sig: FuncSym, typeArgs: TypeNode[] | undefined): boolean {
+  if (typeArgs === undefined) return true;
+  return minTypeArgs(sig.typeParams) <= typeArgs.length && typeArgs.length <= sig.typeParams.length;
 }
 
 function contextSensitive(e: Expr): boolean {
@@ -578,7 +589,10 @@ function checkOverloadCall(
   fn: FuncSym,
   env: Env,
 ): Checked {
-  const sig = chooseOverload(cx, fn.overloads, e.args, env);
+  if (e.typeArgs !== undefined && !overloadTypeArgsFit(cx, fn.overloads, e.typeArgs.length, e.pos)) {
+    return errorResult();
+  }
+  const sig = chooseOverload(cx, fn.overloads, e.args, e.typeArgs, env);
   if (sig === undefined) {
     report(cx, e.pos, "No overload matches this call.");
     return errorResult();
@@ -627,25 +641,48 @@ function checkOverloadCall(
   return checkCast(cx, call, ret, e.pos);
 }
 
-function chooseOverload(cx: Cx, sigs: FuncSym[], args: Expr[], env: Env): FuncSym | undefined {
+// tsc's getTypeArgumentArityError for overloads, without its message for a count between two signatures' counts:
+// reports the call when no signature takes count type arguments.
+function overloadTypeArgsFit(cx: Cx, sigs: FuncSym[], count: number, pos: number): boolean {
+  let below = -1;
+  let above = -1;
+  for (const sig of sigs) {
+    const min = minTypeArgs(sig.typeParams);
+    const max = sig.typeParams.length;
+    if (min <= count && count <= max) return true;
+    if (min > count && (above < 0 || min < above)) above = min;
+    if (max < count && max > below) below = max;
+  }
+  report(cx, pos, "Expected " + (below >= 0 ? below : above) + " type arguments, but got " + count + ".");
+  return false;
+}
+
+function chooseOverload(
+  cx: Cx,
+  sigs: FuncSym[],
+  args: Expr[],
+  typeArgs: TypeNode[] | undefined,
+  env: Env,
+): FuncSym | undefined {
   const fits: FuncSym[] = [];
   for (const sig of sigs) {
-    if (args.length + 1 >= sig.required && (sig.rest || args.length + 1 <= sig.params.length)) fits.push(sig);
+    const arity = args.length + 1 >= sig.required && (sig.rest || args.length + 1 <= sig.params.length);
+    if (arity && typeArgsFit(sig, typeArgs)) fits.push(sig);
   }
   if (fits.length <= 1) return fits[0];
   for (const sig of fits) {
     cx.dry += 1;
-    const ok = accepts(cx, sig, args, cloneEnv(env));
+    const ok = accepts(cx, sig, args, typeArgs, cloneEnv(env));
     cx.dry -= 1;
     if (ok) return sig;
   }
   return undefined;
 }
 
-function accepts(cx: Cx, sig: FuncSym, args: Expr[], env: Env): boolean {
+function accepts(cx: Cx, sig: FuncSym, args: Expr[], typeArgs: TypeNode[] | undefined, env: Env): boolean {
   const params = sig.params.slice(1);
   if (sig.typeParams.length > 0) {
-    return inferCall(cx, sig.typeParams, args, 0, env, params, sig.required - 1, sig.rest, undefined) !==
+    return inferCall(cx, sig.typeParams, args, 0, env, params, sig.required - 1, sig.rest, typeArgs) !==
       undefined;
   }
   const exprs = sig.rest ? packRest(cx, args, params.length, sig.required - 1, 0) : fixedArgs(cx, args);

@@ -30,6 +30,7 @@ export interface TypeParamInfo {
   name: string;
   id: number;
   constraint: Type | undefined;
+  default: Type | undefined;
 }
 
 export type Type = Member[];
@@ -42,7 +43,7 @@ export interface FnParam {
   optional: boolean;
 }
 
-interface Prop {
+export interface Prop {
   name: string;
   type: Type;
   method: boolean;

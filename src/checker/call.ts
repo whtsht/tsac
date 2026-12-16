@@ -222,7 +222,11 @@ export function inferCall(
     if (!inferFrom(cx, p.declared, c.ty, names, map, pos)) return undefined;
   }
   for (const tp of typeParams) {
-    const t = map.get(tp.id);
+    let t = map.get(tp.id);
+    if (t === undefined && tp.default !== undefined) {
+      t = substitute(cx, tp.default, map, pos);
+      map.set(tp.id, t);
+    }
     if (t === undefined) {
       report(
         cx,

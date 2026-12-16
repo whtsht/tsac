@@ -32,7 +32,7 @@ import {
   union,
 } from "../types.ts";
 import { writableVar } from "./access.ts";
-import { rejectUnknown } from "./call.ts";
+import { contextSensitive, rejectUnknown } from "./call.ts";
 import {
   arityOk,
   Binding,
@@ -406,6 +406,33 @@ function coalesceResult(l: Checked, r: Checked): Checked {
   return { e: { k: "coalesce", l: l.e, r: coerce(r, rep), rep: rep }, ty: ty, rep: rep };
 }
 
+// As tsc's getContextualTypeForBinaryOperand, the right operand of `||` or `??` without a contextual type of
+// its own is contextually typed by the type of the left operand, and the result is the union of both sides. An
+// expected type is a requirement in zelk, so the left type goes only to an operand that needs it to have a type.
+function rightContext(right: Expr, left: Type): Type | undefined {
+  return needsContext(right) ? left : undefined;
+}
+
+// tsc's isContextSensitive, which also holds for an empty array here, and a `new` whose type arguments can come
+// from the contextual type.
+function needsContext(e: Expr): boolean {
+  const u = unparen(e);
+  if (contextSensitive(u)) return true;
+  if (u.kind === "Cond") return needsContext(u.then) || needsContext(u.else);
+  if (u.kind === "New") return u.typeArgs === undefined;
+  if (u.kind === "ArrayLit") {
+    for (const x of u.elems) {
+      if (needsContext(x)) return true;
+    }
+  }
+  if (u.kind === "ObjectLit") {
+    for (const p of u.props) {
+      if (needsContext(p.value)) return true;
+    }
+  }
+  return false;
+}
+
 export function checkCoalesce(
   cx: Cx,
   e: Expr & { kind: "Binary" },
@@ -413,8 +440,7 @@ export function checkCoalesce(
   expected: Type | undefined,
 ): Checked {
   const p = coalesceLeft(cx, e, env);
-  const ctx = expected === undefined ? removeNullish(p.l.ty) : expected;
-  const r = checkValue(cx, e.right, p.nullish, ctx);
+  const r = checkValue(cx, e.right, p.nullish, expected ?? rightContext(e.right, removeNullish(p.l.ty)));
   assignEnv(env, joinEnvs([p.nonNull, p.nullish]));
   return coalesceResult(p.l, r);
 }
@@ -670,7 +696,7 @@ export function checkCond(cx: Cx, e: Expr, env: Env, expected?: Type): CondResul
   }
   if (e.kind === "Binary" && e.op === "||") {
     const a = checkCond(cx, e.left, env, expected);
-    const b = checkCond(cx, e.right, a.f, expected ?? narrowByTruthiness(a.ty, true));
+    const b = checkCond(cx, e.right, a.f, expected ?? rightContext(e.right, narrowByTruthiness(a.ty, true)));
     const ty = canBeFalsy(a.ty) ? union(narrowByTruthiness(a.ty, true), b.ty) : a.ty;
     const v = logicalValue("||", a, b, ty);
     return {

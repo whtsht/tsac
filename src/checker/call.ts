@@ -465,7 +465,7 @@ function typeArgsFit(sig: FuncSym, typeArgs: TypeNode[] | undefined): boolean {
   return minTypeArgs(sig.typeParams) <= typeArgs.length && typeArgs.length <= sig.typeParams.length;
 }
 
-function contextSensitive(e: Expr): boolean {
+export function contextSensitive(e: Expr): boolean {
   if (e.kind === "ArrayLit") return e.elems.length === 0;
   if (e.kind !== "Arrow") return false;
   for (const p of e.params) {

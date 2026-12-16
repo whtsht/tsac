@@ -51,7 +51,7 @@ import {
   setVar,
 } from "./env.ts";
 import { checkExpr, checkValue } from "./expr.ts";
-import { newVarSym, predeclare } from "./names.ts";
+import { lookup, newVarSym, predeclare } from "./names.ts";
 import { checkAssignable, resolveType } from "./resolve.ts";
 
 function withScope(cx: Cx): Scope {
@@ -119,6 +119,12 @@ function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
   }
   sym.declared = declared;
   markReady(cx, sym);
+  if (
+    s.decl === "const" && sym.isTopLevel && init0.kind === "Call" && init0.callee.kind === "Ident" &&
+    init0.callee.name === "Symbol" && lookup(cx, "Symbol") === undefined
+  ) {
+    cx.freshSymbols.add(sym.id);
+  }
   setVar(env, sym, assignmentReduced(declared, init.ty));
   out.push({ k: "decl", sym: sym, init: coerceTo(init, declared) });
   return env;

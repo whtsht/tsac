@@ -66,11 +66,19 @@ export function symbolVar(cx: Cx, name: string): VarSym | undefined {
   return b !== undefined && b.k === "var" && typeEquals(b.sym.declared, SYMBOL) ? b.sym : undefined;
 }
 
-// The name of the class member that `[name]` stands for, where sym is the variable of the name. tsc needs
-// the variable to be a constant (the type 'unique symbol'). The name is the text of the identifier, so zelk
-// rejects two symbols that share one.
+// The name of the class member that `[name]` stands for, where sym is the variable of the name. The name is
+// the text of the identifier, so zelk needs each such name to hold a symbol that no other name holds, and
+// rejects two symbols that share one name. tsc needs a constant (the type 'unique symbol').
 export function symbolMemberName(cx: Cx, sym: VarSym, pos: number): string {
-  if (!sym.isConst) report(cx, pos, "A computed property name must be a constant (got '" + sym.name + "').");
+  if (!cx.freshSymbols.has(sym.id)) {
+    report(
+      cx,
+      pos,
+      "A computed property name must be a constant declared at the top level as Symbol() or " +
+        "Symbol(description) (got '" + sym.name + "'); zelk names the property after the constant, so it " +
+        "cannot tell that two names hold one symbol.",
+    );
+  }
   const first = cx.symbols.get(sym.name);
   if (first !== undefined && first !== sym.declPos) {
     report(cx, pos, "two symbols named '" + sym.name + "' as property names are not supported");

@@ -1,4 +1,4 @@
-import { ArrowParam, ClassDecl, Expr, FuncDecl, StaticProp, Stmt, VarDecl } from "../ast.ts";
+import { ArrowParam, ClassDecl, Expr, ForOfBinding, FuncDecl, StaticProp, Stmt, VarDecl } from "../ast.ts";
 import { numberToString } from "../sys.ts";
 import { hasSideEffect, repOfType, TExpr, TStmt, VarSym } from "../tir.ts";
 import {
@@ -9,6 +9,7 @@ import {
   isLiteralTypeTsc,
   Narrowing,
   onlyMap,
+  onlyTuples,
   removeUndefined,
   SYMBOL,
   Type,
@@ -680,7 +681,46 @@ function loopVar(cx: Cx, scope: Scope, s: Stmt & { kind: "ForOf" }, name: string
   return sym;
 }
 
-function checkForOf(cx: Cx, s: Stmt & { kind: "ForOf" }, env: Env, out: TStmt[]): Env {
+// `for (const [a, b] of arr)` over an array of tuples declares a and b as `const t = element; const a = t[0]; const b =
+// t[1]`, as the lowering of a destructuring declaration does (lowerPattern). For a Map it is the entries loop.
+function arrayPairLoop(
+  s: Stmt & { kind: "ForOf" },
+  b: ForOfBinding & { kind: "Pair" },
+): Stmt & { kind: "ForOf" } {
+  const t = "0p" + b.keyPos;
+  const read = (name: string, pos: number, i: number): Stmt => ({
+    kind: "VarDecl",
+    decl: s.decl,
+    name: name,
+    type: undefined,
+    init: {
+      kind: "Index",
+      object: { kind: "Ident", name: t, pos: pos },
+      index: { kind: "Num", value: i, pos: pos },
+      pos: pos,
+    },
+    exported: false,
+    pos: pos,
+  });
+  const body: Stmt[] = [read(b.key, b.keyPos, 0), read(b.value, b.valuePos, 1), s.body];
+  return {
+    kind: "ForOf",
+    decl: s.decl,
+    binding: { kind: "Name", name: t, pos: b.keyPos },
+    iter: s.iter,
+    body: { kind: "Block", body: body, pos: s.body.pos },
+    pos: s.pos,
+  };
+}
+
+function checkForOf(cx: Cx, s: Stmt & { kind: "ForOf" }, env: Env, out: TStmt[], pre?: Checked): Env {
+  const pair = s.binding;
+  if (pair.kind === "Pair" && pre === undefined && iterationCall(s.iter) === undefined) {
+    const iter = checkExpr(cx, s.iter, env, false);
+    const elem = failed(iter) ? undefined : arrayElem(iter.ty);
+    const tuples = elem !== undefined && onlyTuples(elem);
+    return checkForOf(cx, tuples ? arrayPairLoop(s, pair) : s, env, out, iter);
+  }
   const scope = withScope(cx);
   const b = s.binding;
   const syms: VarSym[] = [];
@@ -692,7 +732,7 @@ function checkForOf(cx: Cx, s: Stmt & { kind: "ForOf" }, env: Env, out: TStmt[])
     } else syms.push(loopVar(cx, scope, s, b.value, b.valuePos));
   }
   const call = iterationCall(s.iter);
-  const iter = checkExpr(cx, call === undefined ? s.iter : call.object, env, false);
+  const iter = pre ?? checkExpr(cx, call === undefined ? s.iter : call.object, env, false);
   let kind: "array" | "entries" | "keys" | "values" = "array";
   if (call !== undefined) {
     kind = call.name;
@@ -735,7 +775,7 @@ function checkForOf(cx: Cx, s: Stmt & { kind: "ForOf" }, env: Env, out: TStmt[])
         cx,
         s.iter.pos,
         "iterating a Map is only supported with the destructuring 'for (const [key, value] of map)' (zelk " +
-          "has no tuple types)",
+          "does not give a Map entry the tuple type [key, value])",
       );
     } else if (kind !== "entries" && b.kind === "Pair") {
       report(cx, b.keyPos, pairOnly);

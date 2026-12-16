@@ -1,16 +1,19 @@
 import { Expr } from "../ast.ts";
 import { elemRepOfType, elemValueRep, Rep, TExpr } from "../tir.ts";
 import {
+  arrayAssignable,
   arrayElem,
   arrayOf,
   assignable,
   boolLit,
   findProp,
   isDiscriminantProperty,
+  Member,
   numLit,
   objToString,
   ObjType,
   onlyMap,
+  onlyTuples,
   strLit,
   Type,
   typeToString,
@@ -37,8 +40,8 @@ import { lookup } from "./names.ts";
 import { checkAssignable, layoutOf } from "./resolve.ts";
 
 // The operand of `as const` keeps the literal types of the literals in it, as in TypeScript's const
-// assertion. zelk has no readonly and no tuple types, so an array literal gets the array type of the union
-// of its elements' types.
+// assertion. zelk has no readonly types, and `as const` does not give an array literal a tuple type, so the
+// literal gets the array type of the union of its elements' types.
 export function checkConst(cx: Cx, e: Expr, env: Env): Checked {
   const u = unparen(e);
   if (u.kind === "ArrayLit") return checkArrayLit(cx, u, env, undefined, true);
@@ -66,6 +69,15 @@ export function checkArrayRest(cx: Cx, e: Expr & { kind: "ArrayRest" }, env: Env
   return elem !== undefined && acceptsUndefined(elem) ? fillHoles(r, elemRepOfType(elem)) : r;
 }
 
+// The tuple member of the expected type that an array literal of n elements without spread is checked
+// against, as TypeScript's contextual typing selects a member of a union of tuple types by arity.
+function tupleContext(expected: Type, n: number): (Member & { k: "arr" }) | undefined {
+  for (const m of expected) {
+    if (m.k === "arr" && m.tuple !== undefined && m.tuple.length === n) return m;
+  }
+  return undefined;
+}
+
 // An array literal with spread elements, `[a, ...b, c]`, is the concatenation of its segments, as
 // TypeScript's ES5 transform lowers it (`__spreadArray`): `[a].concat(b, [c])`. A segment is a spread
 // array, or the elements between spreads, and the result is a new array even for `[...b]`.
@@ -76,7 +88,30 @@ export function checkArrayLit(
   expected: Type | undefined,
   constant: boolean,
 ): Checked {
-  const ctxElem = expected === undefined ? undefined : onlyArrayElem(expected);
+  let spreads = false;
+  for (const x of e.elems) {
+    if (x.kind === "Spread") spreads = true;
+  }
+  const tuple = expected === undefined || spreads || constant
+    ? undefined
+    : tupleContext(expected, e.elems.length);
+  if (expected !== undefined && !spreads && !constant && tuple === undefined && onlyTuples(expected)) {
+    const lengths: string[] = [];
+    for (const m of expected) {
+      lengths.push("" + (m.k === "arr" && m.tuple !== undefined ? m.tuple.length : 0));
+    }
+    report(
+      cx,
+      e.pos,
+      "Source has " + e.elems.length + " element(s) but target requires " + lengths.join(" or ") + ".",
+    );
+    return errorResult();
+  }
+  const ctxElem = tuple !== undefined
+    ? tuple.elem
+    : expected === undefined
+    ? undefined
+    : onlyArrayElem(expected);
   const items: ArrayItem[] = [];
   let acc: Type = NEVER;
   let spreadAcc: Type = NEVER;
@@ -103,8 +138,9 @@ export function checkArrayLit(
       if (elem !== undefined) spreadAcc = union(spreadAcc, elem);
       items.push({ r: r, spread: elem, pos: x.pos });
     } else {
-      const r = constant ? checkConst(cx, x, env) : checkValue(cx, x, env, ctxElem);
-      if (ctxElem !== undefined) checkAssignable(cx, x.pos, r.ty, ctxElem);
+      const ctx = tuple?.tuple?.[items.length] ?? ctxElem;
+      const r = constant ? checkConst(cx, x, env) : checkValue(cx, x, env, ctx);
+      if (ctx !== undefined) checkAssignable(cx, x.pos, r.ty, ctx);
       acc = union(acc, r.ty);
       items.push({ r: r, spread: undefined, pos: x.pos });
     }
@@ -122,10 +158,14 @@ export function checkArrayLit(
   // The element types of a spread array are declared types, which widening a literal does not change.
   const elem: Type = ctxElem !== undefined ? ctxElem : union(constant ? acc : widen(acc), spreadAcc);
   const rep = elemRepOfType(elem);
+  // A tuple that is not assignable to the array of its elem is marked at run time, so that the check of 'as'
+  // to an array type rejects it as the checker does. Its copies (spread, slice, concat) are arrays.
+  const heterogeneous = tuple !== undefined && !arrayAssignable(tuple, tuple.elem);
   const literal = (elems: TExpr[]): TExpr => ({
     k: "arrlit",
     elem: rep,
     elemType: typeToString(elem),
+    tuple: heterogeneous,
     elems: elems,
   });
   const segments: TExpr[] = [];
@@ -161,7 +201,7 @@ export function checkArrayLit(
     const next = segments[i];
     if (next !== undefined) out = { k: "arrfn", fn: "concat", elem: rep, args: [out, next] };
   }
-  const arr: Checked = { e: out, ty: arrayOf(elem), rep: "arr" };
+  const arr: Checked = { e: out, ty: tuple !== undefined ? [tuple] : arrayOf(elem), rep: "arr" };
   return holey ? fillHoles(arr, rep) : arr;
 }
 

@@ -5,6 +5,7 @@ export type TypeNode =
     pos: number;
   }
   | { kind: "TArray"; elem: TypeNode; pos: number }
+  | { kind: "TTuple"; elems: TypeNode[]; pos: number }
   | { kind: "TMap"; key: TypeNode; value: TypeNode; pos: number }
   | { kind: "TUnion"; types: TypeNode[]; pos: number }
   | { kind: "TIntersect"; left: TypeNode; right: TypeNode; pos: number }

@@ -61,6 +61,12 @@ static _Noreturn void cast_failed(const char *actual, const char *actual_suffix,
 }
 
 static _Noreturn void array_cast_failed(TsArray *a, const char *target) {
+  if (a->tuple) {
+    char msg[512];
+    snprintf(msg, sizeof msg, "'as' failed: a tuple with elements of type '%s' is not of type '%s'",
+             a->elem_type, target);
+    throw("TypeError", msg);
+  }
   if (strchr(a->elem_type, '|') != NULL) {
     char actual[256];
     snprintf(actual, sizeof actual, "(%s)", a->elem_type);
@@ -70,7 +76,7 @@ static _Noreturn void array_cast_failed(TsArray *a, const char *target) {
 }
 
 static void check_arr(TsArray *a, const char *arr_type, const char *target) {
-  if (arr_type != NULL && strcmp(a->elem_type, arr_type) != 0) array_cast_failed(a, target);
+  if (arr_type != NULL && (a->tuple || strcmp(a->elem_type, arr_type) != 0)) array_cast_failed(a, target);
 }
 
 TsValue zelk_check_val_slow(TsValue v, uint32_t tags, const char *arr_type, const char *target) {

@@ -123,7 +123,9 @@ export type TExpr =
   | { k: "strlen"; e: TExpr }
   | { k: "strfn"; fn: StrFn; args: TExpr[] }
   | { k: "symfn"; fn: SymFn; args: TExpr[] }
-  | { k: "arrlit"; elem: Rep; elemType: string; elems: TExpr[] }
+  // tuple: the literal is a tuple whose elements have different types, which the run-time check of 'as' does
+  // not accept as an array.
+  | { k: "arrlit"; elem: Rep; elemType: string; tuple: boolean; elems: TExpr[] }
   | { k: "newarr"; elem: Rep; len: TExpr; elemType: string }
   | { k: "arrlen"; e: TExpr }
   | { k: "index"; elem: Rep; arr: TExpr; index: TExpr; checked: boolean }

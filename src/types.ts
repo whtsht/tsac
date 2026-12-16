@@ -5,7 +5,7 @@ export type Member =
   | { k: "bool"; lit: boolean }
   | { k: "str"; lit: string | undefined }
   | { k: "sym" }
-  | { k: "arr"; elem: Type }
+  | { k: "arr"; elem: Type; tuple: Type[] | undefined }
   | { k: "map"; key: Type; value: Type; set: boolean }
   | { k: "obj"; obj: ObjType }
   | { k: "fn"; params: FnParam[]; rest: boolean; ret: Type | undefined }
@@ -36,6 +36,12 @@ export interface TypeParamInfo {
 }
 
 export type Type = Member[];
+
+// A tuple type `[A, B]` is an arr member whose elem is the union of its elements' types and whose tuple holds
+// the elements' types. As in TypeScript's emit, a tuple is an array at run time: it has the representation
+// of an array of its elem. A tuple keeps the type of each position: it is assignable to an array type only
+// when each element type is the array's element type (arrayAssignable), and the checker rejects writes to its
+// elements and to its length.
 
 // The type of an optional parameter includes undefined. When a function type's rest is true, its last
 // parameter is a rest parameter of an array type, which is optional.
@@ -323,7 +329,41 @@ export const TYPEOF_RESULT: Type = [
 ];
 
 export function arrayOf(elem: Type): Type {
-  return [{ k: "arr", elem: elem }];
+  return [{ k: "arr", elem: elem, tuple: undefined }];
+}
+
+// Whether an array or tuple type is assignable to the array type `elem[]`. zelk keeps arrays invariant, so
+// that a write through one type cannot put a value of another type where the other type reads it. A tuple
+// is assignable only when each of its element types is elem, so that a write through the array keeps the
+// type of every position. tsc relates a tuple to the array of the union of its element types.
+export function arrayAssignable(m: Member & { k: "arr" }, elem: Type): boolean {
+  if (!typeEquals(m.elem, elem)) return false;
+  for (const e of m.tuple ?? []) {
+    if (!typeEquals(e, elem)) return false;
+  }
+  return true;
+}
+
+export function hasTuple(t: Type): boolean {
+  for (const m of t) {
+    if (m.k === "arr" && m.tuple !== undefined) return true;
+  }
+  return false;
+}
+
+// Whether the type has members and all of them are tuple types.
+export function onlyTuples(t: Type): boolean {
+  if (t.length === 0) return false;
+  for (const m of t) {
+    if (m.k !== "arr" || m.tuple === undefined) return false;
+  }
+  return true;
+}
+
+export function tupleOf(elems: Type[]): Type {
+  let elem: Type = [];
+  for (const e of elems) elem = union(elem, e);
+  return [{ k: "arr", elem: elem, tuple: elems }];
 }
 
 export function arrayElem(t: Type): Type | undefined {
@@ -377,7 +417,7 @@ function memberEquals(a: Member, b: Member): boolean {
   if (a.k === "num" && b.k === "num") return a.lit === b.lit;
   if (a.k === "bool" && b.k === "bool") return a.lit === b.lit;
   if (a.k === "str" && b.k === "str") return a.lit === b.lit;
-  if (a.k === "arr" && b.k === "arr") return typeEquals(a.elem, b.elem);
+  if (a.k === "arr" && b.k === "arr") return typeEquals(a.elem, b.elem) && tuplesEqual(a.tuple, b.tuple);
   if (a.k === "map" && b.k === "map") {
     return a.set === b.set && typeEquals(a.key, b.key) && typeEquals(a.value, b.value);
   }
@@ -385,6 +425,17 @@ function memberEquals(a: Member, b: Member): boolean {
   if (a.k === "fn" && b.k === "fn") return fnEquals(a, b);
   if (a.k === "param" && b.k === "param") return a.param.id === b.param.id;
   return a.k === b.k && (a.k === "null" || a.k === "undef" || a.k === "unknown" || a.k === "sym");
+}
+
+function tuplesEqual(a: Type[] | undefined, b: Type[] | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x === undefined || y === undefined || !typeEquals(x, y)) return false;
+  }
+  return true;
 }
 
 function fnEquals(a: Member & { k: "fn" }, b: Member & { k: "fn" }): boolean {
@@ -523,6 +574,8 @@ function memberAssignable(m: Member, t: Type): boolean {
     if (x.k === "unknown") return true;
     if (m.k === "obj" && x.k === "obj") {
       if (objRelated(m.obj, x.obj, "eq")) return true;
+    } else if (m.k === "arr" && x.k === "arr" && x.tuple === undefined && arrayAssignable(m, x.elem)) {
+      return true;
     } else if (memberEquals(m, x) || (m.k === x.k && isBaseMember(x))) return true;
   }
   if (m.k === "param" && m.param.constraint !== undefined) return assignable(m.param.constraint, t);
@@ -787,7 +840,8 @@ function membersToString(t: Type, aliases: string[]): string {
   for (const m of t) {
     if (m.k !== "arr") continue;
     const elem = typeToString(m.elem);
-    parts.push(elem.includes(" | ") || isFnType(m.elem) ? "(" + elem + ")[]" : elem + "[]");
+    if (m.tuple !== undefined) parts.push("[" + typesToString(m.tuple) + "]");
+    else parts.push(elem.includes(" | ") || isFnType(m.elem) ? "(" + elem + ")[]" : elem + "[]");
   }
   for (const m of t) {
     if (m.k === "map" && m.set) parts.push("Set<" + typeToString(m.key) + ">");
@@ -806,6 +860,12 @@ function membersToString(t: Type, aliases: string[]): string {
   if (hasMember(t, "null")) parts.push("null");
   if (hasMember(t, "undef")) parts.push("undefined");
   return parts.join(" | ");
+}
+
+function typesToString(ts: Type[]): string {
+  const parts: string[] = [];
+  for (const t of ts) parts.push(typeToString(t));
+  return parts.join(", ");
 }
 
 function isFnType(t: Type): boolean {

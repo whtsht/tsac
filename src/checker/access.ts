@@ -16,6 +16,7 @@ import {
 import {
   findProp,
   hasMember,
+  hasTuple,
   isNumberType,
   NUMBER,
   objToString,
@@ -44,6 +45,7 @@ import {
   unparen,
 } from "./context.ts";
 import {
+  indexName,
   invalidateCall,
   invalidateElements,
   invalidateProperty,
@@ -51,6 +53,7 @@ import {
   narrowRef,
   noteWrite,
   onlyArrayElem,
+  readElement,
   Ref,
   refType,
   setKey,
@@ -175,6 +178,10 @@ export function checkTarget(cx: Cx, target: Expr, env: Env, reads: boolean): Tar
     if (failed(obj)) return undefined;
     if (obj.rep === "arr" && target.name === "length") {
       if (reportReceiver(cx, obj, target.pos)) return undefined;
+      if (hasTuple(obj.ty)) {
+        report(cx, target.pos, "assignment to 'length' is not supported on a tuple (it changes the length)");
+        return undefined;
+      }
       const elem = onlyArrayElem(obj.ty);
       if (elem === undefined || !acceptsUndefined(elem)) {
         report(
@@ -300,6 +307,14 @@ function elementTarget(cx: Cx, target: Expr & { kind: "Index" }, env: Env): Targ
   if (obj.rep !== "arr" || elem === undefined) {
     const what = obj.rep === "arr" ? "a union of array types" : "type '" + typeToString(widen(obj.ty)) + "'";
     report(cx, target.pos, "assignment to elements of " + what + " is not supported");
+    return undefined;
+  }
+  if (hasTuple(obj.ty)) {
+    report(
+      cx,
+      target.pos,
+      "assignment to elements of a tuple is not supported (zelk keeps the type of each position of a tuple)",
+    );
     return undefined;
   }
   if (!isNumberType(index.ty)) {
@@ -499,10 +514,13 @@ export function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env): Check
   if (failed(obj) || failed(index)) return errorResult();
   if (reportReceiver(cx, obj, e.pos)) return errorResult();
   if (obj.rep === "str") return checkStringElement(cx, e, obj, index);
-  const elem = onlyArrayElem(obj.ty);
-  if (obj.rep !== "arr" || elem === undefined) {
-    const what = obj.rep === "arr" ? "a union of array types" : "type '" + typeToString(widen(obj.ty)) + "'";
-    report(cx, e.pos, "element access on " + what + " is not supported");
+  const found = obj.rep === "arr" ? readElement(obj.ty, indexName(cx, e.index)) : undefined;
+  if (found === undefined || typeof found === "string") {
+    report(
+      cx,
+      e.pos,
+      found ?? "element access on type '" + typeToString(widen(obj.ty)) + "' is not supported",
+    );
     return errorResult();
   }
   if (!isNumberType(index.ty)) {
@@ -510,12 +528,13 @@ export function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env): Check
     return errorResult();
   }
   const ref = narrowRef(cx, e, env);
-  const ty = ref === undefined ? union(elem, UNDEFINED) : refType(env, ref);
+  const own = found.partial ? union(found.ty, UNDEFINED) : found.ty;
+  const ty = ref === undefined ? own : refType(env, ref);
   if (ty.length === 0) {
     report(cx, e.pos, neverMessage("the element"));
     return errorResult();
   }
-  const elemRep = elemRepOfType(elem);
+  const elemRep = found.rep;
   if (acceptsUndefined(ty)) {
     const read: TExpr = { k: "index", elem: elemRep, arr: obj.e, index: index.e, checked: false };
     const rep = repOfType(ty);

@@ -52,6 +52,9 @@ typedef struct TsArray {
   uint32_t cap;
   uint32_t elem_size;
   bool has_pointers;
+  // Whether the array is a tuple whose elements have different types, which no array type accepts in an 'as'
+  // check (a write through the array could break the type of a position). A copy of a tuple is an array.
+  bool tuple;
   void *data;
   const char *elem_type;
   struct TsMap *props;

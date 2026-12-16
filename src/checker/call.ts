@@ -277,18 +277,21 @@ export function inferCall(
   if (!arityOk(cx, pos, argExprs.length, required, params.length)) return undefined;
   const map = new Map<number, Type>();
   if (typeArgs !== undefined && !explicitTypeArgs(cx, typeParams, typeArgs, map, pos)) return undefined;
+  const names = new Map<number, string>();
+  for (const tp of typeParams) names.set(tp.id, tp.name);
   // With type arguments, tsc instantiates the signature first, so every argument is checked below against its
-  // instantiated parameter type; without them, the arguments are checked first to infer the type arguments.
+  // instantiated parameter type; without them, the arguments are checked first to infer the type arguments. An
+  // argument that no type argument is inferred from is checked after inference against its instantiated parameter
+  // type, as tsc checks every argument again against the instantiated signature (getSignatureApplicabilityError).
   const checked: (Checked | undefined)[] = [];
   for (let i = 0; i < argExprs.length && typeArgs === undefined; i++) {
     const a = argExprs[i];
     const p = params[i];
     if (a === undefined || p === undefined) break;
-    const expected = mentionsParam(p.declared) ? undefined : p.declared;
-    checked.push(contextSensitive(a) ? undefined : checkValue(cx, a, env, expected));
+    const generic = mentionsParam(p.declared);
+    const deferred = contextSensitive(a) || (generic && !inferable(p.declared, names));
+    checked.push(deferred ? undefined : checkValue(cx, a, env, generic ? undefined : p.declared));
   }
-  const names = new Map<number, string>();
-  for (const tp of typeParams) names.set(tp.id, tp.name);
   for (let i = 0; i < checked.length; i++) {
     const c = checked[i];
     const p = params[i];
@@ -379,6 +382,26 @@ function contextSensitive(e: Expr): boolean {
   if (e.kind !== "Arrow") return false;
   for (const p of e.params) {
     if (p.type === undefined) return true;
+  }
+  return false;
+}
+
+// Whether inferFrom can bind a type parameter in names from an argument of type pt.
+function inferable(pt: Type, names: Map<number, string>): boolean {
+  for (const m of pt) {
+    if (m.k === "param" && names.has(m.param.id)) return true;
+    if (m.k === "arr" && inferable(m.elem, names)) return true;
+    if (m.k === "fn") {
+      if (m.ret !== undefined && inferable(m.ret, names)) return true;
+      for (const p of m.params) {
+        if (inferable(p.type, names)) return true;
+      }
+    }
+    if (m.k === "obj") {
+      for (const a of m.obj.typeArgs) {
+        if (inferable(a, names)) return true;
+      }
+    }
   }
   return false;
 }

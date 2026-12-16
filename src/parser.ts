@@ -1605,6 +1605,24 @@ function memberName(st: ParseState): Token | undefined {
       marked: false,
     };
   }
+  // A computed name `[X]` is kept as the text "[X]". The checker resolves X to a unique symbol, as tsc
+  // requires for a class member (TS1166, TS1168).
+  const close = st.toks[st.i + 2];
+  if (
+    t.kind === "punct" && t.text === "[" && n.kind === "ident" && close !== undefined &&
+    close.kind === "punct" && close.text === "]"
+  ) {
+    st.i += 3;
+    return {
+      kind: "ident",
+      text: "[" + n.text + "]",
+      value: "",
+      num: 0,
+      pos: t.pos,
+      nlBefore: t.nlBefore,
+      marked: false,
+    };
+  }
   err(st, t.pos, "unsupported class member: " + describe(t));
   return undefined;
 }
@@ -1757,6 +1775,9 @@ function parseClassRest(st: ParseState, name: string, pos: number, isAbstractCla
     const m = memberName(st);
     if (m === undefined) break;
     const isPrivateName = m.text.slice(0, 1) === "#";
+    if (isStatic && m.text.slice(0, 1) === "[") {
+      err(st, t.pos, "static members with computed names are not supported yet");
+    }
     if (isPrivateName && mods.access !== undefined) {
       err(st, t.pos, "An accessibility modifier cannot be used with a private identifier.");
     }

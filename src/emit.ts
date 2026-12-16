@@ -245,6 +245,7 @@ function propName(st: EmitState, name: string): number {
 
 function fieldName(name: string): string {
   if (name.slice(0, 1) === "#") return "q_" + name.slice(1);
+  if (name.slice(0, 1) === "[") return "r_" + name.slice(1, -1);
   return "p_" + name;
 }
 

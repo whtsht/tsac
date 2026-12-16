@@ -124,6 +124,8 @@ export interface Cx {
   instanceBodies: InstanceBody[];
   instance: string | undefined;
   constraints: { arg: Type; constraint: Type; pos: number }[];
+  // The declaration position of the symbol that each computed member name '[X]' stands for.
+  symbols: Map<string, number>;
 }
 
 export interface Writes {

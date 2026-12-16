@@ -41,6 +41,7 @@ import {
   neverMessage,
   report,
   reportReceiver,
+  unparen,
 } from "./context.ts";
 import {
   invalidateCall,
@@ -72,7 +73,14 @@ import {
   markAssigned,
 } from "./class.ts";
 import { recordCall } from "./call.ts";
-import { closuresCrossed, isImported, lookup, namespaceMember } from "./names.ts";
+import {
+  closuresCrossed,
+  isImported,
+  lookup,
+  namespaceMember,
+  symbolMemberName,
+  symbolVar,
+} from "./names.ts";
 import { layoutOf } from "./resolve.ts";
 
 export function writableVar(cx: Cx, target: Expr): VarSym | undefined {
@@ -144,8 +152,20 @@ export interface Setter {
   cls: ClassDesc;
 }
 
+// `obj[X]` where X is a constant of type symbol is the property '[X]' of obj, which a class declares with
+// the computed name [X].
+export function symbolElement(cx: Cx, e: Expr & { kind: "Index" }): (Expr & { kind: "Member" }) | undefined {
+  const i = unparen(e.index);
+  const sym = i.kind === "Ident" ? symbolVar(cx, i.name) : undefined;
+  if (i.kind !== "Ident" || sym === undefined) return undefined;
+  return { kind: "Member", object: e.object, name: symbolMemberName(cx, sym, i.pos), pos: e.pos };
+}
+
 export function checkTarget(cx: Cx, target: Expr, env: Env, reads: boolean): Target | Setter | undefined {
-  if (target.kind === "Index") return elementTarget(cx, target, env);
+  if (target.kind === "Index") {
+    const m = symbolElement(cx, target);
+    return m === undefined ? elementTarget(cx, target, env) : checkTarget(cx, m, env, reads);
+  }
   if (target.kind === "Member") {
     if (classNamed(cx, target.object) !== undefined) {
       report(cx, target.pos, "assigning a static property is not supported yet");
@@ -472,6 +492,8 @@ function checkStringElement(cx: Cx, e: Expr & { kind: "Index" }, obj: Checked, i
 }
 
 export function checkIndex(cx: Cx, e: Expr & { kind: "Index" }, env: Env): Checked {
+  const m = symbolElement(cx, e);
+  if (m !== undefined) return checkMember(cx, m, env);
   const obj = checkExpr(cx, e.object, env, false);
   const index = checkExpr(cx, e.index, env, false);
   if (failed(obj) || failed(index)) return errorResult();

@@ -63,7 +63,7 @@ import {
 } from "./env.ts";
 import { checkCast, checkExpr, checkObjectOf, checkValue } from "./expr.ts";
 import { checkMapMethod } from "./map.ts";
-import { memberOf, withConstraints } from "./access.ts";
+import { memberOf, symbolElement, withConstraints } from "./access.ts";
 import { invarianceNote, mentionsParam, resolveType, satisfies, substitute } from "./resolve.ts";
 import {
   addCall,
@@ -88,7 +88,10 @@ function isBuiltinObject(cx: Cx, e: Expr, name: string): boolean {
 }
 
 export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
-  const callee = e.callee;
+  const callee = e.callee.kind === "Index" ? symbolElement(cx, e.callee) ?? e.callee : e.callee;
+  if (callee !== e.callee) {
+    return checkCall(cx, { kind: "Call", callee: callee, args: e.args, pos: e.pos }, env);
+  }
   if (callee.kind === "Member" && isBuiltinObject(cx, callee.object, "console") && callee.name === "log") {
     const args: TExpr[] = [];
     let i = 0;

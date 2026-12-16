@@ -40,9 +40,8 @@ import { lookup } from "./names.ts";
 import { checkAssignable, layoutOf } from "./resolve.ts";
 
 // The operand of `as const` keeps the literal types of the literals in it, as in TypeScript's const
-// assertion. An array literal without spread gets the tuple type of its elements' types. zelk has no readonly
-// types, and it rejects writes to a tuple, so the tuple is readonly in effect. With spread the literal gets
-// the array type of the union of its elements' types.
+// assertion. An array literal without spread gets the readonly tuple type of its elements' types. With spread
+// the literal gets the array type of the union of its elements' types.
 export function checkConst(cx: Cx, e: Expr, env: Env): Checked {
   const u = unparen(e);
   if (u.kind === "ArrayLit") return checkArrayLit(cx, u, env, undefined, true);
@@ -161,18 +160,19 @@ export function checkArrayLit(
   // The element types of a spread array are declared types, which widening a literal does not change.
   const elem: Type = ctxElem !== undefined ? ctxElem : union(constant ? acc : widen(acc), spreadAcc);
   const rep = elemRepOfType(elem);
-  // A tuple that is not assignable to the array of its elem is marked at run time, so that the check of 'as'
-  // to an array type rejects it as the checker does. Its copies (spread, slice, concat) are arrays.
+  // A tuple that is not assignable to the array of its elem (its element types differ, or it is readonly) is
+  // marked at run time, so that the check of 'as' to an array type rejects it as the checker does. Its copies
+  // (spread, slice, concat) are arrays.
   const constTuple: (Member & { k: "arr" }) | undefined = constant && !spreads
-    ? { k: "arr", elem: elem, tuple: elemTypes }
+    ? { k: "arr", elem: elem, tuple: elemTypes, readonly: true }
     : undefined;
   const tupleMember = tuple ?? constTuple;
-  const heterogeneous = tupleMember !== undefined && !arrayAssignable(tupleMember, tupleMember.elem);
+  const marked = tupleMember !== undefined && !arrayAssignable(tupleMember, tupleMember.elem);
   const literal = (elems: TExpr[]): TExpr => ({
     k: "arrlit",
     elem: rep,
     elemType: typeToString(elem),
-    tuple: heterogeneous,
+    tuple: marked,
     elems: elems,
   });
   const segments: TExpr[] = [];

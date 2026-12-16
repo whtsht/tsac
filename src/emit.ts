@@ -629,8 +629,6 @@ function arrStoreSuffix(rep: Rep): string {
 
 function arrFnName(fn: ArrFn, elem: Rep): string {
   if (fn === "includes") return elem === "str" ? "zelk_arr_includes_str" : "zelk_arr_includes_f64";
-  if (fn === "concat") return "zelk_arr_concat";
-  if (fn === "slice") return "zelk_arr_slice";
   if (fn === "fill") return "zelk_arr_fill_" + arrStoreSuffix(elem);
   if (fn === "fillholes") return "zelk_arr_fill_holes";
   if (fn === "pushall") return "zelk_arr_push_all";
@@ -1061,6 +1059,13 @@ function expr(st: EmitState, e: TExpr): string {
       }
       const s = sequence(st, e.args);
       return withDecls(s.decls, arrFnName(e.fn, e.elem) + "(" + s.vals.join(", ") + ")");
+    }
+    case "arrcopy": {
+      const s = sequence(st, e.args);
+      return withDecls(
+        s.decls,
+        "zelk_arr_" + e.fn + "(" + s.vals.concat([cString(e.elemType)]).join(", ") + ")",
+      );
     }
     case "cond":
       if (e.rep === "void") {

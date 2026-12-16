@@ -1004,6 +1004,7 @@ function exprUsesThis(e: Expr): boolean {
     case "Str":
     case "Regex":
     case "Bool":
+    case "Checked":
       return false;
     case "Ident":
       return e.name === "this";

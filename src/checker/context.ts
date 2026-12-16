@@ -129,6 +129,9 @@ export interface Cx {
   // The ids of the top-level constants initialized with a call of Symbol: each holds a symbol that no other
   // name holds.
   freshSymbols: Set<number>;
+  // The arguments of the call being checked and the variables, declared around the call, that hold the tuples
+  // spread into them (see spreadTuples).
+  spreadCall: { args: Expr[]; temps: VarSym[] } | undefined;
 }
 
 export interface Writes {

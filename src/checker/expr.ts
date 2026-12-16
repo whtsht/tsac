@@ -204,6 +204,7 @@ export function checkValue(cx: Cx, e: Expr, env: Env, expected: Type | undefined
   if (u.kind === "ArrayLit") return checkArrayLit(cx, u, env, expected, false);
   if (u.kind === "ObjectLit") return checkObjectLit(cx, u, env, expected, false);
   if (u.kind === "Binary" && u.op === "??") return checkCoalesce(cx, u, env, expected);
+  if (u.kind === "Binary" && u.op === "||") return condAsValue(cx, u, env, expected);
   if (u.kind === "Cond") return checkConditional(cx, u, env, expected);
   if (u.kind === "New") return checkNew(cx, u, env, expected);
   if (u.kind === "Arrow") return checkArrow(cx, u, env, expected);
@@ -455,6 +456,8 @@ function checkExprInner(cx: Cx, e: Expr, env: Env): Checked {
       return errorResult();
     case "ArrayRest":
       return checkArrayRest(cx, e, env);
+    case "Checked":
+      return { e: e.e, ty: e.ty, rep: e.rep };
   }
 }
 

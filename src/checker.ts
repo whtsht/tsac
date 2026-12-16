@@ -363,6 +363,7 @@ function checkProgram(
     constraints: [],
     symbols: new Map(),
     freshSymbols: new Set(),
+    spreadCall: undefined,
   };
   for (const i of order) {
     const m = modules[i];

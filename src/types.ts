@@ -5,7 +5,7 @@ export type Member =
   | { k: "bool"; lit: boolean }
   | { k: "str"; lit: string | undefined }
   | { k: "sym" }
-  | { k: "arr"; elem: Type; tuple: Type[] | undefined }
+  | { k: "arr"; elem: Type; tuple: Type[] | undefined; readonly: boolean }
   | { k: "map"; key: Type; value: Type; set: boolean }
   | { k: "obj"; obj: ObjType }
   | { k: "fn"; params: FnParam[]; rest: boolean; ret: Type | undefined }
@@ -41,7 +41,8 @@ export type Type = Member[];
 // the elements' types. As in TypeScript's emit, a tuple is an array at run time: it has the representation
 // of an array of its elem. A tuple keeps the type of each position: it is assignable to an array type only
 // when each element type is the array's element type (arrayAssignable), and the checker rejects writes to its
-// elements and to its length.
+// elements and to its length. A readonly tuple, which `as const` gives an array literal as in TypeScript, is not
+// assignable to an array type or to a mutable tuple type, so that no mutable alias can change it.
 
 // The type of an optional parameter includes undefined. When a function type's rest is true, its last
 // parameter is a rest parameter of an array type, which is optional.
@@ -329,15 +330,16 @@ export const TYPEOF_RESULT: Type = [
 ];
 
 export function arrayOf(elem: Type): Type {
-  return [{ k: "arr", elem: elem, tuple: undefined }];
+  return [{ k: "arr", elem: elem, tuple: undefined, readonly: false }];
 }
 
 // Whether an array or tuple type is assignable to the array type `elem[]`. zelk keeps arrays invariant, so
 // that a write through one type cannot put a value of another type where the other type reads it. A tuple
 // is assignable only when each of its element types is elem, so that a write through the array keeps the
-// type of every position. tsc relates a tuple to the array of the union of its element types.
+// type of every position. tsc relates a tuple to the array of the union of its element types. A readonly
+// tuple is not assignable to a mutable array, as in tsc.
 export function arrayAssignable(m: Member & { k: "arr" }, elem: Type): boolean {
-  if (!typeEquals(m.elem, elem)) return false;
+  if (m.readonly || !typeEquals(m.elem, elem)) return false;
   for (const e of m.tuple ?? []) {
     if (!typeEquals(e, elem)) return false;
   }
@@ -360,10 +362,10 @@ export function onlyTuples(t: Type): boolean {
   return true;
 }
 
-export function tupleOf(elems: Type[]): Type {
+export function tupleOf(elems: Type[], readonly: boolean): Type {
   let elem: Type = [];
   for (const e of elems) elem = union(elem, e);
-  return [{ k: "arr", elem: elem, tuple: elems }];
+  return [{ k: "arr", elem: elem, tuple: elems, readonly: readonly }];
 }
 
 export function arrayElem(t: Type): Type | undefined {
@@ -417,7 +419,9 @@ function memberEquals(a: Member, b: Member): boolean {
   if (a.k === "num" && b.k === "num") return a.lit === b.lit;
   if (a.k === "bool" && b.k === "bool") return a.lit === b.lit;
   if (a.k === "str" && b.k === "str") return a.lit === b.lit;
-  if (a.k === "arr" && b.k === "arr") return typeEquals(a.elem, b.elem) && tuplesEqual(a.tuple, b.tuple);
+  if (a.k === "arr" && b.k === "arr") {
+    return a.readonly === b.readonly && typeEquals(a.elem, b.elem) && tuplesEqual(a.tuple, b.tuple);
+  }
   if (a.k === "map" && b.k === "map") {
     return a.set === b.set && typeEquals(a.key, b.key) && typeEquals(a.value, b.value);
   }
@@ -840,7 +844,7 @@ function membersToString(t: Type, aliases: string[]): string {
   for (const m of t) {
     if (m.k !== "arr") continue;
     const elem = typeToString(m.elem);
-    if (m.tuple !== undefined) parts.push("[" + typesToString(m.tuple) + "]");
+    if (m.tuple !== undefined) parts.push((m.readonly ? "readonly [" : "[") + typesToString(m.tuple) + "]");
     else parts.push(elem.includes(" | ") || isFnType(m.elem) ? "(" + elem + ")[]" : elem + "[]");
   }
   for (const m of t) {

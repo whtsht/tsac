@@ -29,3 +29,9 @@ let current: Phase = PHASES.BeforeStream;
 console.log(phaseName(current));
 current = PHASES.Stream;
 console.log(phaseName(current));
+
+// An array literal gives a tuple: each position keeps its literal type, and spread reads its elements.
+const second: "post" = METHODS[1];
+console.log(second);
+const withAll = [...METHODS, METHOD_ALL];
+console.log(withAll.length);

@@ -10,6 +10,7 @@ import {
   Narrowing,
   onlyMap,
   removeUndefined,
+  SYMBOL,
   Type,
   typeEquals,
   typesComparable,
@@ -443,7 +444,7 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
 function checkThrow(cx: Cx, s: Stmt & { kind: "Throw" }, env: Env, out: TStmt[]): Env {
   const r = checkExpr(cx, s.value, env, false);
   if (failed(r)) return deadEnv();
-  if (classOf(cx, r.ty) === undefined && !hasMember(r.ty, "unknown")) {
+  if (classOf(cx, r.ty) === undefined && !hasMember(r.ty, "unknown") && !typeEquals(r.ty, SYMBOL)) {
     report(
       cx,
       s.value.pos,

@@ -434,6 +434,10 @@ export function memberOf(cx: Cx, e: Expr & { kind: "Member" }, given: Checked, e
     else if (obj.rep === "arr") node = { k: "arrlen", e: obj.e };
     return { e: node, ty: ty, rep: "f64" };
   }
+  if (obj.rep === "sym" && e.name === "description") {
+    if (reportReceiver(cx, obj, e.pos)) return errorResult();
+    return { e: { k: "symfn", fn: "description", args: [obj.e] }, ty: union(STRING, UNDEFINED), rep: "nstr" };
+  }
   const cls = classOf(cx, obj.ty);
   if (cls !== undefined && findAccessor(cls, e.name) !== undefined) return getterOf(cx, e, obj, cls, env);
   if (cls !== undefined && findMethod(cls, e.name) !== undefined) {

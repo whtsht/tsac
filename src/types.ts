@@ -4,6 +4,7 @@ export type Member =
   | { k: "num"; lit: number | undefined }
   | { k: "bool"; lit: boolean }
   | { k: "str"; lit: string | undefined }
+  | { k: "sym" }
   | { k: "arr"; elem: Type }
   | { k: "map"; key: Type; value: Type; set: boolean }
   | { k: "obj"; obj: ObjType }
@@ -17,6 +18,7 @@ type MemberKind =
   | "num"
   | "bool"
   | "str"
+  | "sym"
   | "arr"
   | "map"
   | "obj"
@@ -291,6 +293,7 @@ export function isExhaustiveSwitch(t: Type, types: Type[]): boolean {
 export const NUMBER: Type = [{ k: "num", lit: undefined }];
 export const BOOLEAN: Type = [{ k: "bool", lit: false }, { k: "bool", lit: true }];
 export const STRING: Type = [{ k: "str", lit: undefined }];
+export const SYMBOL: Type = [{ k: "sym" }];
 
 export function numLit(v: number): Type {
   return [{ k: "num", lit: v === 0 ? 0 : v }];
@@ -359,14 +362,15 @@ function memberOrder(m: Member): number {
   if (m.k === "bool") return m.lit ? 1 : 0;
   if (m.k === "num") return m.lit === undefined ? 2 : 3;
   if (m.k === "str") return m.lit === undefined ? 4 : 5;
-  if (m.k === "arr") return 6;
-  if (m.k === "map") return 7;
-  if (m.k === "obj") return 8;
-  if (m.k === "fn") return 9;
-  if (m.k === "null") return 10;
-  if (m.k === "undef") return 11;
-  if (m.k === "param") return 12;
-  return 13;
+  if (m.k === "sym") return 6;
+  if (m.k === "arr") return 7;
+  if (m.k === "map") return 8;
+  if (m.k === "obj") return 9;
+  if (m.k === "fn") return 10;
+  if (m.k === "null") return 11;
+  if (m.k === "undef") return 12;
+  if (m.k === "param") return 13;
+  return 14;
 }
 
 function memberEquals(a: Member, b: Member): boolean {
@@ -380,7 +384,7 @@ function memberEquals(a: Member, b: Member): boolean {
   if (a.k === "obj" && b.k === "obj") return objRelated(a.obj, b.obj, "same");
   if (a.k === "fn" && b.k === "fn") return fnEquals(a, b);
   if (a.k === "param" && b.k === "param") return a.param.id === b.param.id;
-  return a.k === b.k && (a.k === "null" || a.k === "undef" || a.k === "unknown");
+  return a.k === b.k && (a.k === "null" || a.k === "undef" || a.k === "unknown" || a.k === "sym");
 }
 
 function fnEquals(a: Member & { k: "fn" }, b: Member & { k: "fn" }): boolean {
@@ -615,7 +619,7 @@ function isTruthyMember(m: Member): boolean | undefined {
   if (m.k === "unknown" || m.k === "param") return undefined;
   if (m.k === "bool") return m.lit;
   if (m.k === "str") return m.lit === undefined ? undefined : m.lit.length > 0;
-  if (m.k === "arr" || m.k === "map" || m.k === "obj" || m.k === "fn") return true;
+  if (m.k === "sym" || m.k === "arr" || m.k === "map" || m.k === "obj" || m.k === "fn") return true;
   if (m.lit === undefined) return undefined;
   return m.lit !== 0 && m.lit === m.lit;
 }
@@ -635,6 +639,7 @@ function typeofName(m: Member): string {
   if (m.k === "str") return "string";
   if (m.k === "undef") return "undefined";
   if (m.k === "fn") return "function";
+  if (m.k === "sym") return "symbol";
   return "object";
 }
 
@@ -643,6 +648,7 @@ export function typeofImplied(name: string): Type | undefined {
   if (name === "boolean") return BOOLEAN;
   if (name === "string") return STRING;
   if (name === "undefined") return UNDEFINED;
+  if (name === "symbol") return SYMBOL;
   return undefined;
 }
 
@@ -777,6 +783,7 @@ function membersToString(t: Type, aliases: string[]): string {
   for (const m of t) {
     if (m.k === "str") parts.push(m.lit === undefined ? "string" : quoteString(m.lit));
   }
+  if (hasMember(t, "sym")) parts.push("symbol");
   for (const m of t) {
     if (m.k !== "arr") continue;
     const elem = typeToString(m.elem);

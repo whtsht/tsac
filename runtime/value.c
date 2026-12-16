@@ -12,6 +12,8 @@ bool zelk_val_eq(TsValue a, TsValue b) {
     return a.u.boolean == b.u.boolean;
   case ZELK_TAG_STRING:
     return zelk_str_eq(a.u.str, b.u.str);
+  case ZELK_TAG_SYMBOL:
+    return a.u.sym == b.u.sym;
   case ZELK_TAG_OBJECT:
     return a.u.obj == b.u.obj;
   case ZELK_TAG_MAP:
@@ -29,6 +31,7 @@ static TsString str_number = {6, {'n', 'u', 'm', 'b', 'e', 'r'}};
 static TsString str_boolean = {7, {'b', 'o', 'o', 'l', 'e', 'a', 'n'}};
 static TsString str_string = {6, {'s', 't', 'r', 'i', 'n', 'g'}};
 static TsString str_object = {6, {'o', 'b', 'j', 'e', 'c', 't'}};
+static TsString str_symbol = {6, {'s', 'y', 'm', 'b', 'o', 'l'}};
 static TsString str_function = {8, {'f', 'u', 'n', 'c', 't', 'i', 'o', 'n'}};
 
 TsString *zelk_typeof(TsValue v) {
@@ -43,6 +46,8 @@ TsString *zelk_typeof(TsValue v) {
     return &str_string;
   case ZELK_TAG_FUNCTION:
     return &str_function;
+  case ZELK_TAG_SYMBOL:
+    return &str_symbol;
   default:
     return &str_object;
   }

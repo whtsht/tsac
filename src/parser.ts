@@ -272,10 +272,14 @@ function parsePrimaryType(st: ParseState): TypeNode {
     const n = t.text;
     if (
       n === "number" || n === "string" || n === "boolean" || n === "undefined" || n === "null" ||
-      n === "void" || n === "unknown" || n === "any"
+      n === "void" || n === "unknown" || n === "any" || n === "symbol"
     ) {
       st.i += 1;
       return { kind: "TPrim", name: n, pos: t.pos };
+    }
+    if (n === "unique" && next(st).kind === "ident" && next(st).text === "symbol") {
+      err(st, t.pos, "'unique symbol' types are only allowed on const declarations.");
+      return { kind: "TPrim", name: "unknown", pos: t.pos };
     }
     if (n === "Map") {
       st.i += 1;
@@ -355,7 +359,7 @@ function expectTypeArgsEnd(st: ParseState): void {
   expectPunct(st, ">");
 }
 
-const UNSUPPORTED_TYPE_NAMES: string[] = ["never", "object", "symbol", "bigint"];
+const UNSUPPORTED_TYPE_NAMES: string[] = ["never", "object", "bigint"];
 
 function parseObjectType(st: ParseState): TypeNode {
   const pos = cur(st).pos;
@@ -1197,7 +1201,15 @@ function parseDeclarator(st: ParseState, decl: "let" | "const", pos: number, out
   let type: TypeNode | undefined = undefined;
   if (!st.failed && isPunct(st, ":")) {
     st.i += 1;
-    type = parseType(st);
+    const t = cur(st);
+    // `unique symbol` (TypeScript handbook) is a subtype of symbol that only a const declaration may name; zelk
+    // gives it the type symbol.
+    if (decl === "const" && t.kind === "ident" && t.text === "unique" && next(st).text === "symbol") {
+      st.i += 2;
+      type = { kind: "TPrim", name: "symbol", pos: t.pos };
+    } else {
+      type = parseType(st);
+    }
   }
   let init: Expr | undefined = undefined;
   if (!st.failed) {

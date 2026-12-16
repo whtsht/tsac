@@ -353,17 +353,19 @@ export function inferCall(
   rest: boolean,
   typeArgs: TypeNode[] | undefined,
 ): { args: TExpr[]; map: Map<number, Type> } | undefined {
+  const map = new Map<number, Type>();
+  if (typeArgs !== undefined && !explicitTypeArgs(cx, typeParams, typeArgs, map, pos)) return undefined;
   const known = (i: number): Type | undefined => {
     const p = params[i];
-    return p === undefined || mentionsParam(p.declared) ? undefined : p.declared;
+    if (p === undefined) return undefined;
+    if (typeArgs !== undefined) return substitute(cx, p.declared, map, pos);
+    return mentionsParam(p.declared) ? undefined : p.declared;
   };
   const spread = spreadTuples(cx, given, env, known, rest ? params.length - 1 : params.length);
   if (spread === undefined) return undefined;
   const argExprs = rest ? packRest(cx, spread, params.length, required, pos) : fixedArgs(cx, spread);
   if (argExprs === undefined) return undefined;
   if (!arityOk(cx, pos, argExprs.length, required, params.length)) return undefined;
-  const map = new Map<number, Type>();
-  if (typeArgs !== undefined && !explicitTypeArgs(cx, typeParams, typeArgs, map, pos)) return undefined;
   // With type arguments, tsc instantiates the signature first, so every argument is checked below against its
   // instantiated parameter type; without them, the arguments are checked first to infer the type arguments.
   const checked: (Checked | undefined)[] = [];
@@ -441,6 +443,10 @@ function explicitTypeArgs(
     const tp = typeParams[i];
     const node = typeArgs[i];
     if (tp !== undefined && node !== undefined) map.set(tp.id, resolveType(cx, node));
+  }
+  for (let i = typeArgs.length; i < typeParams.length; i++) {
+    const tp = typeParams[i];
+    if (tp !== undefined && tp.default !== undefined) map.set(tp.id, substitute(cx, tp.default, map, pos));
   }
   return true;
 }

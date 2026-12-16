@@ -88,7 +88,7 @@ export type Expr =
   | { kind: "Update"; op: "++" | "--"; prefix: boolean; target: Expr; pos: number }
   | { kind: "Binary"; op: BinaryOp; left: Expr; right: Expr; pos: number }
   | { kind: "Assign"; op: AssignOp; target: Expr; value: Expr; pos: number }
-  | { kind: "Call"; callee: Expr; args: Expr[]; pos: number }
+  | { kind: "Call"; callee: Expr; typeArgs: TypeNode[] | undefined; args: Expr[]; pos: number }
   | { kind: "New"; callee: string; typeArgs: TypeNode[] | undefined; args: Expr[]; pos: number }
   | { kind: "Member"; object: Expr; name: string; pos: number }
   | { kind: "Index"; object: Expr; index: Expr; pos: number }

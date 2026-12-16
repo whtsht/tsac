@@ -133,6 +133,7 @@ export function ctorBody(c: ClassDecl, decl: Constructor, fn: FuncSym): Stmt[] {
   const call: Expr = {
     kind: "Call",
     callee: { kind: "Ident", name: "super", pos: pos },
+    typeArgs: undefined,
     args: args,
     pos: pos,
   };
@@ -1327,6 +1328,7 @@ export function checkNewClass(cx: Cx, e: Expr & { kind: "New" }, generic: ClassS
       gi.params.slice(1),
       gi.required - 1,
       gi.rest,
+      undefined,
     );
     if (r === undefined) return errorResult();
     const inst = classOf(cx, substitute(cx, [{ k: "obj", obj: generic.obj }], r.map, e.pos));

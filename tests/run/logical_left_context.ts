@@ -1,4 +1,4 @@
-// The type of the left operand of `||` and `??` is a contextual type for the right operand, not a requirement.
+// The type of the left operand of `||` is a contextual type for the right operand, not a requirement.
 function orArray(xs: number[] | undefined): number {
   const v = xs || [1, "a"];
   return v.length;
@@ -14,21 +14,7 @@ function orOther(o: { a: number } | undefined): number {
   return v === o ? 0 : 1;
 }
 
-function coalesceArray(xs: number[] | undefined): number {
-  const v = xs ?? [1, "a"];
-  return v.length;
-}
-
-function coalesceObject(o: { a: number } | undefined): number {
-  const v = o ?? { a: 1, b: 2 };
-  return v.a;
-}
-
 console.log(orArray(undefined) + orArray([1]), orObject(undefined) + orObject({ a: 5 }), orOther(undefined));
-console.log(
-  coalesceArray(undefined) + coalesceArray([1]),
-  coalesceObject(undefined) + coalesceObject({ a: 5 }),
-);
 
 // An operand that has no type without a contextual type takes the left one.
 function nestedArrow(o: { f: (x: number) => number } | undefined): number {

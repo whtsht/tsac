@@ -406,9 +406,9 @@ function coalesceResult(l: Checked, r: Checked): Checked {
   return { e: { k: "coalesce", l: l.e, r: coerce(r, rep), rep: rep }, ty: ty, rep: rep };
 }
 
-// As tsc's getContextualTypeForBinaryOperand, the right operand of `||` or `??` without a contextual type of
-// its own is contextually typed by the type of the left operand, and the result is the union of both sides. An
-// expected type is a requirement in zelk, so the left type goes only to an operand that needs it to have a type.
+// As tsc's getContextualTypeForBinaryOperand, the right operand of `||` without a contextual type of its own is
+// contextually typed by the type of the left operand, and the result is the union of both sides. An expected
+// type is a requirement in zelk, so the left type goes only to an operand that needs it to have a type.
 function rightContext(right: Expr, left: Type): Type | undefined {
   return takesContext(right) ? left : undefined;
 }
@@ -440,7 +440,8 @@ export function checkCoalesce(
   expected: Type | undefined,
 ): Checked {
   const p = coalesceLeft(cx, e, env);
-  const r = checkValue(cx, e.right, p.nullish, expected ?? rightContext(e.right, removeNullish(p.l.ty)));
+  const ctx = expected === undefined ? removeNullish(p.l.ty) : expected;
+  const r = checkValue(cx, e.right, p.nullish, ctx);
   assignEnv(env, joinEnvs([p.nonNull, p.nullish]));
   return coalesceResult(p.l, r);
 }

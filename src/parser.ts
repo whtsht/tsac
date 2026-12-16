@@ -2549,9 +2549,12 @@ export function parse(src: string, base: number, diags: Diag[]): Program {
   return { imports: imports, exports: exports, body: body, prelude: preludeNames(toks, imports, body) };
 }
 
+// The NativeError constructors of src/prelude/regexp.ts (ECMA-262 20.5.6).
+export const NATIVE_ERRORS: string[] = ["TypeError", "RangeError", "SyntaxError", "URIError"];
+
 // The names of src/prelude/regexp.ts that the tokens may refer to: RegExp for a regular expression literal,
-// ZelkString, which holds the code of the methods replace, match and split of strings, and Error, which an
-// abstract method throws.
+// ZelkString, which holds the code of the methods replace, match and split of strings, Error, which an
+// abstract method throws, and the NativeError constructors.
 function preludeNames(toks: Token[], imports: ImportDecl[], body: Stmt[]): string[] {
   const names: string[] = [];
   for (const t of toks) {
@@ -2559,6 +2562,7 @@ function preludeNames(toks: Token[], imports: ImportDecl[], body: Stmt[]): strin
     if (t.kind === "regex") name = "RegExp";
     else if (t.kind === "ident" && (t.text === "RegExp" || t.text === "RegExpExecArray")) name = t.text;
     else if (t.kind === "ident" && (t.text === "Error" || t.text === "abstract")) name = "Error";
+    else if (t.kind === "ident" && NATIVE_ERRORS.includes(t.text)) name = t.text;
     else if (t.kind === "ident" && t.text === "RegExpMatchArray") name = t.text;
     else if (t.kind === "ident" && (t.text === "replace" || t.text === "match" || t.text === "split")) {
       name = "ZelkString";

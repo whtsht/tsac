@@ -80,15 +80,51 @@ export class Error {
   }
 }
 
-// Makes the errors that the runtime throws, such as a RangeError, instances of Error (ECMA-262 20.5.6,
-// NativeError). Their name is the kind of the error.
+// The NativeError constructors of ECMA-262 20.5.6 that the runtime throws or a program uses.
+export class TypeError extends Error {
+  constructor(message?: string, options?: { cause: unknown }) {
+    super(message, options);
+    this.name = "TypeError";
+  }
+}
+
+export class RangeError extends Error {
+  constructor(message?: string, options?: { cause: unknown }) {
+    super(message, options);
+    this.name = "RangeError";
+  }
+}
+
+export class SyntaxError extends Error {
+  constructor(message?: string, options?: { cause: unknown }) {
+    super(message, options);
+    this.name = "SyntaxError";
+  }
+}
+
+export class URIError extends Error {
+  constructor(message?: string, options?: { cause: unknown }) {
+    super(message, options);
+    this.name = "URIError";
+  }
+}
+
+// Makes the errors that the runtime throws, such as a RangeError, instances of the NativeError constructor of
+// their kind, as QuickJS's JS_ThrowError does.
 // @zelk-intrinsic
 function registerNativeError(_make: (name: string, message: string) => Error): void {}
 
 registerNativeError((name: string, message: string): Error => {
-  const e = new Error(message);
-  e.name = name;
-  return e;
+  switch (name) {
+    case "TypeError":
+      return new TypeError(message);
+    case "RangeError":
+      return new RangeError(message);
+    case "SyntaxError":
+      return new SyntaxError(message);
+    default:
+      return new URIError(message);
+  }
 });
 
 export class RegExp {

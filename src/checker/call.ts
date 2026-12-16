@@ -793,6 +793,63 @@ function checkArgType(cx: Cx, pos: number, r: Checked, param: Type): void {
   }
 }
 
+// `a.push(...b)` appends the elements of `b`, read with the array iterator (a hole reads as undefined), after `b`
+// is evaluated as a whole, so `a.push(...a)` doubles `a` (ECMA-262 ArgumentListEvaluation, Array.prototype.push).
+function checkPushSpread(
+  cx: Cx,
+  a: Expr & { kind: "Spread" },
+  obj: Checked,
+  elem: Type,
+  env: Env,
+): Checked {
+  const arrTy = arrayOf(elem);
+  const r = checkValue(cx, a.expr, env, arrTy);
+  if (failed(r)) return errorResult();
+  const from = arrayElem(r.ty);
+  if (from === undefined) {
+    report(
+      cx,
+      a.pos,
+      "Spread syntax is only supported on arrays, but the type is '" + typeToString(widen(r.ty)) + "'.",
+    );
+    return errorResult();
+  }
+  // The elements of `b` are the arguments, so each is checked against the element type, as tsc checks a spread
+  // against a rest parameter; the array itself is not, so a subtype array is accepted.
+  if (!assignable(from, elem)) {
+    report(
+      cx,
+      a.pos,
+      "Argument of type '" + typeToString(from) + "' is not assignable to parameter of type '" +
+        typeToString(elem) + "'." + invarianceNote(from, elem),
+    );
+    return errorResult();
+  }
+  const rep = elemRepOfType(elem);
+  if (elemRepOfType(from) !== rep) {
+    report(
+      cx,
+      a.pos,
+      "Spreading an array of '" + typeToString(from) + "' into an array of '" + typeToString(elem) +
+        "' is not supported (the elements have different representations).",
+    );
+    return errorResult();
+  }
+  let src = r.e;
+  if (acceptsUndefined(from)) {
+    const copy: TExpr = {
+      k: "arrfn",
+      fn: "slice",
+      elem: rep,
+      args: [src, { k: "num", v: 0 }, { k: "num", v: Infinity }],
+    };
+    src = { k: "arrfn", fn: "fillholes", elem: rep, args: [copy] };
+  }
+  invalidateProperty(cx, env, "length");
+  invalidateMissingElements(cx, env);
+  return { e: { k: "arrfn", fn: "pushall", elem: rep, args: [obj.e, src] }, ty: NUMBER, rep: "f64" };
+}
+
 function checkArrayMethod(
   cx: Cx,
   e: Expr & { kind: "Call" },
@@ -993,6 +1050,7 @@ function checkMethodCall(
   if (elem !== undefined && callee.name === "push") {
     const a = onlyArg(cx, e, "push");
     if (a === undefined) return errorResult();
+    if (a.kind === "Spread") return checkPushSpread(cx, a, obj, elem, env);
     const value = elemArgTo(cx, a.pos, checkValue(cx, a, env, elem), elem);
     invalidateProperty(cx, env, "length");
     invalidateMissingElements(cx, env);

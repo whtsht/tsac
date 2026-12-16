@@ -633,6 +633,7 @@ function arrFnName(fn: ArrFn, elem: Rep): string {
   if (fn === "slice") return "zelk_arr_slice";
   if (fn === "fill") return "zelk_arr_fill_" + arrStoreSuffix(elem);
   if (fn === "fillholes") return "zelk_arr_fill_holes";
+  if (fn === "pushall") return "zelk_arr_push_all";
   return "zelk_arr_pop";
 }
 

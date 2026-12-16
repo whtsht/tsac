@@ -248,6 +248,7 @@ double zelk_arr_push_ptr(TsArray *a, void *v);
 double zelk_arr_push_val(TsArray *a, TsValue v);
 double zelk_arr_push_nbool(TsArray *a, TsValue v);
 double zelk_arr_push_nf64(TsArray *a, TsValue v);
+double zelk_arr_push_all(TsArray *a, TsArray *b);
 bool zelk_arr_includes_f64(TsArray *a, double v);
 bool zelk_arr_includes_str(TsArray *a, TsString *v);
 int64_t zelk_arr_pop(TsArray *a);

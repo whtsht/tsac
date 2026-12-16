@@ -194,7 +194,7 @@ export function symFnRep(fn: SymFn): Rep {
   return fn === "description" ? "nstr" : "sym";
 }
 
-export type ArrFn = "includes" | "pop" | "concat" | "slice" | "fill" | "fillholes";
+export type ArrFn = "includes" | "pop" | "concat" | "slice" | "fill" | "fillholes" | "pushall";
 
 export type MapFn =
   | "new"
@@ -420,7 +420,13 @@ export function repOf(e: TExpr): Rep {
     case "mapfn":
       return mapFnRep(e.fn);
     case "arrfn":
-      return e.fn === "pop" ? orUndefinedRep(e.elem) : e.fn === "includes" ? "bool" : "arr";
+      return e.fn === "pop"
+        ? orUndefinedRep(e.elem)
+        : e.fn === "includes"
+        ? "bool"
+        : e.fn === "pushall"
+        ? "f64"
+        : "arr";
     case "var":
       return repOfType(e.sym.declared);
     case "assign":
@@ -518,7 +524,8 @@ export function hasSideEffect(e: TExpr): boolean {
     case "mapfn":
       return e.fn === "set" || e.fn === "delete" || anySideEffect(e.args);
     case "arrfn":
-      return e.fn === "pop" || e.fn === "concat" || e.fn === "fill" || anySideEffect(e.args);
+      return e.fn === "pop" || e.fn === "pushall" || e.fn === "concat" || e.fn === "fill" ||
+        anySideEffect(e.args);
     case "index":
       return hasSideEffect(e.arr) || hasSideEffect(e.index);
     case "math":

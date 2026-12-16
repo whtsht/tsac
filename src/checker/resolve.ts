@@ -564,7 +564,7 @@ function substMember(cx: Cx, m: Member, map: Map<number, Type>, pos: number): Ty
     if (m.tuple === undefined) return arrayOf(substType(cx, m.elem, map, pos));
     const elems: Type[] = [];
     for (const e of m.tuple) elems.push(substType(cx, e, map, pos));
-    return tupleOf(elems);
+    return tupleOf(elems, m.readonly);
   }
   if (m.k === "map") {
     return [{
@@ -625,7 +625,11 @@ export function typeKey(t: Type): string {
     else if (m.k === "arr") {
       const elems: string[] = [];
       for (const e of m.tuple ?? []) elems.push(typeKey(e));
-      parts.push(m.tuple === undefined ? "A(" + typeKey(m.elem) + ")" : "T(" + elems.join(",") + ")");
+      parts.push(
+        m.tuple === undefined
+          ? "A(" + typeKey(m.elem) + ")"
+          : (m.readonly ? "R(" : "T(") + elems.join(",") + ")",
+      );
     } else if (m.k === "map") {
       parts.push((m.set ? "S(" : "M(") + typeKey(m.key) + "," + typeKey(m.value) + ")");
     } else if (m.k === "fn") {
@@ -837,7 +841,7 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
     const elems: Type[] = [];
     for (const e of t.elems) elems.push(resolveTypeNode(cx, e));
     cx.arrayDepth -= 1;
-    return tupleOf(elems);
+    return tupleOf(elems, false);
   }
   if (t.kind === "TMap") {
     const key = resolveTypeNode(cx, t.key);
@@ -1088,12 +1092,12 @@ export function invarianceNote(s: Type, t: Type): string {
     "which lets a write through one type break the other)";
 }
 
-// Whether s has a tuple type and t an array type of the union of its element types.
+// Whether s has a mutable tuple type and t an array type of the union of its element types.
 function tupleToUnionArray(s: Type, t: Type): boolean {
   for (const m of s) {
     for (const x of t) {
       if (
-        m.k === "arr" && x.k === "arr" && m.tuple !== undefined && x.tuple === undefined &&
+        m.k === "arr" && x.k === "arr" && m.tuple !== undefined && !m.readonly && x.tuple === undefined &&
         typeEquals(m.elem, x.elem)
       ) {
         return true;

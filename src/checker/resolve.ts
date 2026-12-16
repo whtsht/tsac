@@ -344,7 +344,7 @@ function typeArgsApplied(
     }
     const d = p.default;
     if (d === undefined) continue;
-    const filled = substType(cx, d, bound, pos);
+    const filled = substType(cx, d, bound, new Map(), pos);
     bound.set(p.id, filled);
     types.push(filled);
   }
@@ -380,7 +380,7 @@ function aliasInstance(cx: Cx, entry: TypeEntry, args: Type[], pos: number): Typ
     const c = p.constraint;
     const a = bound.get(p.id);
     if (cx.dry === 0 && c !== undefined && a !== undefined) {
-      cx.constraints.push({ arg: a, constraint: substType(cx, c, bound, pos), pos: pos });
+      cx.constraints.push({ arg: a, constraint: substType(cx, c, bound, new Map(), pos), pos: pos });
     }
   }
   const keys: string[] = [];
@@ -577,46 +577,60 @@ export function checkRestType(cx: Cx, t: Type, pos: number): void {
 }
 
 export function substitute(cx: Cx, t: Type, map: Map<number, Type>, pos: number): Type {
-  const out = substType(cx, t, map, pos);
+  const out = substType(cx, t, map, new Map(), pos);
   resolvePending(cx);
   return out;
 }
 
-function substType(cx: Cx, t: Type, map: Map<number, Type>, pos: number): Type {
+// copies holds the instance of each object literal type that this substitution has instantiated, by the
+// id of the object literal type, so that the instance of a cyclic one is cyclic as well.
+function substType(
+  cx: Cx,
+  t: Type,
+  map: Map<number, Type>,
+  copies: Map<number, ObjType>,
+  pos: number,
+): Type {
   let out: Type = NEVER;
-  for (const m of t) out = union(out, substMember(cx, m, map, pos));
+  for (const m of t) out = union(out, substMember(cx, m, map, copies, pos));
   return out;
 }
 
-function substMember(cx: Cx, m: Member, map: Map<number, Type>, pos: number): Type {
+function substMember(
+  cx: Cx,
+  m: Member,
+  map: Map<number, Type>,
+  copies: Map<number, ObjType>,
+  pos: number,
+): Type {
   if (m.k === "param") {
     const r = map.get(m.param.id);
     return r === undefined ? [m] : r;
   }
   if (m.k === "arr") {
-    if (m.tuple === undefined) return arrayOf(substType(cx, m.elem, map, pos));
+    if (m.tuple === undefined) return arrayOf(substType(cx, m.elem, map, copies, pos));
     const elems: Type[] = [];
-    for (const e of m.tuple) elems.push(substType(cx, e, map, pos));
+    for (const e of m.tuple) elems.push(substType(cx, e, map, copies, pos));
     return tupleOf(elems, m.readonly);
   }
   if (m.k === "map") {
     return [{
       k: "map",
-      key: substType(cx, m.key, map, pos),
-      value: substType(cx, m.value, map, pos),
+      key: substType(cx, m.key, map, copies, pos),
+      value: substType(cx, m.value, map, copies, pos),
       set: m.set,
     }];
   }
   if (m.k === "fn") {
     const params: FnParam[] = [];
     for (const p of m.params) {
-      params.push({ name: p.name, type: substType(cx, p.type, map, pos), optional: p.optional });
+      params.push({ name: p.name, type: substType(cx, p.type, map, copies, pos), optional: p.optional });
     }
     return [{
       k: "fn",
       params: params,
       rest: m.rest,
-      ret: m.ret === undefined ? undefined : substType(cx, m.ret, map, pos),
+      ret: m.ret === undefined ? undefined : substType(cx, m.ret, map, copies, pos),
     }];
   }
   if (m.k === "obj" && m.obj.typeArgs.length > 0) {
@@ -624,22 +638,23 @@ function substMember(cx: Cx, m: Member, map: Map<number, Type>, pos: number): Ty
     const entry = cx.genericClasses.get(own.id);
     if (entry === undefined) return [m];
     const args: Type[] = [];
-    for (const a of m.obj.typeArgs) args.push(substType(cx, a, map, pos));
+    for (const a of m.obj.typeArgs) args.push(substType(cx, a, map, copies, pos));
     return classInstanceType(cx, entry, own, args, pos);
   }
   // An object literal type is instantiated by instantiating its properties, as tsc instantiates an anonymous
   // object type (getObjectTypeInstantiation). Only a type literal in a generic signature mentions a type
-  // parameter; a cycle of object literal types goes through a top-level alias, which mentions none.
-  if (m.k === "obj" && isTypeLiteral(m.obj) && mentionsParam([m])) {
-    const props: Prop[] = [];
-    for (const p of m.obj.props) {
-      props.push({ name: p.name, type: substType(cx, p.type, map, pos), method: p.method });
-    }
+  // parameter. The instance is recorded before its properties are instantiated, as tsc caches an
+  // instantiation, so that a cycle through a generic type alias, as in
+  // `type List<T> = { value: T; next: List<T> } | null`, becomes a cycle of instances.
+  if (m.k === "obj" && isTypeLiteral(m.obj)) {
+    const known = copies.get(m.obj.id);
+    if (known !== undefined) return [{ k: "obj", obj: known }];
+    if (!mentionsParam([m])) return [m];
     const obj: ObjType = {
       id: cx.nextObjId,
       name: undefined,
-      props: props,
-      ready: true,
+      props: [],
+      ready: false,
       aliases: [],
       nominal: false,
       base: undefined,
@@ -647,6 +662,11 @@ function substMember(cx: Cx, m: Member, map: Map<number, Type>, pos: number): Ty
       generic: undefined,
     };
     cx.nextObjId += 1;
+    copies.set(m.obj.id, obj);
+    for (const p of m.obj.props) {
+      obj.props.push({ name: p.name, type: substType(cx, p.type, map, copies, pos), method: p.method });
+    }
+    obj.ready = true;
     return [{ k: "obj", obj: obj }];
   }
   return [m];

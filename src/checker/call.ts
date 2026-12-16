@@ -839,7 +839,9 @@ function checkArrayMethod(
       report(cx, a.pos, "concat is only supported with an argument of an array type");
       return errorResult();
     }
-    const other = argTo(cx, a.pos, r, arrTy);
+    // concat copies the elements, so any array whose element type is elem, a tuple included, is an argument.
+    const copied = arrayElem(r.ty);
+    const other = copied !== undefined && typeEquals(copied, elem) ? r.e : argTo(cx, a.pos, r, arrTy);
     return { e: { k: "arrfn", fn: "concat", elem: rep, args: [obj.e, other] }, ty: arrTy, rep: "arr" };
   }
   if (name === "slice") {

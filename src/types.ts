@@ -37,7 +37,9 @@ export type Type = Member[];
 
 // A tuple type `[A, B]` is an arr member whose elem is the union of its elements' types and whose tuple holds
 // the elements' types. As in TypeScript's emit, a tuple is an array at run time: it has the representation
-// of an array of its elem, so a tuple is assignable to an array of that elem.
+// of an array of its elem. A tuple keeps the type of each position: it is assignable to an array type only
+// when each element type is the array's element type (arrayAssignable), and the checker rejects writes to its
+// elements and to its length.
 
 // The type of an optional parameter includes undefined. When a function type's rest is true, its last
 // parameter is a rest parameter of an array type, which is optional.
@@ -327,6 +329,18 @@ export function arrayOf(elem: Type): Type {
   return [{ k: "arr", elem: elem, tuple: undefined }];
 }
 
+// Whether an array or tuple type is assignable to the array type `elem[]`. zelk keeps arrays invariant, so
+// that a write through one type cannot put a value of another type where the other type reads it. A tuple
+// is assignable only when each of its element types is elem, so that a write through the array keeps the
+// type of every position. tsc relates a tuple to the array of the union of its element types.
+export function arrayAssignable(m: Member & { k: "arr" }, elem: Type): boolean {
+  if (!typeEquals(m.elem, elem)) return false;
+  for (const e of m.tuple ?? []) {
+    if (!typeEquals(e, elem)) return false;
+  }
+  return true;
+}
+
 export function hasTuple(t: Type): boolean {
   for (const m of t) {
     if (m.k === "arr" && m.tuple !== undefined) return true;
@@ -556,7 +570,7 @@ function memberAssignable(m: Member, t: Type): boolean {
     if (x.k === "unknown") return true;
     if (m.k === "obj" && x.k === "obj") {
       if (objRelated(m.obj, x.obj, "eq")) return true;
-    } else if (m.k === "arr" && x.k === "arr" && x.tuple === undefined && typeEquals(m.elem, x.elem)) {
+    } else if (m.k === "arr" && x.k === "arr" && x.tuple === undefined && arrayAssignable(m, x.elem)) {
       return true;
     } else if (memberEquals(m, x) || (m.k === x.k && isBaseMember(x))) return true;
   }

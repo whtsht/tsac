@@ -19,8 +19,6 @@ const back = u as Entry[];
 console.log(back.length);
 const x = ["a", 2] as Entry;
 console.log(x[1]);
-const arr: (string | number)[] = x;
-console.log(arr.length);
 const s2: [string, string] = ["a", "b"];
 const joined: string[] = s2;
 joined.push("c");

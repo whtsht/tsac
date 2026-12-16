@@ -1018,9 +1018,29 @@ export function invarianceNote(s: Type, t: Type): string {
     return " zelk compares class types by name (tsc compares them by their members, so it can accept a " +
       "value that is not an instance of the class)";
   }
+  if (tupleToUnionArray(s, t)) {
+    return " zelk requires every element type of a tuple to be identical to the element type of the array " +
+      "(tsc accepts the array of the union of the element types, which lets a write through the array put a " +
+      "value of one element type in the position of another)";
+  }
   if (!assignableCovariant(s, t)) return "";
   return " zelk requires corresponding properties to have identical types (tsc relates them covariantly, " +
     "which lets a write through one type break the other)";
+}
+
+// Whether s has a tuple type and t an array type of the union of its element types.
+function tupleToUnionArray(s: Type, t: Type): boolean {
+  for (const m of s) {
+    for (const x of t) {
+      if (
+        m.k === "arr" && x.k === "arr" && m.tuple !== undefined && x.tuple === undefined &&
+        typeEquals(m.elem, x.elem)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function nominalMismatch(s: Type, t: Type): boolean {

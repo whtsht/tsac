@@ -1,6 +1,7 @@
 import { AssignOp, Expr } from "../ast.ts";
 import { ArithOp, ClassDesc, isNullableRep, lvalueRep, repOfType, TExpr } from "../tir.ts";
 import {
+  arrayAssignable,
   assignable,
   assignmentReduced,
   BOOLEAN,
@@ -496,7 +497,7 @@ function covered(m: Member, t: Type): boolean {
     } else if (m.k === "obj" || x.k === "obj") {
       if (m.k === "obj" && x.k === "obj" && derivesFrom(m.obj, x.obj)) return true;
     } else if (m.k === "arr" || x.k === "arr") {
-      if (m.k === "arr" && x.k === "arr" && x.tuple === undefined && typeEquals(m.elem, x.elem)) return true;
+      if (m.k === "arr" && x.k === "arr" && x.tuple === undefined && arrayAssignable(m, x.elem)) return true;
       if (m.k === "arr" && x.k === "arr" && x.tuple !== undefined && typeEquals([m], [x])) return true;
     } else if (m.k === "fn" || x.k === "fn") {
       if (m.k === "fn" && x.k === "fn" && typeEquals([m], [x])) return true;

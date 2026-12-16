@@ -1,0 +1,25 @@
+const t: [number, string] = [1, "a"];
+const c = t.concat(t);
+console.log(c.length);
+const sp: (number | string)[] = [...t];
+sp.fill("z");
+console.log(t[0] * 2, sp.length);
+const sp2: (number | string)[] = [0, ...t];
+console.log(sp2.length);
+for (const x of t) console.log(x);
+
+const s: [string, string] = ["a", "b"];
+console.log(s.includes("b"), s.join("-"));
+const sl = t.slice();
+sl.fill("q");
+console.log(t[0] + 1, sl.length);
+t.forEach((v, i, arr) => console.log(i, v, arr.length));
+const set = new Set(s);
+console.log(set.size);
+const [h, ...rest] = t;
+rest.push(5);
+console.log(h, rest.length, t.length);
+const nn: [number, number] = [1, 2];
+const arr: number[] = nn;
+arr.push(3);
+console.log(arr.length, nn.length);

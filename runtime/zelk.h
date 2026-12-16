@@ -255,8 +255,9 @@ double zelk_arr_push_all(TsArray *a, TsArray *b);
 bool zelk_arr_includes_f64(TsArray *a, double v);
 bool zelk_arr_includes_str(TsArray *a, TsString *v);
 int64_t zelk_arr_pop(TsArray *a);
-TsArray *zelk_arr_concat(TsArray *a, TsArray *b);
-TsArray *zelk_arr_slice(TsArray *a, double start, double end);
+// The new array's elem_type is the element type of its static type, not the one of a.
+TsArray *zelk_arr_concat(TsArray *a, TsArray *b, const char *elem_type);
+TsArray *zelk_arr_slice(TsArray *a, double start, double end, const char *elem_type);
 static inline int64_t zelk_arr_index(TsArray *a, double i) {
   if (!(i >= 0 && i < (double)a->len)) return -1;
   uint32_t k = (uint32_t)i;

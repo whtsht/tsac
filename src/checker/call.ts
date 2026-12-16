@@ -987,9 +987,9 @@ function checkPushSpread(
   let src = r.e;
   if (acceptsUndefined(from)) {
     const copy: TExpr = {
-      k: "arrfn",
+      k: "arrcopy",
       fn: "slice",
-      elem: rep,
+      elemType: typeToString(from),
       args: [src, { k: "num", v: 0 }, { k: "num", v: Infinity }],
     };
     src = { k: "arrfn", fn: "fillholes", elem: rep, args: [copy] };
@@ -1040,13 +1040,15 @@ function checkArrayMethod(
     // concat copies the elements, so any array whose element type is elem, a tuple included, is an argument.
     const copied = arrayElem(r.ty);
     const other = copied !== undefined && typeEquals(copied, elem) ? r.e : argTo(cx, a.pos, r, arrTy);
-    return { e: { k: "arrfn", fn: "concat", elem: rep, args: [obj.e, other] }, ty: arrTy, rep: "arr" };
+    const copy: TExpr = { k: "arrcopy", fn: "concat", elemType: typeToString(elem), args: [obj.e, other] };
+    return { e: copy, ty: arrTy, rep: "arr" };
   }
   if (name === "slice") {
     const defaults: TExpr[] = [{ k: "num", v: 0 }, { k: "num", v: Infinity }];
     const args = checkArgs(cx, e, env, obj.e, [NUMBER, NUMBER], 0, defaults);
     if (args === undefined) return errorResult();
-    return { e: { k: "arrfn", fn: "slice", elem: rep, args: args }, ty: arrayOf(elem), rep: "arr" };
+    const copy: TExpr = { k: "arrcopy", fn: "slice", elemType: typeToString(elem), args: args };
+    return { e: copy, ty: arrayOf(elem), rep: "arr" };
   }
   if (name === "fill") {
     const first = e.args[0];

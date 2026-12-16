@@ -79,6 +79,7 @@ export function checkArrayLit(
   const ctxElem = expected === undefined ? undefined : onlyArrayElem(expected);
   const items: ArrayItem[] = [];
   let acc: Type = NEVER;
+  let spreadAcc: Type = NEVER;
   for (const x of e.elems) {
     if (x.kind === "Spread") {
       const given = checkValue(cx, x.expr, env, ctxElem === undefined ? undefined : arrayOf(ctxElem));
@@ -99,7 +100,7 @@ export function checkArrayLit(
         );
       }
       if (ctxElem !== undefined && elem !== undefined) checkAssignable(cx, x.pos, elem, ctxElem);
-      if (elem !== undefined) acc = union(acc, elem);
+      if (elem !== undefined) spreadAcc = union(spreadAcc, elem);
       items.push({ r: r, spread: elem, pos: x.pos });
     } else {
       const r = constant ? checkConst(cx, x, env) : checkValue(cx, x, env, ctxElem);
@@ -117,8 +118,9 @@ export function checkArrayLit(
     );
     return errorResult();
   }
-  if (ctxElem === undefined && acc.length === 0) return errorResult();
-  const elem: Type = ctxElem !== undefined ? ctxElem : constant ? acc : widen(acc);
+  if (ctxElem === undefined && acc.length === 0 && spreadAcc.length === 0) return errorResult();
+  // The element types of a spread array are declared types, which widening a literal does not change.
+  const elem: Type = ctxElem !== undefined ? ctxElem : union(constant ? acc : widen(acc), spreadAcc);
   const rep = elemRepOfType(elem);
   const literal = (elems: TExpr[]): TExpr => ({
     k: "arrlit",

@@ -43,6 +43,22 @@ interface ParseState {
   inClass: boolean;
   usedMarks: Map<number, boolean>;
   temps: number;
+  // The names bound by parameters and in function bodies since the start of the current top-level
+  // statement (nest counts the parameter lists and function bodies being parsed), and the classes that
+  // the statement lifts out of function bodies.
+  bound: string[];
+  nest: number;
+  lifted: ClassDecl[];
+  // The lifted classes of the statement, checked when it ends: a name bound after the class counts too.
+  liftChecks: LiftCheck[];
+}
+
+interface LiftCheck {
+  name: string;
+  from: number;
+  to: number;
+  boundFrom: number;
+  boundTo: number;
 }
 
 const RESERVED: string[] = [
@@ -180,6 +196,7 @@ function bindingName(st: ParseState): string {
     return "";
   }
   st.i += 1;
+  if (st.nest > 0) st.bound.push(t.text);
   return t.text;
 }
 
@@ -534,8 +551,11 @@ function parseArrow(st: ParseState): Expr {
   const params: ArrowParam[] = [];
   const prologue: Stmt[] = [];
   if (!isPunct(st, "(")) {
+    st.nest += 1;
+    const name = bindingName(st);
+    st.nest -= 1;
     params.push({
-      name: bindingName(st),
+      name: name,
       type: undefined,
       optional: false,
       rest: false,
@@ -886,7 +906,7 @@ function parsePrimary(st: ParseState): Expr {
       return rejectExpr(
         st,
         t.pos,
-        "class expressions are only supported as the initializer of a top-level 'const' declaration",
+        "class expressions are only supported as the initializer of a 'const' declaration",
       );
     }
     if (UNSUPPORTED_EXPR_KEYWORDS.includes(t.text)) {
@@ -1397,6 +1417,13 @@ function parseParams(st: ParseState, prologue: Stmt[] | undefined): Param[] {
 }
 
 function parseParamName(st: ParseState, prologue: Stmt[] | undefined): string {
+  st.nest += 1;
+  const name = parseParamNameIn(st, prologue);
+  st.nest -= 1;
+  return name;
+}
+
+function parseParamNameIn(st: ParseState, prologue: Stmt[] | undefined): string {
   if (!isPunct(st, "[") && !isPunct(st, "{")) return bindingName(st);
   if (prologue === undefined) {
     err(st, cur(st).pos, "destructuring parameters are only supported in a function implementation");
@@ -1465,7 +1492,9 @@ function parseFunctionBody(st: ParseState, prologue: Stmt[]): Stmt[] {
   st.loopDepth = 0;
   st.switchDepth = 0;
   st.inFunction = true;
+  st.nest += 1;
   const body = parseBlock(st);
+  st.nest -= 1;
   st.inFunction = savedFunction;
   st.loopDepth = savedLoop;
   st.switchDepth = savedSwitch;
@@ -1596,6 +1625,55 @@ function parseClassExpressionDecl(st: ParseState): ClassDecl {
   const c = parseClassRest(st, name, pos, false);
   expectSemicolon(st);
   return c;
+}
+
+// `const X = class ... {}` in a function body, where the class uses no local of an enclosing function:
+// the class is lifted to the top level under a unique name, as closure conversion lifts a function that
+// has no free variables (Johnsson, "Lambda lifting", 1985), and X names it in the rest of the block.
+// A class is created again each time the function runs; the lifted class is created once, which no
+// program can tell apart unless the class has static properties, so those are rejected.
+function parseLiftedClass(st: ParseState): Stmt {
+  const start = st.i;
+  const bound = st.bound.length;
+  const savedInClass = st.inClass;
+  const c = parseClassExpressionDecl(st);
+  st.inClass = savedInClass;
+  if (st.failed) return { kind: "Empty", pos: c.pos };
+  if (c.staticProps.length > 0) {
+    err(st, c.pos, "static properties of a class expression in a function are not supported yet");
+  }
+  st.liftChecks.push({
+    name: c.name,
+    from: start + 4,
+    to: st.i,
+    boundFrom: bound + 1,
+    boundTo: st.bound.length,
+  });
+  const alias: Stmt = { kind: "ClassAlias", name: c.name, target: c.name + "$" + c.pos, pos: c.pos };
+  c.name = alias.target;
+  st.lifted.push(c);
+  return alias;
+}
+
+// A lifted class must use no name that an enclosing function binds, wherever in the function the binding is.
+function checkLifted(st: ParseState): void {
+  for (const lc of st.liftChecks) {
+    const outer = st.bound.slice(0, lc.boundFrom - 1);
+    outer.push(lc.name);
+    for (const n of st.bound.slice(lc.boundTo)) outer.push(n);
+    const own = st.bound.slice(lc.boundFrom, lc.boundTo);
+    for (let k = lc.from; k < lc.to; k++) {
+      const t = st.toks[k];
+      if (t === undefined || t.kind !== "ident" || own.includes(t.text) || !outer.includes(t.text)) continue;
+      const before = st.toks[k - 1];
+      if (before !== undefined && before.kind === "punct" && (before.text === "." || before.text === "?.")) {
+        continue;
+      }
+      err(st, t.pos, "A class expression in a function cannot use '" + t.text + "', a name of the function");
+      break;
+    }
+  }
+  st.liftChecks = [];
 }
 
 function isClassExpressionDecl(st: ParseState): boolean {
@@ -2114,6 +2192,10 @@ function parseStatementInto(st: ParseState, topLevel: boolean, body: Stmt[]): vo
     body.push(parseClassExpressionDecl(st));
     return;
   }
+  if (!topLevel && st.inFunction && isClassExpressionDecl(st)) {
+    body.push(parseLiftedClass(st));
+    return;
+  }
   const n = next(st);
   if ((isKeyword(st, "let") || isKeyword(st, "const")) && !(n.kind === "ident" && n.text === "enum")) {
     for (const d of parseVarDecls(st)) body.push(d);
@@ -2430,6 +2512,10 @@ export function parse(src: string, base: number, diags: Diag[]): Program {
     inClass: false,
     usedMarks: new Map(),
     temps: 0,
+    bound: [],
+    nest: 0,
+    lifted: [],
+    liftChecks: [],
   };
   const imports: ImportDecl[] = [];
   const exports: ExportName[] = [];
@@ -2440,8 +2526,19 @@ export function parse(src: string, base: number, diags: Diag[]): Program {
       if (!st.failed) imports.push(d);
     } else if (isKeyword(st, "export") && next(st).kind === "punct" && next(st).text === "{") {
       parseExportList(st, imports, exports);
-    } else if (isKeyword(st, "export")) parseExport(st, body);
-    else parseStatementInto(st, true, body);
+    } else {
+      const first = body.length;
+      st.bound = [];
+      if (isKeyword(st, "export")) parseExport(st, body);
+      else parseStatementInto(st, true, body);
+      // A lifted class goes before the statement that contained it, so that it is declared first.
+      const stmts = body.slice(first);
+      while (body.length > first) body.pop();
+      for (const c of st.lifted) body.push(c);
+      for (const s of stmts) body.push(s);
+      st.lifted = [];
+      checkLifted(st);
+    }
   }
   for (let i = 0; i < toks.length && !st.failed; i++) {
     const t = toks[i];

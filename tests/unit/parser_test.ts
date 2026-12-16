@@ -131,6 +131,8 @@ function st(s: Stmt): string {
       return "(continue)";
     case "Block":
       return "{" + s.body.map(st).join(" ") + "}";
+    case "ClassAlias":
+      return "(alias " + s.name + " " + s.target + ")";
     case "TypeDecl":
       return "(" + (s.exported ? "export " : "") + (s.isInterface ? "interface" : "type") + " " + s.name +
         tyParams(s.typeParams) + (s.extends.length > 0 ? " extends " + s.extends.map(ty).join(",") : "") +
@@ -299,6 +301,10 @@ Deno.test("automatic semicolon insertion", () => {
   assertEquals(p("a\n(b)\nc +\nd"), "(call a b)\n(+ c d)");
   assertEquals(p("type T = { a: number\nb: string }"), "(type T {a:number b:string})");
   assertEquals(p("class A { x: number\nstatic y = 1 }"), "(class A (x:number) (static y = 1))");
+  assertEquals(
+    p("function f(): number { const C = class { x: number = 1 }; return 0 }"),
+    "(class C$33 (x:number = 1) (synthesized constructor () ))\n(function f ():number (alias C C$33) (return 0))",
+  );
   assertEquals(p('import { a } from "./m.ts"\nexport { a }'), "(import a ./m.ts)\n(export a)");
   assertEquals(rejects("let x = 1 let y = 2"), true);
   assertEquals(rejects("for (let i = 0\ni < 1\ni += 1) {}"), true);

@@ -274,10 +274,14 @@ function parsePrimaryType(st: ParseState): TypeNode {
     const n = t.text;
     if (
       n === "number" || n === "string" || n === "boolean" || n === "undefined" || n === "null" ||
-      n === "void" || n === "unknown" || n === "any"
+      n === "void" || n === "unknown" || n === "any" || n === "symbol"
     ) {
       st.i += 1;
       return { kind: "TPrim", name: n, pos: t.pos };
+    }
+    if (n === "unique" && next(st).kind === "ident" && next(st).text === "symbol") {
+      err(st, t.pos, "'unique symbol' types are only allowed on const declarations.");
+      return { kind: "TPrim", name: "unknown", pos: t.pos };
     }
     if (n === "Map") {
       st.i += 1;
@@ -397,7 +401,7 @@ function canFollowTypeArgs(st: ParseState): boolean {
   return false;
 }
 
-const UNSUPPORTED_TYPE_NAMES: string[] = ["never", "object", "symbol", "bigint"];
+const UNSUPPORTED_TYPE_NAMES: string[] = ["never", "object", "bigint"];
 
 function parseObjectType(st: ParseState): TypeNode {
   const pos = cur(st).pos;
@@ -1250,7 +1254,15 @@ function parseDeclarator(st: ParseState, decl: "let" | "const", pos: number, out
   let type: TypeNode | undefined = undefined;
   if (!st.failed && isPunct(st, ":")) {
     st.i += 1;
-    type = parseType(st);
+    const t = cur(st);
+    // `unique symbol` (TypeScript handbook) is a subtype of symbol that only a const declaration may name; zelk
+    // gives it the type symbol.
+    if (decl === "const" && t.kind === "ident" && t.text === "unique" && next(st).text === "symbol") {
+      st.i += 2;
+      type = { kind: "TPrim", name: "symbol", pos: t.pos };
+    } else {
+      type = parseType(st);
+    }
   }
   let init: Expr | undefined = undefined;
   if (!st.failed) {
@@ -1646,6 +1658,24 @@ function memberName(st: ParseState): Token | undefined {
       marked: false,
     };
   }
+  // A computed name `[X]` is kept as the text "[X]". The checker resolves X to a unique symbol, as tsc
+  // requires for a class member (TS1166, TS1168).
+  const close = st.toks[st.i + 2];
+  if (
+    t.kind === "punct" && t.text === "[" && n.kind === "ident" && close !== undefined &&
+    close.kind === "punct" && close.text === "]"
+  ) {
+    st.i += 3;
+    return {
+      kind: "ident",
+      text: "[" + n.text + "]",
+      value: "",
+      num: 0,
+      pos: t.pos,
+      nlBefore: t.nlBefore,
+      marked: false,
+    };
+  }
   err(st, t.pos, "unsupported class member: " + describe(t));
   return undefined;
 }
@@ -1798,6 +1828,9 @@ function parseClassRest(st: ParseState, name: string, pos: number, isAbstractCla
     const m = memberName(st);
     if (m === undefined) break;
     const isPrivateName = m.text.slice(0, 1) === "#";
+    if (isStatic && m.text.slice(0, 1) === "[") {
+      err(st, t.pos, "static members with computed names are not supported yet");
+    }
     if (isPrivateName && mods.access !== undefined) {
       err(st, t.pos, "An accessibility modifier cannot be used with a private identifier.");
     }
@@ -2603,9 +2636,12 @@ export function parse(src: string, base: number, diags: Diag[]): Program {
   return { imports: imports, exports: exports, body: body, prelude: preludeNames(toks, imports, body) };
 }
 
+// The NativeError constructors of src/prelude/regexp.ts (ECMA-262 20.5.6).
+export const NATIVE_ERRORS: string[] = ["TypeError", "RangeError", "SyntaxError", "URIError"];
+
 // The names of src/prelude/regexp.ts that the tokens may refer to: RegExp for a regular expression literal,
-// ZelkString, which holds the code of the methods replace, match and split of strings, and Error, which an
-// abstract method throws.
+// ZelkString, which holds the code of the methods replace, match and split of strings, Error, which an
+// abstract method throws, and the NativeError constructors.
 function preludeNames(toks: Token[], imports: ImportDecl[], body: Stmt[]): string[] {
   const names: string[] = [];
   for (const t of toks) {
@@ -2613,6 +2649,7 @@ function preludeNames(toks: Token[], imports: ImportDecl[], body: Stmt[]): strin
     if (t.kind === "regex") name = "RegExp";
     else if (t.kind === "ident" && (t.text === "RegExp" || t.text === "RegExpExecArray")) name = t.text;
     else if (t.kind === "ident" && (t.text === "Error" || t.text === "abstract")) name = "Error";
+    else if (t.kind === "ident" && NATIVE_ERRORS.includes(t.text)) name = t.text;
     else if (t.kind === "ident" && t.text === "RegExpMatchArray") name = t.text;
     else if (t.kind === "ident" && (t.text === "replace" || t.text === "match" || t.text === "split")) {
       name = "ZelkString";

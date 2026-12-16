@@ -1,4 +1,5 @@
 import { Expr, TypeNode } from "../ast.ts";
+import { NATIVE_ERRORS } from "../parser.ts";
 import {
   elemRepOfType,
   elemValueRep,
@@ -8,6 +9,8 @@ import {
   repOfType,
   StrFn,
   strFnRep,
+  SymFn,
+  symFnRep,
   TExpr,
   VarSym,
 } from "../tir.ts";
@@ -24,6 +27,7 @@ import {
   NUMBER,
   ObjType,
   STRING,
+  SYMBOL,
   Type,
   typeEquals,
   TypeParamInfo,
@@ -60,7 +64,7 @@ import {
 } from "./env.ts";
 import { checkCast, checkExpr, checkObjectOf, checkValue } from "./expr.ts";
 import { checkMapMethod } from "./map.ts";
-import { memberOf, withConstraints } from "./access.ts";
+import { memberOf, symbolElement, withConstraints } from "./access.ts";
 import { invarianceNote, mentionsParam, resolveType, satisfies, substitute } from "./resolve.ts";
 import {
   addCall,
@@ -85,7 +89,14 @@ function isBuiltinObject(cx: Cx, e: Expr, name: string): boolean {
 }
 
 export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
-  const callee = e.callee;
+  const callee = e.callee.kind === "Index" ? symbolElement(cx, e.callee) ?? e.callee : e.callee;
+  if (callee !== e.callee) {
+    return checkCall(
+      cx,
+      { kind: "Call", callee: callee, typeArgs: e.typeArgs, args: e.args, pos: e.pos },
+      env,
+    );
+  }
   if (callee.kind === "Member" && isBuiltinObject(cx, callee.object, "console") && callee.name === "log") {
     const args: TExpr[] = [];
     let i = 0;
@@ -97,6 +108,9 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
           a.pos,
           "console.log arguments must be of a primitive type (got '" + typeToString(r.ty) + "')",
         );
+      }
+      if (hasMember(r.ty, "sym")) {
+        report(cx, a.pos, "console.log of a symbol is not supported; use String(symbol)");
       }
       if (i === 0 && e.args.length > 1 && hasMember(r.ty, "str") && !isFormatFree(r.ty)) {
         report(
@@ -132,6 +146,30 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     const args = checkArgs(cx, e, env, undefined, [NUMBER], 1, []);
     if (args === undefined) return errorResult();
     return strFnResult("fromCharCode", args);
+  }
+  if (callee.kind === "Ident" && callee.name === "Symbol" && lookup(cx, "Symbol") === undefined) {
+    // ECMA-262 20.4.1.1: Symbol(description) makes a new symbol; new Symbol() throws a TypeError.
+    const args = checkArgs(cx, e, env, undefined, [STRING], 0, []);
+    if (args === undefined) return errorResult();
+    return symFnResult(args.length === 0 ? "anon" : "new", args);
+  }
+  if (callee.kind === "Member" && isBuiltinObject(cx, callee.object, "Symbol") && callee.name === "for") {
+    if (onlyArg(cx, e, "Symbol.for") === undefined) return errorResult();
+    const args = checkArgs(cx, e, env, undefined, [STRING], 1, []);
+    if (args === undefined) return errorResult();
+    return symFnResult("for", args);
+  }
+  if (callee.kind === "Ident" && callee.name === "String" && lookup(cx, "String") === undefined) {
+    // ECMA-262 22.1.1.1 converts a symbol to its descriptive string; zelk supports no other argument.
+    const a = onlyArg(cx, e, "String");
+    if (a === undefined) return errorResult();
+    const r = checkExpr(cx, a, env, false);
+    if (failed(r)) return errorResult();
+    if (!typeEquals(r.ty, SYMBOL)) {
+      report(cx, a.pos, "String(value) is only supported for a symbol (got '" + typeToString(r.ty) + "')");
+      return errorResult();
+    }
+    return { e: { k: "tostr", e: r.e }, ty: STRING, rep: "str" };
   }
   if (callee.kind === "Ident" && callee.name === "parseInt" && lookup(cx, "parseInt") === undefined) {
     const args = checkArgs(cx, e, env, undefined, [STRING, NUMBER], 1, [{ k: "num", v: 0 }]);
@@ -174,11 +212,14 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     if (e.typeArgs !== undefined) return rejectTypeArgs(cx, e);
     return checkFnCall(cx, f, e.args, e.pos, env);
   }
-  if (b.k === "class" && callee.kind === "Ident" && callee.name === "Error") {
-    // ECMA-262 20.5.1.1: Error(message) creates an error as new Error(message) does.
+  if (
+    b.k === "class" && callee.kind === "Ident" &&
+    (callee.name === "Error" || NATIVE_ERRORS.includes(callee.name))
+  ) {
+    // ECMA-262 20.5.1.1 and 20.5.6.1.1: Error(message) creates an error as new Error(message) does.
     const made: Expr & { kind: "New" } = {
       kind: "New",
-      callee: "Error",
+      callee: callee.name,
       typeArgs: undefined,
       args: e.args,
       pos: e.pos,
@@ -853,6 +894,10 @@ function checkArgs(
   return out;
 }
 
+function symFnResult(fn: SymFn, args: TExpr[]): Checked {
+  return { e: { k: "symfn", fn: fn, args: args }, ty: SYMBOL, rep: symFnRep(fn) };
+}
+
 function strFnResult(fn: StrFn, args: TExpr[]): Checked {
   const rep = strFnRep(fn);
   const ty = rep === "f64" ? NUMBER : rep === "bool" ? BOOLEAN : STRING;
@@ -886,6 +931,63 @@ function checkArgType(cx: Cx, pos: number, r: Checked, param: Type): void {
         typeToString(param) + "'." + invarianceNote(r.ty, param),
     );
   }
+}
+
+// `a.push(...b)` appends the elements of `b`, read with the array iterator (a hole reads as undefined), after `b`
+// is evaluated as a whole, so `a.push(...a)` doubles `a` (ECMA-262 ArgumentListEvaluation, Array.prototype.push).
+function checkPushSpread(
+  cx: Cx,
+  a: Expr & { kind: "Spread" },
+  obj: Checked,
+  elem: Type,
+  env: Env,
+): Checked {
+  const arrTy = arrayOf(elem);
+  const r = checkValue(cx, a.expr, env, arrTy);
+  if (failed(r)) return errorResult();
+  const from = arrayElem(r.ty);
+  if (from === undefined) {
+    report(
+      cx,
+      a.pos,
+      "Spread syntax is only supported on arrays, but the type is '" + typeToString(widen(r.ty)) + "'.",
+    );
+    return errorResult();
+  }
+  // The elements of `b` are the arguments, so each is checked against the element type, as tsc checks a spread
+  // against a rest parameter; the array itself is not, so a subtype array is accepted.
+  if (!assignable(from, elem)) {
+    report(
+      cx,
+      a.pos,
+      "Argument of type '" + typeToString(from) + "' is not assignable to parameter of type '" +
+        typeToString(elem) + "'." + invarianceNote(from, elem),
+    );
+    return errorResult();
+  }
+  const rep = elemRepOfType(elem);
+  if (elemRepOfType(from) !== rep) {
+    report(
+      cx,
+      a.pos,
+      "Spreading an array of '" + typeToString(from) + "' into an array of '" + typeToString(elem) +
+        "' is not supported (the elements have different representations).",
+    );
+    return errorResult();
+  }
+  let src = r.e;
+  if (acceptsUndefined(from)) {
+    const copy: TExpr = {
+      k: "arrfn",
+      fn: "slice",
+      elem: rep,
+      args: [src, { k: "num", v: 0 }, { k: "num", v: Infinity }],
+    };
+    src = { k: "arrfn", fn: "fillholes", elem: rep, args: [copy] };
+  }
+  invalidateProperty(cx, env, "length");
+  invalidateMissingElements(cx, env);
+  return { e: { k: "arrfn", fn: "pushall", elem: rep, args: [obj.e, src] }, ty: NUMBER, rep: "f64" };
 }
 
 function checkArrayMethod(
@@ -1065,6 +1167,10 @@ function checkMethodCall(
   const cls = classOf(cx, obj.ty);
   if (cls === undefined && e.typeArgs !== undefined) return rejectTypeArgs(cx, e);
   if (obj.rep === "map") return checkMapMethod(cx, e, callee, obj, env);
+  if (obj.rep === "sym" && callee.name === "toString") {
+    if (!arityOk(cx, e.pos, e.args.length, 0, 0)) return errorResult();
+    return { e: { k: "tostr", e: obj.e }, ty: STRING, rep: "str" };
+  }
   if (cls !== undefined) return checkClassMethodCall(cx, e, callee, obj, cls, env);
   if (obj.rep === "obj") return checkPropCall(cx, e, callee, obj, env);
   if (obj.rep === "str") {
@@ -1090,6 +1196,7 @@ function checkMethodCall(
   if (elem !== undefined && callee.name === "push") {
     const a = onlyArg(cx, e, "push");
     if (a === undefined) return errorResult();
+    if (a.kind === "Spread") return checkPushSpread(cx, a, obj, elem, env);
     const value = elemArgTo(cx, a.pos, checkValue(cx, a, env, elem), elem);
     invalidateProperty(cx, env, "length");
     invalidateMissingElements(cx, env);

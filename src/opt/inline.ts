@@ -294,6 +294,8 @@ function mapExpr(c: Copy, e: TExpr): TExpr {
       return { k: "strlen", e: mapExpr(c, e.e) };
     case "strfn":
       return { k: "strfn", fn: e.fn, args: mapExprs(c, e.args) };
+    case "symfn":
+      return { k: "symfn", fn: e.fn, args: mapExprs(c, e.args) };
     case "arrlit":
       return { k: "arrlit", elem: e.elem, elemType: e.elemType, elems: mapExprs(c, e.elems) };
     case "newarr":

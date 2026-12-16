@@ -340,6 +340,7 @@ function flow(f: Frame, e: TExpr, dst: string): void {
       flow(f, e.e, ESCAPE);
       return;
     case "strfn":
+    case "symfn":
     case "arrfn":
     case "mapfn":
     case "math":

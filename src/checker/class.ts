@@ -783,8 +783,10 @@ export function methodKey(m: Method): string {
 // the tag, so that the name stays a C identifier and differs from the names of other members.
 function memberCName(m: Method): string {
   const priv = m.name.slice(0, 1) === "#";
-  const tag = m.kind === "method" ? "m" : m.kind;
-  return "_" + (priv ? "p" : "") + tag + "_" + (priv ? m.name.slice(1) : m.name);
+  const computed = m.name.slice(0, 1) === "[";
+  const tag = (m.kind === "method" ? "m" : m.kind) + (computed ? "s" : "");
+  return "_" + (priv ? "p" : "") + tag + "_" +
+    (priv ? m.name.slice(1) : computed ? m.name.slice(1, -1) : m.name);
 }
 
 export function findAccessor(cls: ClassSym, name: string): FuncSym | undefined {

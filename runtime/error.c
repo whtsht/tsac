@@ -73,6 +73,9 @@ static void print_uncaught(TsValue v) {
   case ZELK_TAG_STRING:
     fprintf(stderr, "error: Uncaught \"%s\"\n", utf8_encode(v.u.str, &len));
     return;
+  case ZELK_TAG_SYMBOL:
+    fprintf(stderr, "error: Uncaught %s\n", utf8_encode(zelk_str_from_sym(v.u.sym), &len));
+    return;
   default:
     fprintf(stderr, "error: Uncaught %s\n", utf8_encode(zelk_typeof(v), &len));
   }

@@ -161,6 +161,7 @@ export function childExprs(e: TExpr): TExpr[] {
     case "let":
       return [e.init, e.body];
     case "strfn":
+    case "symfn":
     case "arrfn":
     case "mapfn":
     case "math":

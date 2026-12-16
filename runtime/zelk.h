@@ -36,6 +36,17 @@ double zelk_str_index_of(TsString *s, TsString *search, double pos);
 TsString *zelk_str_repeat(TsString *s, double count);
 TsString *zelk_str_from_char_code(double code);
 
+// A symbol is identified by its address. description is NULL for a symbol made without one.
+typedef struct TsSymbol {
+  TsString *description;
+} TsSymbol;
+
+TsSymbol *zelk_sym_anon(void);
+TsSymbol *zelk_sym_new(TsString *description);
+TsSymbol *zelk_sym_for(TsString *key);
+TsString *zelk_sym_description(TsSymbol *s);
+TsString *zelk_str_from_sym(TsSymbol *s);
+
 typedef struct TsArray {
   uint32_t len;
   uint32_t cap;
@@ -90,6 +101,7 @@ typedef struct TsValue {
     double num;
     bool boolean;
     TsString *str;
+    TsSymbol *sym;
     TsArray *arr;
     TsObject *obj;
     TsMap *map;
@@ -108,6 +120,7 @@ typedef struct TsValue {
 #define ZELK_TAG_NULL 7u
 #define ZELK_TAG_HOLE 8u
 #define ZELK_TAG_FUNCTION 9u
+#define ZELK_TAG_SYMBOL 10u
 
 #define ZELK_UNDEFINED ((TsValue){ZELK_TAG_UNDEFINED, {.num = 0}})
 #define ZELK_NULL ((TsValue){ZELK_TAG_NULL, {.num = 0}})
@@ -136,6 +149,7 @@ static inline void *zelk_unhole_ptr(void *p) { return p == ZELK_HOLE_PTR ? NULL 
 static inline TsValue zelk_box_num(double v) { return (TsValue){ZELK_TAG_NUMBER, {.num = v}}; }
 static inline TsValue zelk_box_bool(bool v) { return (TsValue){ZELK_TAG_BOOLEAN, {.boolean = v}}; }
 static inline TsValue zelk_box_str(TsString *v) { return (TsValue){ZELK_TAG_STRING, {.str = v}}; }
+static inline TsValue zelk_box_sym(TsSymbol *v) { return (TsValue){ZELK_TAG_SYMBOL, {.sym = v}}; }
 static inline TsValue zelk_box_arr(TsArray *v) { return (TsValue){ZELK_TAG_ARRAY, {.arr = v}}; }
 static inline TsValue zelk_box_obj(TsObject *v) { return (TsValue){ZELK_TAG_OBJECT, {.obj = v}}; }
 static inline TsValue zelk_box_map(TsMap *v) { return (TsValue){ZELK_TAG_MAP, {.map = v}}; }
@@ -234,6 +248,7 @@ double zelk_arr_push_ptr(TsArray *a, void *v);
 double zelk_arr_push_val(TsArray *a, TsValue v);
 double zelk_arr_push_nbool(TsArray *a, TsValue v);
 double zelk_arr_push_nf64(TsArray *a, TsValue v);
+double zelk_arr_push_all(TsArray *a, TsArray *b);
 bool zelk_arr_includes_f64(TsArray *a, double v);
 bool zelk_arr_includes_str(TsArray *a, TsString *v);
 int64_t zelk_arr_pop(TsArray *a);

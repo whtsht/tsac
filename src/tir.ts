@@ -6,6 +6,7 @@ export type Rep =
   | "f64"
   | "bool"
   | "str"
+  | "sym"
   | "arr"
   | "obj"
   | "map"
@@ -121,6 +122,7 @@ export type TExpr =
   | { k: "concat"; l: TExpr; r: TExpr }
   | { k: "strlen"; e: TExpr }
   | { k: "strfn"; fn: StrFn; args: TExpr[] }
+  | { k: "symfn"; fn: SymFn; args: TExpr[] }
   | { k: "arrlit"; elem: Rep; elemType: string; elems: TExpr[] }
   | { k: "newarr"; elem: Rep; len: TExpr; elemType: string }
   | { k: "arrlen"; e: TExpr }
@@ -184,7 +186,15 @@ export function strFnRep(fn: StrFn): Rep {
   return "str";
 }
 
-export type ArrFn = "includes" | "pop" | "concat" | "slice" | "fill" | "fillholes";
+// "anon" is Symbol(), "new" is Symbol(description), "for" is Symbol.for(key), and "description" is the property
+// of that name.
+export type SymFn = "anon" | "new" | "for" | "description";
+
+export function symFnRep(fn: SymFn): Rep {
+  return fn === "description" ? "nstr" : "sym";
+}
+
+export type ArrFn = "includes" | "pop" | "concat" | "slice" | "fill" | "fillholes" | "pushall";
 
 export type MapFn =
   | "new"
@@ -262,6 +272,7 @@ function repOfMember(m: Member): Rep {
   if (m.k === "num") return "f64";
   if (m.k === "bool") return "bool";
   if (m.k === "str") return "str";
+  if (m.k === "sym") return "sym";
   if (m.k === "arr") return "arr";
   if (m.k === "obj") return "obj";
   if (m.k === "map") return "map";
@@ -404,10 +415,18 @@ export function repOf(e: TExpr): Rep {
       return e.checked ? elemValueRep(e.elem) : orUndefinedRep(e.elem);
     case "strfn":
       return strFnRep(e.fn);
+    case "symfn":
+      return symFnRep(e.fn);
     case "mapfn":
       return mapFnRep(e.fn);
     case "arrfn":
-      return e.fn === "pop" ? orUndefinedRep(e.elem) : e.fn === "includes" ? "bool" : "arr";
+      return e.fn === "pop"
+        ? orUndefinedRep(e.elem)
+        : e.fn === "includes"
+        ? "bool"
+        : e.fn === "pushall"
+        ? "f64"
+        : "arr";
     case "var":
       return repOfType(e.sym.declared);
     case "assign":
@@ -498,12 +517,15 @@ export function hasSideEffect(e: TExpr): boolean {
       return e.init !== undefined || anySideEffect(e.args);
     case "prop":
       return hasSideEffect(e.obj);
+    case "symfn":
+      return e.fn !== "description" || anySideEffect(e.args);
     case "strfn":
       return e.fn === "repeat" || e.fn === "join" || isUriFn(e.fn) || anySideEffect(e.args);
     case "mapfn":
       return e.fn === "set" || e.fn === "delete" || anySideEffect(e.args);
     case "arrfn":
-      return e.fn === "pop" || e.fn === "concat" || e.fn === "fill" || anySideEffect(e.args);
+      return e.fn === "pop" || e.fn === "pushall" || e.fn === "concat" || e.fn === "fill" ||
+        anySideEffect(e.args);
     case "index":
       return hasSideEffect(e.arr) || hasSideEffect(e.index);
     case "math":

@@ -233,19 +233,21 @@ export function inferCall(
   const argExprs = rest ? packRest(cx, given, params.length, required, pos) : fixedArgs(cx, given);
   if (argExprs === undefined) return undefined;
   if (!arityOk(cx, pos, argExprs.length, required, params.length)) return undefined;
+  const map = new Map<number, Type>();
+  if (typeArgs !== undefined && !explicitTypeArgs(cx, typeParams, typeArgs, map, pos)) return undefined;
+  // With type arguments, tsc instantiates the signature first, so every argument is checked below against its
+  // instantiated parameter type; without them, the arguments are checked first to infer the type arguments.
   const checked: (Checked | undefined)[] = [];
-  for (let i = 0; i < argExprs.length; i++) {
+  for (let i = 0; i < argExprs.length && typeArgs === undefined; i++) {
     const a = argExprs[i];
     const p = params[i];
     if (a === undefined || p === undefined) break;
     const expected = mentionsParam(p.declared) ? undefined : p.declared;
     checked.push(contextSensitive(a) ? undefined : checkValue(cx, a, env, expected));
   }
-  const map = new Map<number, Type>();
   const names = new Map<number, string>();
   for (const tp of typeParams) names.set(tp.id, tp.name);
-  if (typeArgs !== undefined && !explicitTypeArgs(cx, typeParams, typeArgs, map, pos)) return undefined;
-  for (let i = 0; i < checked.length && typeArgs === undefined; i++) {
+  for (let i = 0; i < checked.length; i++) {
     const c = checked[i];
     const p = params[i];
     if (c === undefined || p === undefined || failed(c)) continue;

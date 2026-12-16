@@ -137,6 +137,14 @@ export function predeclare(cx: Cx, scope: Scope, stmts: Stmt[], isTopLevel: bool
       }
       continue;
     }
+    if (s.kind === "ClassAlias") {
+      const b = cx.mod.top.names.get(s.target);
+      if (b === undefined || b.k !== "class") continue;
+      if (scope.names.has(s.name)) {
+        report(cx, s.pos, "Cannot redeclare block-scoped variable '" + s.name + "'.");
+      } else scope.names.set(s.name, b);
+      continue;
+    }
     const nested = s.kind === "FuncDecl" && !isTopLevel;
     if (s.kind !== "VarDecl" && !nested) continue;
     if (scope.names.has(s.name)) {

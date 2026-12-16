@@ -9,7 +9,10 @@ function tyArgs(args: TypeNode[] | undefined): string {
 
 function tyParams(ps: TypeParam[]): string {
   if (ps.length === 0) return "";
-  return "<" + ps.map((p) => p.name + (p.constraint ? " extends " + ty(p.constraint) : "")).join(",") + ">";
+  return "<" +
+    ps.map((p) =>
+      p.name + (p.constraint ? " extends " + ty(p.constraint) : "") + (p.default ? " = " + ty(p.default) : "")
+    ).join(",") + ">";
 }
 
 function ty(t: TypeNode): string {
@@ -128,9 +131,11 @@ function st(s: Stmt): string {
       return "(continue)";
     case "Block":
       return "{" + s.body.map(st).join(" ") + "}";
+    case "ClassAlias":
+      return "(alias " + s.name + " " + s.target + ")";
     case "TypeDecl":
       return "(" + (s.exported ? "export " : "") + (s.isInterface ? "interface" : "type") + " " + s.name +
-        tyParams(s.typeParams) +
+        tyParams(s.typeParams) + (s.extends.length > 0 ? " extends " + s.extends.map(ty).join(",") : "") +
         " " + ty(s.type) + ")";
     case "ClassDecl": {
       const fn = (name: string, params: Param[], ret: string, body: Stmt[]) =>
@@ -296,6 +301,10 @@ Deno.test("automatic semicolon insertion", () => {
   assertEquals(p("a\n(b)\nc +\nd"), "(call a b)\n(+ c d)");
   assertEquals(p("type T = { a: number\nb: string }"), "(type T {a:number b:string})");
   assertEquals(p("class A { x: number\nstatic y = 1 }"), "(class A (x:number) (static y = 1))");
+  assertEquals(
+    p("function f(): number { const C = class { x: number = 1 }; return 0 }"),
+    "(class C$33 (x:number = 1) (synthesized constructor () ))\n(function f ():number (alias C C$33) (return 0))",
+  );
   assertEquals(p('import { a } from "./m.ts"\nexport { a }'), "(import a ./m.ts)\n(export a)");
   assertEquals(rejects("let x = 1 let y = 2"), true);
   assertEquals(rejects("for (let i = 0\ni < 1\ni += 1) {}"), true);
@@ -391,7 +400,8 @@ Deno.test("syntax creating holes and unsupported syntax are rejected", () => {
       "type T = { new (): T };",
       "type T = { f() };",
       "type T = { a: number b: number };",
-      "interface A extends B { a: number }",
+      "interface A extends { a: number }",
+      "interface A extends B | C { a: number }",
       "type T = never;",
       "function f(): void { type T = number; }",
     ]
@@ -542,7 +552,15 @@ Deno.test("type parameters and type arguments", () => {
   assertEquals(p("interface I<T> { a: T }"), "(interface I<T> {a:T})");
   assertEquals(p("type P<A, B> = Map<A, B>;"), "(type P<A,B> Map<A,B>)");
   assertEquals(rejects("class A { constructor<T>() {} }"), true);
-  assertEquals(rejects("function f<T = number>(): void {}"), true);
+  assertEquals(
+    p("function f<T extends string = 'a', U = T>(): void {}"),
+    '(function f<T extends string = "a",U = T> ():void )',
+  );
+  assertEquals(p("interface I<T = number> { a: T }"), "(interface I<T = number> {a:T})");
+  assertEquals(
+    p("interface A<T> extends B<T>, ns.C { a: T }"),
+    "(interface A<T> extends B<T>,ns.C {a:T})",
+  );
 });
 
 Deno.test("positions are offset by the base of the file", () => {

@@ -142,6 +142,7 @@ export function childExprs(e: TExpr): TExpr[] {
     case "typeof":
     case "typeis":
     case "instanceof":
+    case "isarray":
     case "cast":
     case "tostr":
     case "strlen":

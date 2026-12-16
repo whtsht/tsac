@@ -336,6 +336,9 @@ TsMap *zelk_map_set(TsMap *m, TsMapKey key, TsValue value);
 bool zelk_map_has(TsMap *m, TsMapKey key);
 bool zelk_map_delete(TsMap *m, TsMapKey key);
 double zelk_map_size(TsMap *m);
+TsMap *zelk_set_from_arr(TsArray *a, bool string_keys);
+TsMap *zelk_set_from_str(TsString *s);
+TsArray *zelk_set_to_arr(TsMap *m);
 TsMapIter zelk_map_iter(TsMap *m);
 TsMapEntry *zelk_map_next(TsMapIter *it);
 

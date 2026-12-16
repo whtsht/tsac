@@ -587,6 +587,12 @@ function mapFnName(fn: MapFn): string {
       return "zelk_map_copy";
     case "get":
       return "zelk_map_get";
+    case "fromarr":
+      return "zelk_set_from_arr";
+    case "fromstr":
+      return "zelk_set_from_str";
+    case "toarr":
+      return "zelk_set_to_arr";
     case "set":
       return "zelk_map_set";
     case "has":
@@ -854,6 +860,13 @@ function expr(st: EmitState, e: TExpr): string {
       return "({ TsValue " + t + " = " + convert(expr(st, e.e), rep, "val") + "; " + tests.join(" || ") +
         "; })";
     }
+    case "isarray": {
+      const rep = repOf(e.e);
+      if (rep === "arr") return after(st, e.e, "true");
+      if (rep === "narr") return "ZELK_IS_PTR(" + expr(st, e.e) + ")";
+      if (rep === "val") return "(" + expr(st, e.e) + ".tag == ZELK_TAG_ARRAY)";
+      return after(st, e.e, "false");
+    }
     case "instanceof": {
       const rep = repOf(e.e);
       const desc = "&zelk_class_" + classNumber(st, e.cls);
@@ -915,6 +928,12 @@ function expr(st: EmitState, e: TExpr): string {
     case "mapfn": {
       if (e.fn === "new") return mapFnName(e.fn) + "(" + (e.stringKeys ? "true" : "false") + ")";
       const s = sequence(st, e.args);
+      if (e.fn === "fromarr") {
+        return withDecls(
+          s.decls,
+          mapFnName(e.fn) + "(" + s.vals[0] + ", " + (e.stringKeys ? "true" : "false") + ")",
+        );
+      }
       const args: string[] = [];
       let i = 0;
       for (const v of s.vals) {

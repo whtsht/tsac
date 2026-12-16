@@ -108,6 +108,7 @@ export type TExpr =
   | { k: "typeof"; e: TExpr }
   | { k: "typeis"; e: TExpr; name: string }
   | { k: "instanceof"; e: TExpr; cls: ClassDesc }
+  | { k: "isarray"; e: TExpr }
   | {
     k: "cast";
     e: TExpr;
@@ -185,12 +186,23 @@ export function strFnRep(fn: StrFn): Rep {
 
 export type ArrFn = "includes" | "pop" | "concat" | "slice" | "fill" | "fillholes";
 
-export type MapFn = "new" | "copy" | "get" | "set" | "has" | "delete" | "size";
+export type MapFn =
+  | "new"
+  | "copy"
+  | "get"
+  | "set"
+  | "has"
+  | "delete"
+  | "size"
+  | "fromarr"
+  | "fromstr"
+  | "toarr";
 
 export function mapFnRep(fn: MapFn): Rep {
   if (fn === "get") return "val";
   if (fn === "has" || fn === "delete") return "bool";
   if (fn === "size") return "f64";
+  if (fn === "toarr") return "arr";
   return "map";
 }
 
@@ -368,6 +380,7 @@ export function repOf(e: TExpr): Rep {
     case "truthy":
     case "typeis":
     case "instanceof":
+    case "isarray":
     case "and":
     case "or":
       return "bool";
@@ -459,6 +472,7 @@ export function hasSideEffect(e: TExpr): boolean {
     case "typeof":
     case "typeis":
     case "instanceof":
+    case "isarray":
       return hasSideEffect(e.e);
     case "coalesce":
     case "logical":

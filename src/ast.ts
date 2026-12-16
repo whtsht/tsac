@@ -18,6 +18,7 @@ export type TypeNode =
 export interface TypeParam {
   name: string;
   constraint: TypeNode | undefined;
+  default: TypeNode | undefined;
   pos: number;
 }
 
@@ -171,6 +172,8 @@ export interface TypeDecl {
   isInterface: boolean;
   name: string;
   typeParams: TypeParam[];
+  // The `extends` clause of an interface; empty otherwise.
+  extends: TypeNode[];
   type: TypeNode;
   exported: boolean;
   pos: number;
@@ -249,6 +252,7 @@ export type Stmt =
   | FuncDecl
   | TypeDecl
   | ClassDecl
+  | { kind: "ClassAlias"; name: string; target: string; pos: number }
   | { kind: "ExprStmt"; expr: Expr; pos: number }
   | { kind: "If"; cond: Expr; then: Stmt; else: Stmt | undefined; pos: number }
   | { kind: "While"; cond: Expr; body: Stmt; pos: number }

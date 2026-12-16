@@ -33,6 +33,7 @@ import {
 import { writableVar } from "./access.ts";
 import { rejectUnknown } from "./call.ts";
 import {
+  arityOk,
   Binding,
   Checked,
   ClassSym,
@@ -270,6 +271,49 @@ export function checkInstanceOf(cx: Cx, e: Expr & { kind: "InstanceOf" }, env: E
     return { e: { k: "bool", v: false }, ty: BOOLEAN, rep: "bool", t: t, f: f, n: n };
   }
   return { e: { k: "instanceof", e: l.e, cls: cls.desc }, ty: BOOLEAN, rep: "bool", t: t, f: f, n: n };
+}
+
+export function isArrayIsArray(cx: Cx, e: Expr & { kind: "Call" }): boolean {
+  const c = e.callee;
+  return c.kind === "Member" && c.name === "isArray" && c.object.kind === "Ident" &&
+    c.object.name === "Array" &&
+    lookup(cx, "Array") === undefined;
+}
+
+// `Array.isArray(x)` is IsArray (ECMA-262 7.2.2). zelk has no proxies, so it is whether x is an array. Its
+// declaration in lib.es5.d.ts is the type guard `arg is any[]`.
+function checkIsArray(cx: Cx, e: Expr & { kind: "Call" }, env: Env): CondResult {
+  const t = cloneEnv(env);
+  const f = cloneEnv(env);
+  let n = NO_NARROWING;
+  const arg = e.args[0];
+  if (!arityOk(cx, e.pos, e.args.length, 1, 1) || arg === undefined) {
+    return { e: { k: "bool", v: false }, ty: BOOLEAN, rep: "bool", t: t, f: f, n: n };
+  }
+  const l = checkExpr(cx, arg, env, false);
+  const ref = narrowRef(cx, arg, env);
+  if (ref !== undefined) {
+    const unsupported = unsupportedByIsArray(ref.declared);
+    if (unsupported !== undefined) {
+      report(cx, e.pos, "narrowing a value of type '" + unsupported + "' by Array.isArray is not supported");
+    } else {
+      narrowIn(t, ref, { k: "isarray", isEq: true }, true);
+      narrowIn(f, ref, { k: "isarray", isEq: false }, true);
+      n = refNarrowing(ref, { k: "isarray", isEq: true });
+    }
+  }
+  if (failed(l)) return { e: { k: "bool", v: false }, ty: BOOLEAN, rep: "bool", t: t, f: f, n: n };
+  return { e: { k: "isarray", e: l.e }, ty: BOOLEAN, rep: "bool", t: t, f: f, n: n };
+}
+
+// tsc narrows these members to an intersection with any[] (or any[] itself), which zelk cannot represent.
+function unsupportedByIsArray(declared: Type): string | undefined {
+  for (const m of declared) {
+    if (m.k === "unknown" || m.k === "param" || m.k === "obj" || m.k === "map" || m.k === "fn") {
+      return typeToString([m]);
+    }
+  }
+  return undefined;
 }
 
 function hasObjectLike(t: Type): boolean {
@@ -636,6 +680,7 @@ export function checkCond(cx: Cx, e: Expr, env: Env): CondResult {
   if (e.kind === "Binary" && (e.op === "===" || e.op === "!==")) return checkEquality(cx, e, env);
   if (e.kind === "Binary" && e.op === "??") return checkCoalesceCond(cx, e, env);
   if (e.kind === "InstanceOf") return checkInstanceOf(cx, e, env);
+  if (e.kind === "Call" && isArrayIsArray(cx, e)) return checkIsArray(cx, e, env);
   if (
     e.kind === "Assign" && e.op === "=" && e.target.kind === "Ident" && unparen(e.value).kind !== "ArrayLit"
   ) {

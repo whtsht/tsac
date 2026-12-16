@@ -345,6 +345,24 @@ function aliasInstance(cx: Cx, entry: TypeEntry, args: Type[], pos: number): Typ
     report(cx, pos, "Type instantiation is excessively deep and possibly infinite.");
     return NEVER;
   }
+  // Every use checks the constraints, as in tsc, except a use inside another instance's body: the
+  // declaration of that body has been checked with its own type parameters.
+  const bound = new Map<number, Type>();
+  const bindings = new Map<string, Type>();
+  for (let i = 0; i < entry.params.length; i++) {
+    const p = entry.params[i];
+    const a = args[i];
+    if (p === undefined || a === undefined) continue;
+    bound.set(p.id, a);
+    bindings.set(p.name, a);
+  }
+  for (const p of entry.params) {
+    const c = p.constraint;
+    const a = bound.get(p.id);
+    if (cx.dry === 0 && c !== undefined && a !== undefined) {
+      cx.constraints.push({ arg: a, constraint: substType(cx, c, bound, pos), pos: pos });
+    }
+  }
   const keys: string[] = [];
   for (const a of args) keys.push(typeKey(a));
   const key = keys.join(",");
@@ -353,20 +371,7 @@ function aliasInstance(cx: Cx, entry: TypeEntry, args: Type[], pos: number): Typ
   const saved = cx.mod;
   const savedParams = cx.typeParams;
   cx.mod = entry.mod;
-  const bindings = new Map<string, Type>();
-  for (let i = 0; i < entry.params.length; i++) {
-    const p = entry.params[i];
-    const a = args[i];
-    if (p !== undefined && a !== undefined) bindings.set(p.name, a);
-  }
   cx.typeParams = bindings;
-  for (let i = 0; i < entry.decl.typeParams.length; i++) {
-    const c = entry.decl.typeParams[i]?.constraint;
-    const a = args[i];
-    if (c !== undefined && a !== undefined) {
-      cx.constraints.push({ arg: a, constraint: resolveTypeNode(cx, c), pos: pos });
-    }
-  }
   cx.dry += 1;
   entry.resolving = true;
   cx.aliasDepth += 1;

@@ -627,23 +627,59 @@ function substMember(cx: Cx, m: Member, map: Map<number, Type>, pos: number): Ty
     for (const a of m.obj.typeArgs) args.push(substType(cx, a, map, pos));
     return classInstanceType(cx, entry, own, args, pos);
   }
+  // An object literal type is instantiated by instantiating its properties, as tsc instantiates an anonymous
+  // object type (getObjectTypeInstantiation). Only a type literal in a generic signature mentions a type
+  // parameter; a cycle of object literal types goes through a top-level alias, which mentions none.
+  if (m.k === "obj" && isTypeLiteral(m.obj) && mentionsParam([m])) {
+    const props: Prop[] = [];
+    for (const p of m.obj.props) {
+      props.push({ name: p.name, type: substType(cx, p.type, map, pos), method: p.method });
+    }
+    const obj: ObjType = {
+      id: cx.nextObjId,
+      name: undefined,
+      props: props,
+      ready: true,
+      aliases: [],
+      nominal: false,
+      base: undefined,
+      typeArgs: [],
+      generic: undefined,
+    };
+    cx.nextObjId += 1;
+    return [{ k: "obj", obj: obj }];
+  }
   return [m];
 }
 
+function isTypeLiteral(o: ObjType): boolean {
+  return o.name === undefined && o.typeArgs.length === 0;
+}
+
 export function mentionsParam(t: Type): boolean {
+  return mentionsParamIn(t, new Map<number, boolean>());
+}
+
+function mentionsParamIn(t: Type, seen: Map<number, boolean>): boolean {
   for (const m of t) {
     if (m.k === "param") return true;
-    if (m.k === "arr" && mentionsParam(m.elem)) return true;
-    if (m.k === "map" && (mentionsParam(m.key) || mentionsParam(m.value))) return true;
+    if (m.k === "arr" && mentionsParamIn(m.elem, seen)) return true;
+    if (m.k === "map" && (mentionsParamIn(m.key, seen) || mentionsParamIn(m.value, seen))) return true;
     if (m.k === "fn") {
-      if (m.ret !== undefined && mentionsParam(m.ret)) return true;
+      if (m.ret !== undefined && mentionsParamIn(m.ret, seen)) return true;
       for (const p of m.params) {
-        if (mentionsParam(p.type)) return true;
+        if (mentionsParamIn(p.type, seen)) return true;
       }
     }
     if (m.k === "obj") {
       for (const a of m.obj.typeArgs) {
-        if (mentionsParam(a)) return true;
+        if (mentionsParamIn(a, seen)) return true;
+      }
+      if (isTypeLiteral(m.obj) && !seen.has(m.obj.id)) {
+        seen.set(m.obj.id, true);
+        for (const p of m.obj.props) {
+          if (mentionsParamIn(p.type, seen)) return true;
+        }
       }
     }
   }

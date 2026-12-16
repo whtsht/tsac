@@ -5,7 +5,7 @@ export type Member =
   | { k: "bool"; lit: boolean }
   | { k: "str"; lit: string | undefined }
   | { k: "arr"; elem: Type }
-  | { k: "map"; key: Type; value: Type }
+  | { k: "map"; key: Type; value: Type; set: boolean }
   | { k: "obj"; obj: ObjType }
   | { k: "fn"; params: FnParam[]; rest: boolean; ret: Type | undefined }
   | { k: "null" }
@@ -330,12 +330,19 @@ export function arrayElem(t: Type): Type | undefined {
 }
 
 export function mapOf(key: Type, value: Type): Type {
-  return [{ k: "map", key: key, value: value }];
+  return [{ k: "map", key: key, value: value, set: false }];
+}
+
+// A Set<T> is a map member whose value type is undefined, as QuickJS keeps Map and Set in one record kind
+// that its `magic` argument tells apart.
+export function setOf(elem: Type): Type {
+  return [{ k: "map", key: elem, value: UNDEFINED, set: true }];
 }
 
 export interface MapArgs {
   key: Type;
   value: Type;
+  set: boolean;
 }
 
 export function onlyMap(t: Type): MapArgs | undefined {
@@ -343,7 +350,7 @@ export function onlyMap(t: Type): MapArgs | undefined {
   for (const m of t) {
     if (m.k !== "map") continue;
     if (found !== undefined) return undefined;
-    found = { key: m.key, value: m.value };
+    found = { key: m.key, value: m.value, set: m.set };
   }
   return found;
 }
@@ -367,7 +374,9 @@ function memberEquals(a: Member, b: Member): boolean {
   if (a.k === "bool" && b.k === "bool") return a.lit === b.lit;
   if (a.k === "str" && b.k === "str") return a.lit === b.lit;
   if (a.k === "arr" && b.k === "arr") return typeEquals(a.elem, b.elem);
-  if (a.k === "map" && b.k === "map") return typeEquals(a.key, b.key) && typeEquals(a.value, b.value);
+  if (a.k === "map" && b.k === "map") {
+    return a.set === b.set && typeEquals(a.key, b.key) && typeEquals(a.value, b.value);
+  }
   if (a.k === "obj" && b.k === "obj") return objRelated(a.obj, b.obj, "same");
   if (a.k === "fn" && b.k === "fn") return fnEquals(a, b);
   if (a.k === "param" && b.k === "param") return a.param.id === b.param.id;
@@ -774,7 +783,8 @@ function membersToString(t: Type, aliases: string[]): string {
     parts.push(elem.includes(" | ") || isFnType(m.elem) ? "(" + elem + ")[]" : elem + "[]");
   }
   for (const m of t) {
-    if (m.k === "map") parts.push("Map<" + typeToString(m.key) + ", " + typeToString(m.value) + ">");
+    if (m.k === "map" && m.set) parts.push("Set<" + typeToString(m.key) + ">");
+    else if (m.k === "map") parts.push("Map<" + typeToString(m.key) + ", " + typeToString(m.value) + ">");
   }
   for (const a of aliases) parts.push(a);
   for (const m of t) {

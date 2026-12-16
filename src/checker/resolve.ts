@@ -16,6 +16,7 @@ import {
   numLit,
   ObjType,
   Prop,
+  setOf,
   STRING,
   strLit,
   Type,
@@ -503,7 +504,12 @@ function substMember(cx: Cx, m: Member, map: Map<number, Type>, pos: number): Ty
   }
   if (m.k === "arr") return [{ k: "arr", elem: substType(cx, m.elem, map, pos) }];
   if (m.k === "map") {
-    return [{ k: "map", key: substType(cx, m.key, map, pos), value: substType(cx, m.value, map, pos) }];
+    return [{
+      k: "map",
+      key: substType(cx, m.key, map, pos),
+      value: substType(cx, m.value, map, pos),
+      set: m.set,
+    }];
   }
   if (m.k === "fn") {
     const params: FnParam[] = [];
@@ -554,7 +560,7 @@ export function typeKey(t: Type): string {
     if (m.k === "param") parts.push("P" + m.param.id);
     else if (m.k === "obj") parts.push("O" + m.obj.id);
     else if (m.k === "arr") parts.push("A(" + typeKey(m.elem) + ")");
-    else if (m.k === "map") parts.push("M(" + typeKey(m.key) + "," + typeKey(m.value) + ")");
+    else if (m.k === "map") parts.push((m.set ? "S(" : "M(") + typeKey(m.key) + "," + typeKey(m.value) + ")");
     else if (m.k === "fn") {
       const ps: string[] = [];
       for (const p of m.params) ps.push((p.optional ? "?" : "") + typeKey(p.type));
@@ -731,6 +737,25 @@ export function resolveType(cx: Cx, t: TypeNode): Type {
   return out;
 }
 
+// `Set<T>` where the module declares no type named Set.
+function builtinSet(cx: Cx, t: TypeNode & { kind: "TRef" }): Type {
+  const arg = t.args?.[0];
+  if (t.args?.length !== 1 || arg === undefined) {
+    report(cx, t.pos, "Generic type 'Set<T>' requires 1 type argument(s).");
+    return setOf(STRING);
+  }
+  const elem = resolveTypeNode(cx, arg);
+  if (!typeEquals(elem, STRING) && !typeEquals(elem, NUMBER)) {
+    report(
+      cx,
+      arg.pos,
+      "Set elements must be of type 'string' or 'number' (got '" + typeToString(elem) + "')",
+    );
+    return setOf(STRING);
+  }
+  return setOf(elem);
+}
+
 function resolveTypeNode(cx: Cx, t: TypeNode): Type {
   if (t.kind === "TArray") {
     cx.arrayDepth += 1;
@@ -788,6 +813,7 @@ function resolveTypeNode(cx: Cx, t: TypeNode): Type {
         report(cx, t.pos, "'Array<T>' is not supported; write the array type as 'T[]'");
         return NUMBER;
       }
+      if (entry === undefined && t.name === "Set") return builtinSet(cx, t);
       if (entry === undefined) {
         report(cx, t.pos, "Cannot find name '" + t.name + "'.");
         return NUMBER;

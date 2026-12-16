@@ -1,17 +1,21 @@
 import { Expr } from "../ast.ts";
 import { MapFn, mapFnRep, repOfType, TExpr } from "../tir.ts";
 import {
+  arrayElem,
   assignable,
   BOOLEAN,
   MapArgs,
   mapOf,
+  NUMBER,
   onlyMap,
+  setOf,
   STRING,
   Type,
   typeEquals,
   typeToString,
   UNDEFINED,
   union,
+  widen,
 } from "../types.ts";
 import { arityOk, Checked, coerce, coerceTo, Cx, Env, errorResult, failed, report } from "./context.ts";
 import { invalidateProperty } from "./env.ts";
@@ -29,12 +33,18 @@ function mapExpr(fn: MapFn, args: TExpr[], m: MapArgs, ty: Type): Checked {
   };
 }
 
+function expectedMap(expected: Type | undefined, set: boolean): MapArgs | undefined {
+  const m = expected === undefined ? undefined : onlyMap(expected);
+  return m !== undefined && m.set === set ? m : undefined;
+}
+
 export function checkNew(cx: Cx, e: Expr & { kind: "New" }, env: Env, expected: Type | undefined): Checked {
   const b = lookup(cx, e.callee);
   if (b !== undefined && b.k === "class") return checkNewClass(cx, e, b.cls, env);
   if (e.callee === "Array" && b === undefined) return checkNewArray(cx, e, env, expected);
+  if (e.callee === "Set" && b === undefined) return checkNewSet(cx, e, env, expected);
   if (e.callee !== "Map" || b !== undefined) {
-    report(cx, e.pos, "'new' is only supported with classes and the built-in Map and Array");
+    report(cx, e.pos, "'new' is only supported with classes and the built-in Map, Set and Array");
     return errorResult();
   }
   let m: MapArgs | undefined = undefined;
@@ -50,7 +60,7 @@ export function checkNew(cx: Cx, e: Expr & { kind: "New" }, env: Env, expected: 
   if (!arityOk(cx, e.pos, e.args.length, 0, 1)) return errorResult();
   const a = e.args[0];
   if (a === undefined) {
-    if (m === undefined && expected !== undefined) m = onlyMap(expected);
+    if (m === undefined) m = expectedMap(expected, false);
     if (m === undefined) {
       report(
         cx,
@@ -65,7 +75,7 @@ export function checkNew(cx: Cx, e: Expr & { kind: "New" }, env: Env, expected: 
   const r = checkExpr(cx, a, env, false);
   if (failed(r)) return errorResult();
   const src = r.ty.length === 1 ? onlyMap(r.ty) : undefined;
-  if (src === undefined) {
+  if (src === undefined || src.set) {
     report(
       cx,
       a.pos,
@@ -85,6 +95,78 @@ export function checkNew(cx: Cx, e: Expr & { kind: "New" }, env: Env, expected: 
   return mapExpr("copy", [r.e], src, r.ty);
 }
 
+// `new Set()`, `new Set<T>()`, and `new Set(iterable)` for an array, a string or a Set to copy.
+function checkNewSet(cx: Cx, e: Expr & { kind: "New" }, env: Env, expected: Type | undefined): Checked {
+  let declared: Type | undefined = undefined;
+  if (e.typeArgs !== undefined) {
+    const elem = e.typeArgs[0];
+    if (e.typeArgs.length !== 1 || elem === undefined) {
+      report(cx, e.pos, "Expected 1 type arguments, but got " + e.typeArgs.length + ".");
+      return errorResult();
+    }
+    declared = onlyMap(
+      resolveType(cx, { kind: "TRef", name: "Set", qualifier: undefined, args: [elem], pos: e.pos }),
+    )?.key;
+  }
+  if (!arityOk(cx, e.pos, e.args.length, 0, 1)) return errorResult();
+  const a = e.args[0];
+  if (a === undefined) {
+    const m = declared !== undefined
+      ? { key: declared, value: UNDEFINED, set: true }
+      : expectedMap(expected, true);
+    if (m === undefined) {
+      report(
+        cx,
+        e.pos,
+        "'new Set()' needs a type argument or an expected Set type (without them, tsc gives it the type " +
+          "'Set<unknown>')",
+      );
+      return errorResult();
+    }
+    return mapExpr("new", [], m, setOf(m.key));
+  }
+  const r = checkExpr(cx, a, env, false);
+  if (failed(r)) return errorResult();
+  const src = r.ty.length === 1 ? onlyMap(r.ty) : undefined;
+  const elem = src !== undefined ? (src.set ? src.key : undefined) : arrayElem(r.ty) ??
+    (r.rep === "str" ? STRING : undefined);
+  if (elem === undefined) {
+    report(
+      cx,
+      a.pos,
+      "'new Set(...)' is only supported with an array, a string or a Set (got '" + typeToString(r.ty) + "')",
+    );
+    return errorResult();
+  }
+  const key = declared ?? (src !== undefined ? elem : widen(elem));
+  if (!typeEquals(key, STRING) && !typeEquals(key, NUMBER)) {
+    report(
+      cx,
+      a.pos,
+      "Set elements must be of type 'string' or 'number' (got '" + typeToString(key) + "')",
+    );
+    return errorResult();
+  }
+  const m: MapArgs = { key: key, value: UNDEFINED, set: true };
+  if (src !== undefined) {
+    if (!typeEquals(elem, key)) {
+      report(cx, a.pos, "the Set to copy must have the type '" + typeToString(setOf(key)) + "'");
+      return errorResult();
+    }
+    return mapExpr("copy", [r.e], m, setOf(key));
+  }
+  if (!assignable(elem, key)) {
+    report(
+      cx,
+      a.pos,
+      "Argument of type '" + typeToString(r.ty) + "' is not assignable to parameter of type 'Iterable<" +
+        typeToString(key) + ">'.",
+    );
+    return errorResult();
+  }
+  return mapExpr(r.rep === "str" ? "fromstr" : "fromarr", [r.e], m, setOf(key));
+}
+
 export function checkMapMethod(
   cx: Cx,
   e: Expr & { kind: "Call" },
@@ -98,15 +180,16 @@ export function checkMapMethod(
     return errorResult();
   }
   const name = callee.name;
-  if (name === "keys" || name === "values") {
+  const methods = m.set ? ["add", "has", "delete"] : ["get", "set", "has", "delete"];
+  if (!m.set && (name === "keys" || name === "values")) {
     report(cx, callee.pos, "'" + name + "()' is only supported as the iterated expression of for-of");
     return errorResult();
   }
-  if (name !== "get" && name !== "set" && name !== "has" && name !== "delete") {
+  if (!methods.includes(name)) {
     report(cx, callee.pos, "method '" + name + "' is not supported on type '" + typeToString(obj.ty) + "'");
     return errorResult();
   }
-  const count = name === "set" ? 2 : 1;
+  const count = !m.set && name === "set" ? 2 : 1;
   if (!arityOk(cx, e.pos, e.args.length, count, count)) return errorResult();
   const k = e.args[0];
   if (k === undefined) return errorResult();
@@ -122,6 +205,7 @@ export function checkMapMethod(
   const args: TExpr[] = [obj.e, coerceTo(key, m.key)];
   if (name === "get") return mapExpr("get", args, m, union(m.value, UNDEFINED));
   if (name === "has") return mapExpr("has", args, m, BOOLEAN);
+  if (name === "add") args.push({ k: "undef" });
   if (name === "set") {
     const v = e.args[1];
     if (v === undefined) return errorResult();
@@ -138,6 +222,6 @@ export function checkMapMethod(
     args.push(coerce(stored, "val"));
   }
   invalidateProperty(cx, env, "size");
-  if (name === "set") return mapExpr("set", args, m, obj.ty);
+  if (name === "set" || name === "add") return mapExpr("set", args, m, obj.ty);
   return mapExpr("delete", args, m, BOOLEAN);
 }

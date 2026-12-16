@@ -164,3 +164,45 @@ TsMapEntry *zelk_map_next(TsMapIter *it) {
   }
   return NULL;
 }
+
+// A Set is a Map whose values are undefined (ECMA-262 24.2). Its elements are compared with the same
+// SameValueZero as Map keys.
+TsMap *zelk_set_from_arr(TsArray *a, bool string_keys) {
+  TsMap *m = zelk_map_new(string_keys);
+  for (uint32_t i = 0; i < a->len; i++) {
+    TsMapKey k = string_keys ? (TsMapKey){.str = ZELK_ARR_DATA(a, TsString *)[i]}
+                             : (TsMapKey){.num = ZELK_ARR_DATA(a, double)[i]};
+    zelk_map_set(m, k, ZELK_UNDEFINED);
+  }
+  return m;
+}
+
+// The elements of a string are its code points (ECMA-262 22.1.5.1), so a surrogate pair is one element.
+TsMap *zelk_set_from_str(TsString *s) {
+  TsMap *m = zelk_map_new(true);
+  for (uint32_t i = 0; i < s->len; i++) {
+    uint32_t n = 1;
+    if (s->data[i] >= 0xD800 && s->data[i] < 0xDC00 && i + 1 < s->len && s->data[i + 1] >= 0xDC00 &&
+        s->data[i + 1] < 0xE000) {
+      n = 2;
+    }
+    TsString *c = str_alloc(n);
+    memcpy(c->data, &s->data[i], n * sizeof(uint16_t));
+    zelk_map_set(m, (TsMapKey){.str = c}, ZELK_UNDEFINED);
+    i += n - 1;
+  }
+  return m;
+}
+
+TsArray *zelk_set_to_arr(TsMap *m) {
+  uint32_t n = (uint32_t)zelk_map_size(m);
+  bool s = m->string_keys;
+  TsArray *a = zelk_arr_new(n, s ? sizeof(TsString *) : sizeof(double), s, s ? "string" : "number");
+  uint32_t i = 0;
+  TsMapIter it = zelk_map_iter(m);
+  for (TsMapEntry *e; (e = zelk_map_next(&it)) != NULL;) {
+    if (s) ZELK_ARR_DATA(a, TsString *)[i++] = e->key.str;
+    else ZELK_ARR_DATA(a, double)[i++] = e->key.num;
+  }
+  return a;
+}

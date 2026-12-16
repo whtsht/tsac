@@ -6,6 +6,7 @@ TsArray *zelk_arr_new(uint32_t len, size_t elem_size, bool has_pointers, const c
   a->cap = len;
   a->elem_size = (uint32_t)elem_size;
   a->has_pointers = has_pointers;
+  a->tuple = false;
   a->elem_type = elem_type;
   a->props = NULL;
   a->data = len == 0 ? NULL : gc_alloc((size_t)len * elem_size, has_pointers);

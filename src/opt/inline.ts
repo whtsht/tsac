@@ -295,7 +295,13 @@ function mapExpr(c: Copy, e: TExpr): TExpr {
     case "strfn":
       return { k: "strfn", fn: e.fn, args: mapExprs(c, e.args) };
     case "arrlit":
-      return { k: "arrlit", elem: e.elem, elemType: e.elemType, elems: mapExprs(c, e.elems) };
+      return {
+        k: "arrlit",
+        elem: e.elem,
+        elemType: e.elemType,
+        tuple: e.tuple,
+        elems: mapExprs(c, e.elems),
+      };
     case "newarr":
       return { k: "newarr", elem: e.elem, len: mapExpr(c, e.len), elemType: e.elemType };
     case "arrlen":

@@ -946,6 +946,7 @@ function expr(st: EmitState, e: TExpr): string {
       const t = temp(st);
       let code = "({ TsArray* " + t + " = zelk_arr_new(" + e.elems.length + ", sizeof(" + cType(e.elem) +
         "), " + (hasPointers(e.elem) ? "true" : "false") + ", " + cString(e.elemType) + "); ";
+      if (e.tuple) code += t + "->tuple = true; ";
       let i = 0;
       for (const x of e.elems) {
         code += elemRef(t, e.elem, "" + i) + " = " + elemStored(e.elem, expr(st, x)) + "; ";

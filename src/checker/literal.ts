@@ -1,6 +1,7 @@
 import { Expr } from "../ast.ts";
 import { elemRepOfType, elemValueRep, Rep, TExpr } from "../tir.ts";
 import {
+  arrayAssignable,
   arrayElem,
   arrayOf,
   assignable,
@@ -155,10 +156,14 @@ export function checkArrayLit(
   if (ctxElem === undefined && acc.length === 0) return errorResult();
   const elem: Type = ctxElem !== undefined ? ctxElem : constant ? acc : widen(acc);
   const rep = elemRepOfType(elem);
+  // A tuple that is not assignable to the array of its elem is marked at run time, so that the check of 'as'
+  // to an array type rejects it as the checker does. Its copies (spread, slice, concat) are arrays.
+  const heterogeneous = tuple !== undefined && !arrayAssignable(tuple, tuple.elem);
   const literal = (elems: TExpr[]): TExpr => ({
     k: "arrlit",
     elem: rep,
     elemType: typeToString(elem),
+    tuple: heterogeneous,
     elems: elems,
   });
   const segments: TExpr[] = [];

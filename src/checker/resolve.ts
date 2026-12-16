@@ -84,6 +84,7 @@ export function registerTypes(cx: Cx, stmts: Stmt[]): void {
       type: undefined,
       params: [],
       instances: new Map(),
+      aliasInstances: new Map(),
       resolving: false,
       depth: 0,
     });
@@ -149,14 +150,6 @@ export function typeParamScope(ps: TypeParamInfo[]): Map<string, Type> {
   return scope;
 }
 
-export function rejectGenerics(cx: Cx, stmts: Stmt[]): void {
-  for (const s of stmts) {
-    if (s.kind !== "TypeDecl" || s.type.kind === "TObject") continue;
-    const p = s.typeParams[0];
-    if (p !== undefined) report(cx, p.pos, "generics are not supported yet");
-  }
-}
-
 function classTypeDecl(c: ClassDecl): TypeDecl {
   const props: PropSig[] = [];
   for (const f of c.fields) props.push({ name: f.name, type: f.type, method: false, pos: f.pos });
@@ -203,6 +196,9 @@ function resolveEntry(cx: Cx, entry: TypeEntry): void {
     cx.mod = saved;
     cx.typeParams = savedParams;
     return;
+  }
+  if (entry.decl.typeParams.length > 0) {
+    entry.params = declareTypeParams(cx, entry.decl.typeParams, new Map());
   }
   entry.resolving = true;
   entry.depth = cx.arrayDepth;
@@ -297,7 +293,15 @@ function typeArgsApplied(
     if (args !== undefined) report(cx, pos, "Type '" + name + "' is not generic.");
     return t;
   }
-  if (own === undefined || own.k !== "obj") return t;
+  const isAlias = entry.decl.type.kind !== "TObject";
+  if (!isAlias && (own === undefined || own.k !== "obj")) return t;
+  let shown = name;
+  if (own !== undefined && own.k === "obj" && own.obj.name !== undefined) shown = own.obj.name;
+  if (isAlias) {
+    const names: string[] = [];
+    for (const p of entry.params) names.push(p.name);
+    shown = name + "<" + names.join(", ") + ">";
+  }
   let required = 0;
   for (const p of entry.params) {
     if (p.default === undefined) required += 1;
@@ -305,7 +309,7 @@ function typeArgsApplied(
   const given = args === undefined ? 0 : args.length;
   if ((args === undefined && required > 0) || given > entry.params.length || given < required) {
     const count = required === entry.params.length ? "" + required : required + " and " + entry.params.length;
-    report(cx, pos, "Generic type '" + own.obj.name + "' requires " + count + " type argument(s).");
+    report(cx, pos, "Generic type '" + shown + "' requires " + count + " type argument(s).");
     return t;
   }
   const types: Type[] = [];
@@ -327,7 +331,49 @@ function typeArgsApplied(
     bound.set(p.id, filled);
     types.push(filled);
   }
+  if (isAlias) return aliasInstance(cx, entry, types, pos);
+  if (own === undefined || own.k !== "obj") return t;
   return classInstanceType(cx, entry, own.obj, types, pos);
+}
+
+// An instance of a generic type alias is its body resolved again with the type parameters bound
+// to the arguments. The declaration's own resolution has reported the body's errors already.
+function aliasInstance(cx: Cx, entry: TypeEntry, args: Type[], pos: number): Type {
+  let depth = 0;
+  for (const a of args) depth = Math.max(depth, typeDepth(a));
+  if (depth > MAX_INSTANCE_DEPTH) {
+    report(cx, pos, "Type instantiation is excessively deep and possibly infinite.");
+    return NEVER;
+  }
+  const keys: string[] = [];
+  for (const a of args) keys.push(typeKey(a));
+  const key = keys.join(",");
+  const known = entry.aliasInstances.get(key);
+  if (known !== undefined) return known;
+  const saved = cx.mod;
+  const savedParams = cx.typeParams;
+  cx.mod = entry.mod;
+  const bindings = new Map<string, Type>();
+  for (let i = 0; i < entry.params.length; i++) {
+    const p = entry.params[i];
+    const a = args[i];
+    if (p !== undefined && a !== undefined) bindings.set(p.name, a);
+  }
+  cx.typeParams = bindings;
+  for (let i = 0; i < entry.decl.typeParams.length; i++) {
+    const c = entry.decl.typeParams[i]?.constraint;
+    const a = args[i];
+    if (c !== undefined && a !== undefined) {
+      cx.constraints.push({ arg: a, constraint: resolveTypeNode(cx, c), pos: pos });
+    }
+  }
+  cx.dry += 1;
+  const out = resolveTypeNode(cx, entry.decl.type);
+  cx.dry -= 1;
+  cx.mod = saved;
+  cx.typeParams = savedParams;
+  entry.aliasInstances.set(key, out);
+  return out;
 }
 
 function classInstanceType(cx: Cx, entry: TypeEntry, own: ObjType, args: Type[], pos: number): Type {

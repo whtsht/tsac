@@ -155,6 +155,8 @@ export interface TypeEntry {
   type: Type | undefined;
   params: TypeParamInfo[];
   instances: Map<string, ObjType>;
+  // The instances of a generic type alias whose body is not an object type, by the keys of its arguments.
+  aliasInstances: Map<string, Type>;
   resolving: boolean;
   depth: number;
 }

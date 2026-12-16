@@ -376,10 +376,12 @@ export function inferCall(
   // tsc infers the type arguments from the arguments (inferTypeArguments), then checks every argument against its
   // instantiated parameter type (getSignatureApplicabilityError). Here the arguments are checked once, in source
   // order, to infer the type arguments, unless one of them needs its instantiated parameter type as its contextual
-  // type, or a tuple spread checks the arguments in front of it against their parameter types; then that first
-  // pass runs without diagnostics on a copy of the flow environment and drops the variables of its spreads, and
-  // every argument is checked again in source order below, so that each sees the flow effects of the arguments
-  // evaluated before it. With type arguments, tsc instantiates the signature first, so there is only the second.
+  // type; then that first pass runs without diagnostics on a copy of the flow environment, and every argument is
+  // checked again in source order below, so that each sees the flow effects of the arguments evaluated before it.
+  // A tuple spread is expanded once, and its elements are checked once, unless an argument in front of the first
+  // spread needs that context: spreadTuples checks it before the spread, so then each pass expands the spreads,
+  // and the first drops the variables of its spreads. With type arguments, tsc instantiates the signature first,
+  // so there is only the second pass.
   let checked: (Checked | undefined)[] = [];
   let argExprs: Expr[] | undefined;
   if (typeArgs !== undefined) {
@@ -390,9 +392,10 @@ export function inferCall(
     }
     argExprs = argList(instantiated, env);
   } else {
-    const spreads = given.some((a) => a.kind === "Spread");
-    const plain = spreads ? undefined : argList(declared, env);
-    if (!spreads && plain === undefined) return undefined;
+    const spread = given.findIndex((a) => a.kind === "Spread");
+    const expandTwice = spread >= 0 && needsContext(given.slice(0, spread), params, names);
+    const plain = expandTwice ? undefined : argList(declared, env);
+    if (!expandTwice && plain === undefined) return undefined;
     if (plain !== undefined && !needsContext(plain, params, names)) {
       checked = inferenceArgs(cx, plain, params, env);
       if (!inferTypeArgs(cx, typeParams, params, checked, names, map, pos)) return undefined;

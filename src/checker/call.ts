@@ -142,10 +142,8 @@ function expandTupleSpreads(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Check
 }
 
 export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
-  if (e.args.some((a) => a.kind === "Spread")) {
-    const r = expandTupleSpreads(cx, e, env);
-    if (r !== undefined) return r;
-  }
+  const expanded = expandTupleSpreads(cx, e, env);
+  if (expanded !== undefined) return expanded;
   const callee = e.callee.kind === "Index" ? symbolElement(cx, e.callee) ?? e.callee : e.callee;
   if (callee !== e.callee) {
     return checkCall(

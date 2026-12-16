@@ -392,8 +392,9 @@ export function inferCall(
     }
     argExprs = argList(instantiated, env);
   } else {
-    const spread = given.findIndex((a) => a.kind === "Spread");
-    const expandTwice = spread >= 0 && needsContext(given.slice(0, spread), params, names);
+    let spread = 0;
+    while (spread < given.length && given[spread]?.kind !== "Spread") spread += 1;
+    const expandTwice = spread < given.length && needsContext(given.slice(0, spread), params, names);
     const plain = expandTwice ? undefined : argList(declared, env);
     if (!expandTwice && plain === undefined) return undefined;
     if (plain !== undefined && !needsContext(plain, params, names)) {
@@ -401,14 +402,15 @@ export function inferCall(
       if (!inferTypeArgs(cx, typeParams, params, checked, names, map, pos)) return undefined;
       argExprs = plain;
     } else {
-      const temps = cx.spreadCall === undefined ? 0 : cx.spreadCall.temps.length;
+      const call = cx.spreadCall;
+      const temps = call === undefined ? 0 : call.temps.length;
       cx.dry += 1;
       const inner = cloneEnv(env);
       const first = plain ?? argList(declared, inner);
       const ok = first !== undefined &&
         inferTypeArgs(cx, typeParams, params, inferenceArgs(cx, first, params, inner), names, map, pos);
       cx.dry -= 1;
-      cx.spreadCall?.temps.splice(temps);
+      while (call !== undefined && call.temps.length > temps) call.temps.pop();
       if (!ok) {
         // The arguments are checked again to report their own errors, which tsc reports when inference fails.
         const again = plain ?? argList(declared, env);

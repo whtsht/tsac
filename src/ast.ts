@@ -1,7 +1,7 @@
 export type TypeNode =
   | {
     kind: "TPrim";
-    name: "number" | "string" | "boolean" | "undefined" | "null" | "void" | "unknown" | "any";
+    name: "number" | "string" | "boolean" | "undefined" | "null" | "void" | "unknown" | "any" | "symbol";
     pos: number;
   }
   | { kind: "TArray"; elem: TypeNode; pos: number }

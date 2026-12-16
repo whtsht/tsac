@@ -1,5 +1,6 @@
 import { Expr, Stmt } from "../ast.ts";
 import { VarSym } from "../tir.ts";
+import { SYMBOL, typeEquals } from "../types.ts";
 import { Binding, ClosureCtx, Cx, NEVER, report, Scope } from "./context.ts";
 import { captureVar } from "./closure.ts";
 
@@ -57,6 +58,33 @@ export function lookup(cx: Cx, name: string): Binding | undefined {
     s = s.parent;
   }
   return undefined;
+}
+
+// The variable that name denotes when its type is symbol.
+export function symbolVar(cx: Cx, name: string): VarSym | undefined {
+  const b = lookup(cx, name);
+  return b !== undefined && b.k === "var" && typeEquals(b.sym.declared, SYMBOL) ? b.sym : undefined;
+}
+
+// The name of the class member that `[name]` stands for, where sym is the variable of the name. The name is
+// the text of the identifier, so zelk needs each such name to hold a symbol that no other name holds, and
+// rejects two symbols that share one name. tsc needs a constant (the type 'unique symbol').
+export function symbolMemberName(cx: Cx, sym: VarSym, pos: number): string {
+  if (!cx.freshSymbols.has(sym.id)) {
+    report(
+      cx,
+      pos,
+      "A computed property name must be a constant declared at the top level as Symbol() or " +
+        "Symbol(description) (got '" + sym.name + "'); zelk names the property after the constant, so it " +
+        "cannot tell that two names hold one symbol.",
+    );
+  }
+  const first = cx.symbols.get(sym.name);
+  if (first !== undefined && first !== sym.declPos) {
+    report(cx, pos, "two symbols named '" + sym.name + "' as property names are not supported");
+  }
+  cx.symbols.set(sym.name, sym.declPos);
+  return "[" + sym.name + "]";
 }
 
 export function closuresCrossed(cx: Cx, name: string): number {

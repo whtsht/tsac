@@ -6,6 +6,7 @@ export type Rep =
   | "f64"
   | "bool"
   | "str"
+  | "sym"
   | "arr"
   | "obj"
   | "map"
@@ -121,6 +122,7 @@ export type TExpr =
   | { k: "concat"; l: TExpr; r: TExpr }
   | { k: "strlen"; e: TExpr }
   | { k: "strfn"; fn: StrFn; args: TExpr[] }
+  | { k: "symfn"; fn: SymFn; args: TExpr[] }
   | { k: "arrlit"; elem: Rep; elemType: string; elems: TExpr[] }
   | { k: "newarr"; elem: Rep; len: TExpr; elemType: string }
   | { k: "arrlen"; e: TExpr }
@@ -182,6 +184,14 @@ export function strFnRep(fn: StrFn): Rep {
   if (fn === "startsWith" || fn === "includes" || fn === "isNaN") return "bool";
   if (fn === "element") return "nstr";
   return "str";
+}
+
+// "anon" is Symbol(), "new" is Symbol(description), "for" is Symbol.for(key), and "description" is the property
+// of that name.
+export type SymFn = "anon" | "new" | "for" | "description";
+
+export function symFnRep(fn: SymFn): Rep {
+  return fn === "description" ? "nstr" : "sym";
 }
 
 export type ArrFn = "includes" | "pop" | "concat" | "slice" | "fill" | "fillholes" | "pushall";
@@ -262,6 +272,7 @@ function repOfMember(m: Member): Rep {
   if (m.k === "num") return "f64";
   if (m.k === "bool") return "bool";
   if (m.k === "str") return "str";
+  if (m.k === "sym") return "sym";
   if (m.k === "arr") return "arr";
   if (m.k === "obj") return "obj";
   if (m.k === "map") return "map";
@@ -404,6 +415,8 @@ export function repOf(e: TExpr): Rep {
       return e.checked ? elemValueRep(e.elem) : orUndefinedRep(e.elem);
     case "strfn":
       return strFnRep(e.fn);
+    case "symfn":
+      return symFnRep(e.fn);
     case "mapfn":
       return mapFnRep(e.fn);
     case "arrfn":
@@ -504,6 +517,8 @@ export function hasSideEffect(e: TExpr): boolean {
       return e.init !== undefined || anySideEffect(e.args);
     case "prop":
       return hasSideEffect(e.obj);
+    case "symfn":
+      return e.fn !== "description" || anySideEffect(e.args);
     case "strfn":
       return e.fn === "repeat" || e.fn === "join" || isUriFn(e.fn) || anySideEffect(e.args);
     case "mapfn":

@@ -9,6 +9,8 @@ import {
   repOfType,
   StrFn,
   strFnRep,
+  SymFn,
+  symFnRep,
   TExpr,
   VarSym,
 } from "../tir.ts";
@@ -25,6 +27,7 @@ import {
   NUMBER,
   ObjType,
   STRING,
+  SYMBOL,
   Type,
   typeEquals,
   TypeParamInfo,
@@ -61,7 +64,7 @@ import {
 } from "./env.ts";
 import { checkCast, checkExpr, checkObjectOf, checkValue } from "./expr.ts";
 import { checkMapMethod } from "./map.ts";
-import { memberOf, withConstraints } from "./access.ts";
+import { memberOf, symbolElement, withConstraints } from "./access.ts";
 import { invarianceNote, mentionsParam, resolveType, satisfies, substitute } from "./resolve.ts";
 import {
   addCall,
@@ -86,7 +89,10 @@ function isBuiltinObject(cx: Cx, e: Expr, name: string): boolean {
 }
 
 export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked {
-  const callee = e.callee;
+  const callee = e.callee.kind === "Index" ? symbolElement(cx, e.callee) ?? e.callee : e.callee;
+  if (callee !== e.callee) {
+    return checkCall(cx, { kind: "Call", callee: callee, args: e.args, pos: e.pos }, env);
+  }
   if (callee.kind === "Member" && isBuiltinObject(cx, callee.object, "console") && callee.name === "log") {
     const args: TExpr[] = [];
     let i = 0;
@@ -98,6 +104,9 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
           a.pos,
           "console.log arguments must be of a primitive type (got '" + typeToString(r.ty) + "')",
         );
+      }
+      if (hasMember(r.ty, "sym")) {
+        report(cx, a.pos, "console.log of a symbol is not supported; use String(symbol)");
       }
       if (i === 0 && e.args.length > 1 && hasMember(r.ty, "str") && !isFormatFree(r.ty)) {
         report(
@@ -133,6 +142,30 @@ export function checkCall(cx: Cx, e: Expr & { kind: "Call" }, env: Env): Checked
     const args = checkArgs(cx, e, env, undefined, [NUMBER], 1, []);
     if (args === undefined) return errorResult();
     return strFnResult("fromCharCode", args);
+  }
+  if (callee.kind === "Ident" && callee.name === "Symbol" && lookup(cx, "Symbol") === undefined) {
+    // ECMA-262 20.4.1.1: Symbol(description) makes a new symbol; new Symbol() throws a TypeError.
+    const args = checkArgs(cx, e, env, undefined, [STRING], 0, []);
+    if (args === undefined) return errorResult();
+    return symFnResult(args.length === 0 ? "anon" : "new", args);
+  }
+  if (callee.kind === "Member" && isBuiltinObject(cx, callee.object, "Symbol") && callee.name === "for") {
+    if (onlyArg(cx, e, "Symbol.for") === undefined) return errorResult();
+    const args = checkArgs(cx, e, env, undefined, [STRING], 1, []);
+    if (args === undefined) return errorResult();
+    return symFnResult("for", args);
+  }
+  if (callee.kind === "Ident" && callee.name === "String" && lookup(cx, "String") === undefined) {
+    // ECMA-262 22.1.1.1 converts a symbol to its descriptive string; zelk supports no other argument.
+    const a = onlyArg(cx, e, "String");
+    if (a === undefined) return errorResult();
+    const r = checkExpr(cx, a, env, false);
+    if (failed(r)) return errorResult();
+    if (!typeEquals(r.ty, SYMBOL)) {
+      report(cx, a.pos, "String(value) is only supported for a symbol (got '" + typeToString(r.ty) + "')");
+      return errorResult();
+    }
+    return { e: { k: "tostr", e: r.e }, ty: STRING, rep: "str" };
   }
   if (callee.kind === "Ident" && callee.name === "parseInt" && lookup(cx, "parseInt") === undefined) {
     const args = checkArgs(cx, e, env, undefined, [STRING, NUMBER], 1, [{ k: "num", v: 0 }]);
@@ -762,6 +795,10 @@ function checkArgs(
   return out;
 }
 
+function symFnResult(fn: SymFn, args: TExpr[]): Checked {
+  return { e: { k: "symfn", fn: fn, args: args }, ty: SYMBOL, rep: symFnRep(fn) };
+}
+
 function strFnResult(fn: StrFn, args: TExpr[]): Checked {
   const rep = strFnRep(fn);
   const ty = rep === "f64" ? NUMBER : rep === "bool" ? BOOLEAN : STRING;
@@ -1028,6 +1065,10 @@ function checkMethodCall(
   }
   if (reportReceiver(cx, obj, callee.pos)) return errorResult();
   if (obj.rep === "map") return checkMapMethod(cx, e, callee, obj, env);
+  if (obj.rep === "sym" && callee.name === "toString") {
+    if (!arityOk(cx, e.pos, e.args.length, 0, 0)) return errorResult();
+    return { e: { k: "tostr", e: obj.e }, ty: STRING, rep: "str" };
+  }
   const cls = classOf(cx, obj.ty);
   if (cls !== undefined) return checkClassMethodCall(cx, e, callee, obj, cls, env);
   if (obj.rep === "obj") return checkPropCall(cx, e, callee, obj, env);

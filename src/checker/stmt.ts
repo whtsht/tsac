@@ -1,4 +1,4 @@
-import { ArrowParam, Expr, FuncDecl, StaticProp, Stmt, VarDecl } from "../ast.ts";
+import { ArrowParam, ClassDecl, Expr, FuncDecl, StaticProp, Stmt, VarDecl } from "../ast.ts";
 import { numberToString } from "../sys.ts";
 import { hasSideEffect, repOfType, TExpr, TStmt, VarSym } from "../tir.ts";
 import {
@@ -10,6 +10,7 @@ import {
   Narrowing,
   onlyMap,
   removeUndefined,
+  SYMBOL,
   Type,
   typeEquals,
   typesComparable,
@@ -50,7 +51,7 @@ import {
   setVar,
 } from "./env.ts";
 import { checkExpr, checkValue } from "./expr.ts";
-import { newVarSym, predeclare } from "./names.ts";
+import { lookup, newVarSym, predeclare, symbolMemberName, symbolVar } from "./names.ts";
 import { checkAssignable, resolveType } from "./resolve.ts";
 
 function withScope(cx: Cx): Scope {
@@ -118,6 +119,12 @@ function checkVarDecl(cx: Cx, s: VarDecl, env: Env, out: TStmt[]): Env {
   }
   sym.declared = declared;
   markReady(cx, sym);
+  if (
+    s.decl === "const" && sym.isTopLevel && init0.kind === "Call" && init0.callee.kind === "Ident" &&
+    init0.callee.name === "Symbol" && lookup(cx, "Symbol") === undefined
+  ) {
+    cx.freshSymbols.add(sym.id);
+  }
   setVar(env, sym, assignmentReduced(declared, init.ty));
   out.push({ k: "decl", sym: sym, init: coerceTo(init, declared) });
   return env;
@@ -170,6 +177,26 @@ function checkNestedFunction(cx: Cx, f: FuncDecl, env: Env, out: TStmt[]): Env {
     e: { k: "assign", target: { k: "var", sym: sym }, value: coerceTo(r, sym.declared) },
   });
   return env;
+}
+
+// A class member named [X] needs X to be a constant of type symbol. The class definition evaluates X
+// (ECMA-262 15.7.14 ClassDefinitionEvaluation), so X must be declared before the class.
+function checkComputedNames(cx: Cx, c: ClassDecl): void {
+  for (const f of c.fields) checkComputedName(cx, f.name, f.pos);
+  for (const m of c.methods) checkComputedName(cx, m.name, m.pos);
+}
+
+function checkComputedName(cx: Cx, name: string, pos: number): void {
+  if (name.slice(0, 1) !== "[") return;
+  const x = name.slice(1, -1);
+  const b = lookup(cx, x);
+  if (b !== undefined && b.k === "var" && !b.sym.ready) {
+    report(cx, pos, "Block-scoped variable '" + x + "' used before its declaration.");
+    return;
+  }
+  const sym = symbolVar(cx, x);
+  if (sym === undefined) report(cx, pos, "A computed property name must be of type 'symbol'.");
+  else symbolMemberName(cx, sym, pos);
 }
 
 function markReady(cx: Cx, sym: VarSym): void {
@@ -313,6 +340,7 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
       const b = cx.scope.names.get(s.name);
       if (b !== undefined && b.k === "class" && b.cls.decl === s) {
         checkBaseReady(cx, b.cls);
+        checkComputedNames(cx, s);
         markReady(cx, b.cls.sym);
         for (const p of s.staticProps) {
           const sym = b.cls.staticProps.get(p.name);
@@ -443,7 +471,7 @@ export function checkStmt(cx: Cx, s: Stmt, env: Env, out: TStmt[]): Env {
 function checkThrow(cx: Cx, s: Stmt & { kind: "Throw" }, env: Env, out: TStmt[]): Env {
   const r = checkExpr(cx, s.value, env, false);
   if (failed(r)) return deadEnv();
-  if (classOf(cx, r.ty) === undefined && !hasMember(r.ty, "unknown")) {
+  if (classOf(cx, r.ty) === undefined && !hasMember(r.ty, "unknown") && !typeEquals(r.ty, SYMBOL)) {
     report(
       cx,
       s.value.pos,

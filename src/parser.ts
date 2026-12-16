@@ -366,7 +366,10 @@ function tryCallTypeArgs(st: ParseState): TypeNode[] | undefined {
   const diags = st.diags.length;
   const splits = st.splits.length;
   const args = parseTypeArgs(st);
-  if (!st.failed && canFollowTypeArgs(st)) return args;
+  // reScanGreaterToken: the list ends at a whole '>' token, not at the first character of '>=' or '>>'.
+  const last = st.splits.length > splits ? st.splits[st.splits.length - 1] : undefined;
+  const split = last !== undefined && last.tok === cur(st);
+  if (!st.failed && !split && canFollowTypeArgs(st)) return args;
   st.failed = false;
   while (st.diags.length > diags) st.diags.pop();
   while (st.splits.length > splits) {

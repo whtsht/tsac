@@ -163,6 +163,7 @@ export function childExprs(e: TExpr): TExpr[] {
     case "strfn":
     case "symfn":
     case "arrfn":
+    case "arrcopy":
     case "mapfn":
     case "math":
     case "log":

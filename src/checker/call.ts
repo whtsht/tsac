@@ -134,7 +134,6 @@ export function spreadTuples(
         continue;
       }
       const r = checkValue(cx, b, env, expected(front.length));
-      if (failed(r)) return undefined;
       front.push({ kind: "Checked", e: r.e, ty: r.ty, rep: r.rep, pos: b.pos });
     }
     out = front;

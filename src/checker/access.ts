@@ -16,6 +16,7 @@ import {
 import {
   findProp,
   hasMember,
+  hasTuple,
   isNumberType,
   NUMBER,
   objToString,
@@ -157,6 +158,10 @@ export function checkTarget(cx: Cx, target: Expr, env: Env, reads: boolean): Tar
     if (failed(obj)) return undefined;
     if (obj.rep === "arr" && target.name === "length") {
       if (reportReceiver(cx, obj, target.pos)) return undefined;
+      if (hasTuple(obj.ty)) {
+        report(cx, target.pos, "assignment to 'length' is not supported on a tuple (it changes the length)");
+        return undefined;
+      }
       const elem = onlyArrayElem(obj.ty);
       if (elem === undefined || !acceptsUndefined(elem)) {
         report(
@@ -282,6 +287,14 @@ function elementTarget(cx: Cx, target: Expr & { kind: "Index" }, env: Env): Targ
   if (obj.rep !== "arr" || elem === undefined) {
     const what = obj.rep === "arr" ? "a union of array types" : "type '" + typeToString(widen(obj.ty)) + "'";
     report(cx, target.pos, "assignment to elements of " + what + " is not supported");
+    return undefined;
+  }
+  if (hasTuple(obj.ty)) {
+    report(
+      cx,
+      target.pos,
+      "assignment to elements of a tuple is not supported (zelk keeps the type of each position of a tuple)",
+    );
     return undefined;
   }
   if (!isNumberType(index.ty)) {

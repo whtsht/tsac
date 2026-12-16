@@ -169,6 +169,9 @@ export interface PendingObj {
   // The `extends` clause of an interface, and the object types that resolveProps resolves it to.
   bases: TypeNode[];
   baseObjs: { obj: ObjType; pos: number }[];
+  // Created in a pass that reports no errors, such as an instance of a generic type alias: resolving
+  // the properties later reports none either.
+  dry: boolean;
 }
 
 export interface TopCall {

@@ -274,6 +274,7 @@ function newObjType(
     params: cx.typeParams,
     bases: bases,
     baseObjs: [],
+    dry: cx.dry !== 0,
   };
   if (name === undefined && cx.aliasDepth === 0) resolveProps(cx, p);
   else cx.pending.push(p);
@@ -337,8 +338,11 @@ function typeArgsApplied(
 }
 
 // An instance of a generic type alias is its body resolved again with the type parameters bound
-// to the arguments. The declaration's own resolution has reported the body's errors already.
+// to the arguments. The declaration's own resolution has reported the body's errors already,
+// including a reference to the alias that does not go through an object type, which reaches
+// this function again while the alias is resolving.
 function aliasInstance(cx: Cx, entry: TypeEntry, args: Type[], pos: number): Type {
+  if (entry.resolving) return NUMBER;
   let depth = 0;
   for (const a of args) depth = Math.max(depth, typeDepth(a));
   if (depth > MAX_INSTANCE_DEPTH) {
@@ -368,7 +372,11 @@ function aliasInstance(cx: Cx, entry: TypeEntry, args: Type[], pos: number): Typ
     }
   }
   cx.dry += 1;
+  entry.resolving = true;
+  cx.aliasDepth += 1;
   const out = resolveTypeNode(cx, entry.decl.type);
+  cx.aliasDepth -= 1;
+  entry.resolving = false;
   cx.dry -= 1;
   cx.mod = saved;
   cx.typeParams = savedParams;
@@ -439,6 +447,7 @@ function classInstanceType(cx: Cx, entry: TypeEntry, own: ObjType, args: Type[],
       params: bindings,
       bases: entry.decl.extends,
       baseObjs: [],
+      dry: false,
     });
   }
   const saved = cx.mod;
@@ -649,6 +658,7 @@ function resolveProps(cx: Cx, p: PendingObj): void {
   const savedParams = cx.typeParams;
   cx.mod = p.mod;
   cx.typeParams = p.params;
+  if (p.dry) cx.dry += 1;
   const names: string[] = [];
   for (const sig of p.node.props) {
     if (names.includes(sig.name)) {
@@ -681,6 +691,7 @@ function resolveProps(cx: Cx, p: PendingObj): void {
     );
   }
   p.obj.ready = true;
+  if (p.dry) cx.dry -= 1;
   cx.mod = saved;
   cx.typeParams = savedParams;
 }
